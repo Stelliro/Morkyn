@@ -313,11 +313,21 @@ def _context_request() -> tuple[int, bool]:
     return (resolved, auto) if resolved > 0 else (32768, False)
 
 
-def _gpu_layers() -> int:
+def _gpu_layers(path: str = "", n_ctx: int = 0) -> int:
+    """A set count wins; -1 (the default) means all layers when the model fits
+    the card, else as many as fit with the rest in system RAM."""
     raw = os.getenv("AI_RPG_LLAMA_CPP_GPU_LAYERS", "-1").strip()
     try:
-        return int(raw)
+        chosen = int(raw)
     except ValueError:
+        chosen = -1
+    if chosen != -1 or not path:
+        return chosen
+    try:
+        from app.model_limits import gpu_layers_for, gpu_memory, model_facts
+
+        return gpu_layers_for(model_facts({"gguf_model_path": path}), gpu_memory(refresh=True), n_ctx)
+    except Exception:
         return -1
 
 
@@ -453,7 +463,7 @@ def _open_model(path: str, n_ctx: int):
         model_path=path,
         n_ctx=n_ctx,
         n_batch=min(512, n_ctx),
-        n_gpu_layers=_gpu_layers(),
+        n_gpu_layers=_gpu_layers(path, n_ctx),
         flash_attn=_flash_attn(),
         use_mmap=True,
         use_mlock=False,

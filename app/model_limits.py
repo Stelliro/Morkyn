@@ -390,6 +390,26 @@ def full_contract_context() -> int:
     return max(MIN_CONTEXT_TOKENS, -(-needed // CONTEXT_STEP) * CONTEXT_STEP)
 
 
+def gpu_layers_for(facts: dict[str, Any], gpu: dict[str, int] | None, n_ctx: int) -> int:
+    """How many layers to put on the GPU: -1 (all) when the model fits or too
+    little is known, else as many as fit beside the cache and buffers.
+
+    The whole cache is counted on the GPU though layers kept in RAM keep their
+    cache there too, so the guess errs towards fewer layers, not a failed load.
+    """
+    layers = _int_or_none(facts.get("layers"))
+    weights = _int_or_none(facts.get("file_bytes"))
+    kv_per_token = _int_or_none(facts.get("kv_bytes_per_token"))
+    if not (gpu and layers and weights and kv_per_token):
+        return -1
+    room = _gpu_budget_bytes(gpu) - runtime_overhead_bytes(n_ctx) - kv_per_token * max(0, int(n_ctx))
+    if room >= weights:
+        return -1
+    # The embeddings and output head ride with the layers; count them as one more layer.
+    per_layer = weights / (layers + 1)
+    return max(0, min(layers, int(room // per_layer)))
+
+
 def auto_context_tokens(facts: dict[str, Any], gpu: dict[str, int] | None) -> tuple[int, str]:
     """The context window to open the model with, and one line saying why."""
     chosen, why, _fits = _auto_context(facts, gpu)
@@ -426,6 +446,18 @@ def _auto_context_by_memory(facts: dict[str, Any], gpu: dict[str, int] | None) -
         budget = _gpu_budget_bytes(gpu)
         usable = budget - weights - RUNTIME_OVERHEAD_BYTES
         card = f"{int(gpu['total_bytes']) / 2**30:.1f} GB GPU ({budget / 2**30:.1f} GB free for the model)"
+        layers = _int_or_none(facts.get("layers"))
+        if usable <= 0 and layers:
+            # Larger than the card (a 30B mixture-of-experts on 12 GB): the
+            # loader puts as many layers on the GPU as fit and the rest in
+            # system RAM (gpu_layers_for), so the window is not bound by the
+            # card. Open at what the full contract needs.
+            chosen = max(turn_minimum_context(), min(ceiling, full_contract_context(), AUTO_CONTEXT_CEILING))
+            on_gpu = gpu_layers_for(facts, gpu, chosen)
+            return chosen, (
+                f"the {weights / 2**30:.1f} GB of weights are larger than this {card}; "
+                f"{on_gpu} of {layers} layers on the GPU, the rest in system RAM"
+            )
         if usable <= 0:
             fit = MIN_CONTEXT_TOKENS
             why = f"the {weights / 2**30:.1f} GB of weights leave no room for a cache on this {card}"

@@ -54,6 +54,16 @@ CATALOG: list[dict[str, Any]] = [
         "size": 5027783488,
         "sha256": "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785",
     },
+    {
+        "id": "qwen3-30b-a3b-instruct-2507",
+        "title": "Qwen3 30B-A3B Instruct (2507)",
+        "summary": "A 30B mixture-of-experts model that works only 3B per word, so it runs near 8B speed; "
+        "larger than a 12 GB card, so part of it sits in system RAM. No thinking mode.",
+        "repo": "unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF",
+        "file": "Qwen3-30B-A3B-Instruct-2507-UD-Q3_K_XL.gguf",
+        "size": 13833048480,
+        "sha256": "36c21449a36760933709aa8fe6ffafe946961a6dc9174b6ad10ba6000e649121",
+    },
 ]
 
 _PROGRESS: dict[str, dict[str, Any]] = {}
