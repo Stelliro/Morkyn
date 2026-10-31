@@ -42,7 +42,7 @@ from app.launcher_prefs import (
     save_prefs,
 )
 
-from app.paths import ROOT  # the repo root, or the folder beside the packaged exe
+from app.paths import APP_DIR, ROOT  # ROOT: the home (data/, runtime/); APP_DIR: this build's code
 LOG_DIR = ROOT / "data" / "logs"
 RESTART_EXIT_CODE = 75
 LLM_HOST = os.getenv("AI_RPG_LLM_HOST", "127.0.0.1")
@@ -602,6 +602,11 @@ class Supervisor:
         env["AI_RPG_RESTART_FLAG"] = str(self.restart_flag)
         env["AI_RPG_LAUNCHER_PLAN"] = json.dumps(plan, ensure_ascii=True)
         env["AI_RPG_LAUNCHER_LOG"] = str(self.launcher_log)
+        if not getattr(sys, "frozen", False):
+            # From a checkout with MORKYN_HOME set the server's working folder is
+            # the home (data/, runtime/), which has no app/: "No module named
+            # 'app'" (2026-10-31). The code folder goes on its import path.
+            env["PYTHONPATH"] = os.pathsep.join(p for p in (str(APP_DIR), env.get("PYTHONPATH", "")) if p)
         try:
             self.restart_flag.unlink()
         except OSError:
