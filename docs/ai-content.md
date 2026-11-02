@@ -52,6 +52,7 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 | --- | --- |
 | `app/main.py` | FastAPI app, every `/api/*` route, `APP_VERSION` |
 | `app/world.py` | The engine: state, saves, `play_turn`, `apply_turn`, money, people, places (the largest file; read by section) |
+| `app/currency.py`, `app/purse.py`, `app/coin_rate.py` | Money: the world's currency set (or a custom coin and its rate, which only translates the engine's legacy-gold scale), the purse in base units |
 | `app/clerk.py` | The Clerk (docs/Clerk.md): one form for every item and coin move, `check` (held, present, can pay, on record, quantity: a decision string, no write) and `apply` through the engine's writers; NPC purses (`npcs.purse_units`) and `holdings` (what people carry, what places have). Stage 1: not yet called from a turn |
 | `app/llm.py` | Model calls, prompts in use, MLE / llama.cpp / cloud adapters, context budgeting |
 | `app/prompts.py` | Prompt text |
@@ -94,6 +95,26 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 Newest first. One line per release; the full record is CHANGELOG.md.
 
 **Unreleased (next: 0.11.5)**
+- A custom coin (setup Money "A coin of my own"); bottle caps are one now, out of the built-in sets. Its rate
+  is one post-start ask, the bread price (app/coin_rate.py), and only translates the engine's own scale.
+  Job pay is read in the world's coins and kept exact (quests.reward_units): no more x10 in a caps world.
+- Op lines that are no op file nothing: "None - <aside>" is empty, and the op list's own wording echoed back is
+  removed by matching the op list text (app/turn_dsl.py cut_contract_echo), keeping real quoted values.
+- Seed parts are length-prefixed (app/rng.py), so they never run together; a seed's dice changed once and
+  are pinned by tests/test_rng_stable_seeds.py. mle._generate loads llama-cpp only to mask.
+- More local power cards (15) and common names, so no-model rolls repeat less.
+- The world map is a thread chart (static/app.js paintTileGrid and the drawChart* helpers): a dark terrain cast
+  with line glyphs, dashed roads, towns as shards, line markers, theme colours from tokens. The overlay has a known
+  places list and a key; its places read `settlements_nearby` (they were empty before).
+- Qwen3 30B-A3B Instruct (2507) in the model catalog; a model larger than the card loads split
+  (model_limits.gpu_layers_for: as many layers as fit, the rest in RAM; the auto window holds the full
+  contract). Measured: 56.8 s a turn on a 12 GB card against Hermes 8B's 13.0 s, same engine fault families
+  (docs/showcase/qwen30-waste100-findings-2026-11-02.md); Hermes stays recommended.
+- A checkout run with MORKYN_HOME set puts its code folder on the server's import path (app/launcher.py).
+- The Clerk, stage 1 (app/clerk.py, docs/Clerk.md): one request form (who / act / item / other / amount), one
+  engine checker (held, present, can pay, on record, quantity: `clerk_*` decisions), one writer through the
+  existing inventory and purse paths; `holdings` table and `npcs.purse_units` (rolled once, seeded). Built,
+  not wired: stage 2 reads the player's line before the draft.
 
 **0.11.4 (2026-10-28, stable)**
 - New-game settings are tabs (Primary, Identity, Powers, World, People, Rules, Checks & Dice,
