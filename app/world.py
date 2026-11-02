@@ -114,6 +114,9 @@ WORLD_TABLES = [
     # keeps the last campaign's generated streets or what it had seen.
     "town_cells",
     "town_seen",
+    # What people carry and places have lying about (app/clerk.py, docs/Clerk.md).
+    # Campaign state: a slot from before it loads it empty.
+    "holdings",
 ]
 # Slots written before a table joined the export do not name it. Loading one
 # must not wipe rows that slot never stored. An empty list still replaces:
@@ -200,6 +203,8 @@ AUTOINC_TABLES = [
     # Town grid knowledge is append-only, so a rewind removes a turn's rows by
     # max id with no snapshot rows at all (docs/TownGrid.md 9).
     "town_seen",
+    # The clerk's holdings rows a turn files (app/clerk.py).
+    "holdings",
 ]
 # Settings rows a turn writes after the snapshot (apply_turn) or just
 # before it (play_turn's social check). Snapshotted by key, absence
@@ -267,6 +272,7 @@ RESTORE_ORDER = [
     "player_proficiencies",
     "town_cells",
     "town_seen",
+    "holdings",
 ]
 
 
@@ -5386,12 +5392,14 @@ def _clear_playthrough(conn) -> None:
         # A new campaign has seen no streets, and its era may differ.
         "town_seen",
         "town_cells",
+        # What the last game's people carried and its places held (app/clerk.py).
+        "holdings",
     ):
         conn.execute(f"DELETE FROM {table}")
     conn.execute(
         """
         DELETE FROM sqlite_sequence
-        WHERE name IN ('locations', 'npcs', 'faded_people', 'inventory', 'equipment_slots', 'inventory_capacity_modifiers', 'player_skills', 'abilities', 'events', 'conversations', 'response_drafts', 'aliases', 'player_aliases', 'karma_history', 'turn_summaries', 'model_logs', 'verification_memory', 'gm_events', 'turn_snapshots', 'journal', 'quests', 'quest_steps', 'npc_player_relationships', 'town_seen')
+        WHERE name IN ('locations', 'npcs', 'faded_people', 'inventory', 'equipment_slots', 'inventory_capacity_modifiers', 'player_skills', 'abilities', 'events', 'conversations', 'response_drafts', 'aliases', 'player_aliases', 'karma_history', 'turn_summaries', 'model_logs', 'verification_memory', 'gm_events', 'turn_snapshots', 'journal', 'quests', 'quest_steps', 'npc_player_relationships', 'town_seen', 'holdings')
         """
     )
     conn.execute("DELETE FROM pacing")

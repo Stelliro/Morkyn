@@ -1020,7 +1020,9 @@ class RunHaggleDbTests(unittest.TestCase):
 class LeafTests(unittest.TestCase):
     # Sibling leaves of this pass may name app.trade (economy's docstring lists the in-cluster call,
     # agreements imports it); each must carry the unwired Status line.
-    _ALLOWED_MENTIONS = {"app/economy.py", "app/agreements.py", "app/currency.py"}
+    # app/clerk.py (docs/Clerk.md stage 1) reads offers and the ledger and settles them; it is
+    # not called from a turn until stage 2.
+    _ALLOWED_MENTIONS = {"app/economy.py", "app/agreements.py", "app/currency.py", "app/clerk.py"}
 
     def test_module_is_a_leaf(self):
         pattern = re.compile(r"app\.trade\b|from app import trade\b|import trade\b|app/trade")

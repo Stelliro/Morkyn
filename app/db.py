@@ -790,6 +790,20 @@ def _migrate_columns(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    # What a person carries or a place has lying about (app/clerk.py, the Clerk's
+    # holdings record, docs/Clerk.md): owner_kind 'npc' | 'place', owner_id its row id.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS holdings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_kind TEXT NOT NULL,
+            owner_id INTEGER NOT NULL,
+            item_name TEXT NOT NULL,
+            qty INTEGER NOT NULL DEFAULT 1,
+            turn INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
     table_columns = {
         table: {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
         for table in ("locations", "npcs", "inventory", "events", "player", "abilities")
@@ -886,6 +900,10 @@ def _migrate_columns(conn: sqlite3.Connection) -> None:
         # number stays when the prose names them later; '' / 0 = a named person.
         ("kind", "TEXT NOT NULL DEFAULT ''"),
         ("kind_number", "INTEGER NOT NULL DEFAULT 0"),
+        # What the person has to pay with, in the world's base units (app/clerk.py,
+        # docs/Clerk.md). NULL until the first time they are asked to pay: the
+        # clerk then rolls one from the role's band (seeded) and stores it.
+        ("purse_units", "INTEGER"),
     ):
         if column not in npc_columns:
             conn.execute(f"ALTER TABLE npcs ADD COLUMN {column} {definition}")

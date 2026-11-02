@@ -52,6 +52,7 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 | --- | --- |
 | `app/main.py` | FastAPI app, every `/api/*` route, `APP_VERSION` |
 | `app/world.py` | The engine: state, saves, `play_turn`, `apply_turn`, money, people, places (the largest file; read by section) |
+| `app/clerk.py` | The Clerk (docs/Clerk.md): one form for every item and coin move, `check` (held, present, can pay, on record, quantity: a decision string, no write) and `apply` through the engine's writers; NPC purses (`npcs.purse_units`) and `holdings` (what people carry, what places have). Stage 1: not yet called from a turn |
 | `app/llm.py` | Model calls, prompts in use, MLE / llama.cpp / cloud adapters, context budgeting |
 | `app/prompts.py` | Prompt text |
 | `app/setup_composer.py`, `app/starter_logic.py` | New-game setup: the Randomize dependency tree, starting gear |
