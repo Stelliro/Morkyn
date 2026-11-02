@@ -121,6 +121,10 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   and one yes/no ask each; `AI_RPG_CLERK` off | shadow (default: ledger `clerk_shadow`, nothing moves) | on
   (applies, packet `done` / `refused` + CLERK_RULE, the old readers skip `clerk_already_applied`).
   tools/clerk_shadow_replay.py replays a run's lines with no model. Not seen live.
+- The Clerk, stage 3 (app/clerk_line.py, app/clerk_scene.py): after the draft each done move is read for like
+  the attack line (shown / contradicted / unshown -> the engine's line inserted, no rewrite; `clerk_beats`), and
+  the scene reader files proposals only (a price quoted -> trade offer, a thing held out -> holding + gift offer,
+  a find -> the place's holding); packet `here_to_take_or_buy`. Not seen live.
 
 **0.11.4 (2026-10-28, stable)**
 - New-game settings are tabs (Primary, Identity, Powers, World, People, Rules, Checks & Dice,
