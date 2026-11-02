@@ -53,7 +53,8 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 | `app/main.py` | FastAPI app, every `/api/*` route, `APP_VERSION` |
 | `app/world.py` | The engine: state, saves, `play_turn`, `apply_turn`, money, people, places (the largest file; read by section) |
 | `app/currency.py`, `app/purse.py`, `app/coin_rate.py` | Money: the world's currency set (or a custom coin and its rate, which only translates the engine's legacy-gold scale), the purse in base units |
-| `app/clerk.py` | The Clerk (docs/Clerk.md): one form for every item and coin move, `check` (held, present, can pay, on record, quantity: a decision string, no write) and `apply` through the engine's writers; NPC purses (`npcs.purse_units`) and `holdings` (what people carry, what places have). Stage 1: not yet called from a turn |
+| `app/clerk.py` | The Clerk (docs/Clerk.md): one form for every item and coin move, `check` (held, present, can pay, on record, quantity: a decision string, no write) and `apply` through the engine's writers; NPC purses (`npcs.purse_units`) and `holdings` (what people carry, what places have) |
+| `app/clerk_read.py` | The Clerk, stage 2: the pre-draft read of the player's line (candidates by verb class, held rows, codes, people here and `app.currency` sums; one yes/no per candidate). `world._clerk_requests_for_line` runs it under `AI_RPG_CLERK` = `shadow` (default: checked and logged as `clerk_shadow`, nothing written), `on` (applied; the packet gets `done` / `refused` and `turn_dsl.CLERK_RULE`) or `off` |
 | `app/llm.py` | Model calls, prompts in use, MLE / llama.cpp / cloud adapters, context budgeting |
 | `app/prompts.py` | Prompt text |
 | `app/setup_composer.py`, `app/starter_logic.py` | New-game setup: the Randomize dependency tree, starting gear |
@@ -65,7 +66,7 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 | `static/ui/*.js` | UI modules: interact (folds, peeks, menus), failsafe (model failures), death, frame (window title bar), game_tour, game_bookmarks |
 | `static/ui/tokens.css`, `static/ui/skin.css` | Theme tokens and the skin; rules in docs/UI_RULEBOOK.md |
 | `morkyn_app.py`, `start.sh`, `Morkyn.bat`, `packaging/` | Launchers and the packaged builds (.exe, .deb, .rpm, AppImage, AUR) |
-| `tools/` | Harnesses and probes: `run_suite.py`, `api_bridge_playtest.py`, `harness_with_packs.py`, `playtest_setup_presets.py`, `make_debug_save.py`, `timing_report.py` |
+| `tools/` | Harnesses and probes: `run_suite.py`, `api_bridge_playtest.py`, `harness_with_packs.py`, `playtest_setup_presets.py`, `make_debug_save.py`, `timing_report.py`, `clerk_shadow_replay.py` (the clerk's keyword read over a recorded run, no model) |
 | `tests/` | ~5000 unittest tests; no `__init__.py` |
 | `docs/` | Design docs (NarrationPipeline, TurnDsl, SkillChecks, Packaging, UI_RULEBOOK, ...), the playtest issue log, run findings in `docs/showcase/` |
 | `data/` | The live save and traces. Never touched by tests, probes or servers started for testing |

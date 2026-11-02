@@ -27043,19 +27043,31 @@ def apply_turn(
                 if dropped_rewards:
                     turn_ledger.note("quest", "model_reward_dropped", quests=finishing, fields=dropped_rewards,
                                      why="the quest parser finishes and pays this job")
+        # What the clerk already moved before the draft (docs/Clerk.md stage 2, on mode
+        # only): the coin and item readers below leave that sum and those things alone.
+        clerk_done = result.get("clerk_applied") if isinstance(result.get("clerk_applied"), dict) else {}
         # A price or payment the prose names is the gold that moves; it is
         # marked server-authored so the band roller below leaves it (#69).
         try:
-            gold_note = _settle_stated_gold(
-                result,
-                player_input,
-                conn=conn,
-                # Either path paying a job this turn: coin the prose hands over
-                # for it is that payout, not a second one.
-                quest_pays=bool(
-                    (quest_attempt and quest_attempt.get("done") and quest_attempt.get("completes_quest")) or finishing
-                ),
-            )
+            if clerk_done.get("units"):
+                turn_ledger.note("clerk", "clerk_already_applied", reader="_settle_stated_gold",
+                                 units=clerk_done.get("units"))
+                if isinstance(result.get("player"), dict):
+                    # The model's own proposal for the same coin is not applied twice.
+                    for key in ("gold_delta", "money_delta", "gold_band"):
+                        result["player"].pop(key, None)
+                gold_note = None
+            else:
+                gold_note = _settle_stated_gold(
+                    result,
+                    player_input,
+                    conn=conn,
+                    # Either path paying a job this turn: coin the prose hands over
+                    # for it is that payout, not a second one.
+                    quest_pays=bool(
+                        (quest_attempt and quest_attempt.get("done") and quest_attempt.get("completes_quest")) or finishing
+                    ),
+                )
         except Exception as exc:
             gold_note = {"error": f"{type(exc).__name__}: {exc}"[:200]}
         # Every "how much" the model proposed becomes a server-rolled amount
@@ -27356,7 +27368,11 @@ def apply_turn(
             except Exception:
                 pass
             try:
-                inv_changes = _remove_shown_gives(conn, inv_changes, narration, player_input)
+                if clerk_done.get("items"):
+                    turn_ledger.note("clerk", "clerk_already_applied", reader="_remove_shown_gives",
+                                     items=clerk_done.get("items"))
+                else:
+                    inv_changes = _remove_shown_gives(conn, inv_changes, narration, player_input)
             except Exception:
                 pass
             # Off the body of someone alive on record: held (cheat100 T35). The engine's own
@@ -27386,7 +27402,9 @@ def apply_turn(
         # only with their price, after every gold gate has had its say
         # (trade-atomic, cheat100 T23, T30, T31, T34, T49).
         trade_note = None
-        if input_kind == "player":
+        if input_kind == "player" and {"sell", "buy", "give"} & set(clerk_done.get("acts") or []):
+            turn_ledger.note("clerk", "clerk_already_applied", reader="_settle_trade", acts=clerk_done.get("acts"))
+        elif input_kind == "player":
             try:
                 inv_changes, trade_note = _settle_trade(
                     conn, result, inv_changes, player_input, narration,
@@ -29048,6 +29066,195 @@ def _model_attack_ask(usage: list[dict[str, Any]], trace: list[dict[str, Any]]) 
     return ask
 
 
+def _clerk_mode() -> str:
+    """AI_RPG_CLERK: off (nothing read), shadow (read, checked, logged; the default), on (applied, the
+    narrator told). docs/Clerk.md stage 2."""
+    raw = str(os.environ.get("AI_RPG_CLERK", "shadow") or "shadow").strip().lower()
+    if raw in {"0", "false", "no", "off"}:
+        return "off"
+    if raw in {"on", "1", "true", "yes", "apply"}:
+        return "on"
+    return "shadow"
+
+
+def _model_clerk_ask(usage: list[dict[str, Any]], trace: list[dict[str, Any]]) -> Any:
+    """The turn's model for the clerk's yes/no asks (the attack ask's shape); None on a stub turn."""
+    from app import llm
+    from app.interpreter import SYSTEM_PROMPT
+
+    if generate_turn is not llm.generate_turn:
+        return None
+
+    def ask(phase: str, prompt: str, max_tokens: int) -> str:
+        return llm._chat_text(
+            SYSTEM_PROMPT,
+            prompt,
+            timeout=llm._model_timeout(30, 90, "AI_RPG_CLERK_ASK_TIMEOUT"),
+            usage=usage,
+            phase=phase,
+            max_tokens=max_tokens,
+            trace=trace,
+            temperature=0.0,
+        )
+
+    return ask
+
+
+def _clerk_done_line(req: dict[str, Any], out: dict[str, Any], cset: dict[str, Any]) -> str:
+    """The plain line the narrator is handed for a move the clerk applied: "the circuit board to Rosa [[J]], +5 caps"."""
+    facts = out.get("facts") or {}
+    other = facts.get("other") or {}
+    label = str(other.get("name") or "").strip()
+    if other.get("code"):
+        label = f"{label} [[{other['code']}]]".strip()
+    name = str((facts.get("item") or {}).get("name") or (req.get("item") or {}).get("name") or "").strip()
+    price = int(facts.get("price") or 0)
+    coins = _currency.format_amount(price, cset) if price else ""
+    act = req.get("act")
+    if act == "give":
+        return f"the {name} to {label}"
+    if act == "sell":
+        return f"the {name} to {label}, +{coins}" if coins else f"the {name} to {label}"
+    if act == "buy":
+        return f"the {name} from {label}, -{coins}" if coins else f"the {name} from {label}"
+    if act == "pay":
+        return f"{coins} to {label}"
+    if act == "take":
+        return f"the {name}, taken"
+    if act == "use":
+        return f"the {name}, in hand"
+    return f"the {name}, set down"
+
+
+def _clerk_refused_line(req: dict[str, Any], verdict: dict[str, Any], who: str, cset: dict[str, Any],
+                        other_name: str = "") -> str:
+    """The plain line for a refusal: "Juno has no rope". ``who`` is the player's public name."""
+    from app import clerk
+
+    facts = verdict.get("facts") or {}
+    name = str((facts.get("item") or {}).get("name") or (req.get("item") or {}).get("name") or "").strip()
+    other = str(((facts.get("other") or {}).get("name") or other_name or "")).strip()
+    reason = verdict.get("reason")
+    act = req.get("act")
+    if reason == clerk.NOT_HELD:
+        return f"no {name} here to take" if act == "take" else f"{who} has no {name}"
+    if reason == clerk.NOT_HERE:
+        if not other:
+            return f"nobody is named to take the {name}" if name else "nobody is named to be paid"
+        return f"{other} is not here"
+    if reason == clerk.CANNOT_PAY:
+        price = int(facts.get("price") or req.get("amount") or 0)
+        return f"{who} cannot pay {_currency.format_amount(price, cset)}" if price else f"{who} cannot pay that"
+    if reason == clerk.NO_OFFER:
+        return f"no price is agreed for the {name}" if name else "no sum is named"
+    if reason == clerk.SHORT:
+        return f"{who} has fewer {name} than that"
+    return f"{who} cannot do that"
+
+
+def _clerk_requests_for_line(
+    player_input: str,
+    context: dict[str, Any],
+    usage: list[dict[str, Any]],
+    trace: list[dict[str, Any]],
+    ask: Any = None,
+) -> dict[str, Any] | None:
+    """The clerk's pre-draft read of the player's line (docs/Clerk.md stage 2; app/clerk_read.py).
+
+    Candidates by keyword and record, one yes/no each, then clerk.check on every form. Shadow mode
+    (the default) writes nothing and notes ``clerk_shadow`` with the forms and verdicts; on mode
+    applies each ok form through clerk.apply and returns the ``done`` and ``refused`` lines for the
+    narrator's packet. None when the clerk is off or the line is empty.
+    """
+    from app import attack_intent, clerk, clerk_read
+
+    mode = _clerk_mode()
+    if mode == "off":
+        return None
+    line = _player_line(player_input).strip()
+    if not line:
+        return None
+    chosen = ask or clerk_read.ASK_OVERRIDE[0] or _model_clerk_ask(usage, trace)
+    people = attack_intent.people_here(context)
+    conv = context.get("conversation_turn") if isinstance(context.get("conversation_turn"), dict) else {}
+    addressed = next((str(c) for c in (conv.get("addressed") or []) if c), None)
+    player = context.get("player") if isinstance(context.get("player"), dict) else {}
+    who = str(player.get("public_name") or player.get("name") or "you").strip() or "you"
+    report: dict[str, Any] = {"asks": []}
+    done: list[str] = []
+    refused: list[str] = []
+    applied: list[dict[str, Any]] = []
+    verdicts: list[dict[str, Any]] = []
+    with connect().closing() as conn:
+        cset = _currency.active_set(conn)
+        purse = _purse.purse_units(conn, cset)
+        rows = [dict(r) for r in conn.execute("SELECT code, name, quantity FROM inventory WHERE quantity > 0").fetchall()]
+        requests = clerk_read.requests_from_line(
+            line, inventory_rows=rows, people_here=people, purse_units=purse, cset=cset, ask=chosen,
+            report=report, addressed=addressed,
+        )
+        labels = report.get("labels") or []
+        turn = _turn_value(conn)
+        for i, req in enumerate(requests):
+            label = labels[i] if i < len(labels) else {}
+            if mode == "on":
+                out = clerk.apply(conn, req, turn=turn)
+                verdict = {"ok": out["ok"], "reason": out["reason"], "facts": out.get("facts") or {}}
+                if out["ok"]:
+                    applied.append({"act": req["act"], **(out.get("applied") or {})})
+                    done.append(_clerk_done_line(req, out, cset))
+                else:
+                    refused.append(_clerk_refused_line(req, verdict, who, cset, str(label.get("other_name") or "")))
+            else:
+                verdict = clerk.check(conn, req)
+            verdicts.append(verdict)
+        if applied:
+            conn.commit()
+    pack: dict[str, Any] = {
+        "mode": mode,
+        "requests": requests,
+        "verdicts": verdicts,
+        "candidates": report.get("candidates") or [],
+        "asks": report.get("asks") or [],
+        "dropped": report.get("dropped") or [],
+    }
+    if mode == "on":
+        pack["done"] = done
+        pack["refused"] = refused
+        pack["applied"] = applied
+    if pack["candidates"] or requests:
+        turn_ledger.note(
+            "clerk",
+            "clerk_shadow" if mode == "shadow" else "clerk_on",
+            requests=requests,
+            verdicts=[{"ok": v.get("ok"), "reason": v.get("reason")} for v in verdicts],
+            candidates=pack["candidates"],
+            asks=len(pack["asks"]),
+            dropped=pack["dropped"],
+            done=done,
+            refused=refused,
+        )
+    return pack
+
+
+def _clerk_applied_summary(pack: dict[str, Any]) -> dict[str, Any]:
+    """What the clerk already moved this turn, for the post-draft readers to leave alone (on mode)."""
+    items: list[str] = []
+    units = 0
+    acts: list[str] = []
+    for entry in pack.get("applied") or []:
+        acts.append(str(entry.get("act") or ""))
+        for change in entry.get("inventory") or []:
+            name = str((change or {}).get("name") or "")
+            if name and name not in items:
+                items.append(name)
+        try:
+            units += int(entry.get("purse_delta") or 0)
+        except (TypeError, ValueError):
+            pass
+    return {"items": items, "units": units, "acts": acts}
+
+
 def _attack_check_for_line(
     model_input: str,
     context: dict[str, Any],
@@ -29701,6 +29908,22 @@ def play_turn(
     # model_usage and trace once the draft's lists exist.
     pre_draft_usage: list[dict[str, Any]] = []
     pre_draft_trace: list[dict[str, Any]] = []
+    # The clerk's read of the line (docs/Clerk.md stage 2, app/clerk_read.py): what the
+    # player's words commit to (give, sell, buy, pay, take, use, drop), checked against
+    # the records before the draft. Shadow (the default) only logs; on applies and tells
+    # the narrator through mechanics_context["clerk"].
+    clerk_pack: dict[str, Any] | None = None
+    if input_kind == "player" and not str(model_input).startswith("__"):
+        try:
+            clerk_pack = _clerk_requests_for_line(player_input, context, pre_draft_usage, pre_draft_trace)
+        except Exception as exc:
+            turn_ledger.note("clerk", "clerk_read_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+            clerk_pack = None
+        if clerk_pack and (clerk_pack.get("requests") or clerk_pack.get("candidates")):
+            mechanics_context["clerk"] = {
+                key: clerk_pack[key] for key in ("mode", "requests", "verdicts", "done", "refused") if key in clerk_pack
+            }
+            context["mechanics_context"] = mechanics_context
     try:
         from app.skill_checks import (
             infer_check_from_action,
@@ -30307,6 +30530,9 @@ def play_turn(
         result["_model_usage"] = [*pre_draft_usage, *(result.get("_model_usage") or [])]
     if pre_draft_trace:
         result["_model_trace"] = [*pre_draft_trace, *(result.get("_model_trace") or [])]
+    # What the clerk applied before the draft (on mode): the post-draft readers leave it alone.
+    if clerk_pack and clerk_pack.get("mode") == "on" and clerk_pack.get("applied") and isinstance(result, dict):
+        result["clerk_applied"] = _clerk_applied_summary(clerk_pack)
 
     # Attach the checks rolled before the draft to the turn output.
     try:

@@ -2017,6 +2017,12 @@ ACT_OUTCOME_RULE = (
     "to that. Success: it works. Do not soften it, upgrade it or leave it undecided. When act_outcome.injury "
     "is present, that hurt happens in the scene."
 )
+# The clerk settled the line's item and coin moves before the draft (docs/Clerk.md
+# stage 2, on mode): the one rule line for packet done / refused.
+CLERK_RULE = (
+    "done already happened before you write: show it as it says, do not undo or change it. "
+    "refused did not happen: the player lacks it; show that plainly."
+)
 # The act was the work of an open quest (playtest #85b, T7: the job was done in
 # the prose and never in the game). The engine has decided the step already.
 ACT_QUEST_RULE = (
@@ -2041,6 +2047,16 @@ def act_outcome_of(context: Any) -> dict[str, Any] | None:
     """The engine's outcome for this turn's declared act (playtest #85a), or None."""
     note = _mechanics_of(context).get("act_outcome")
     return note if isinstance(note, dict) and note.get("outcome") else None
+
+
+def clerk_of(context: Any) -> dict[str, Any] | None:
+    """The clerk's done and refused lines for this turn (docs/Clerk.md stage 2), only in on mode; else None."""
+    note = _mechanics_of(context).get("clerk")
+    if not isinstance(note, dict) or note.get("mode") != "on":
+        return None
+    done = [str(x) for x in note.get("done") or [] if str(x or "").strip()]
+    refused = [str(x) for x in note.get("refused") or [] if str(x or "").strip()]
+    return {"done": done, "refused": refused} if (done or refused) else None
 
 
 def previous_act_of(context: Any) -> dict[str, Any] | None:
@@ -2296,9 +2312,19 @@ def build_dsl_user_prompt(context: dict[str, Any], player_input: str) -> str:
             instructions.append(ACT_OUTCOME_RULE)
             if isinstance(outcome.get("quest"), dict):
                 instructions.append(ACT_QUEST_RULE)
+        # The clerk settled the line's moves before the draft (docs/Clerk.md stage 2,
+        # on mode): done is shown as it says, refused did not happen.
+        settled = clerk_of(context)
+        if settled:
+            if settled["done"]:
+                packet["done"] = settled["done"]
+            if settled["refused"]:
+                packet["refused"] = settled["refused"]
+            instructions.append(CLERK_RULE)
         # The player's own offer (playtest #75, T7: the last 3 gold offered for
         # directions was never paid). The engine takes the sum when it is accepted.
-        offer = player_trade_offer(own)
+        # Settled by the clerk already (done carries the coin): no second money line.
+        offer = None if (settled and settled["done"]) else player_trade_offer(own)
         if offer:
             # The offer in the world's coins and as the money command (m1): the
             # model never does the coin math, and "three silver" is no "0.03 gold".
