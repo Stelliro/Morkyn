@@ -1,6 +1,7 @@
 """Price ledger, settlement prices, trade offers and haggling.
 
-Status: built, not wired (TODO n15).
+Status: wired through the Clerk (docs/Clerk.md stage 4, 2026-11-03); the hooks under "Wiring (not done)" are
+the ones the Clerk did not take.
 
 The first time an item is priced the engine records it in price_ledger and price_index; later sales of
 the same item in the same settlement start from that first price, other settlements start from the
@@ -11,46 +12,40 @@ summary and a skill check result. Every amount is an int of the active currency 
 (app.currency). The module writes only its own three tables and no settings row of its own; a seed=None
 default on settlement_price, run_haggle or alternatives_for lets app.economy fall back to the campaign seed,
 which creates the campaign_rng_seed settings row once when it is absent. Nothing here moves gold or items,
-inserts a journal line or touches the player, inventory, npcs or quests: fulfilment_proposal() returns the
-changes and the wiring pass applies them. The live game does not call anything in this file.
+inserts a journal line or touches the player, inventory, npcs or quests: the Clerk (app/clerk.py) applies
+the moves through the engine's own writers and this module stays a leaf.
+
+Wired (the Clerk, docs/Clerk.md stage 4):
+  app/clerk_scene.py -> a price the scene quotes, the player's own offer and the other side's sum become rows
+      (open_offer, counter_offer); app/clerk_read.py -> answer_from_line over the clauses that commit, an
+      accept as the offer's own form (offer_id); app/clerk.py:answer_offer -> decline_offer / run_haggle
+      with the engine's skill check (world._clerk_haggle_inputs feeds player_stats, player_skills, the merged
+      check settings and a seeded rng, as apply_turn feeds resolve_check); app/clerk.py:apply -> the settled
+      price through accept_offer / mark_settled and record_price; world._clerk_requests_for_line -> expire_stale
+      once per turn at the player's place; world.get_state() -> state["open_trade_offers"] from state_view beside
+      state["open_quest_offers"]. The former apply_turn / _settle_stated_gold / resolve_turn_bands /
+      _settle_purse / _apply_inventory / _apply_player / fulfilment_proposal hooks are not used: the Clerk is the
+      one path, and the old readers skip what it applied (clerk_already_applied). apply_turn_intel is untouched.
 
 Wiring (not done):
-  app/world.py:apply_turn() -> between the gold_note = _settle_stated_gold(result, player_input) line and the
-      resolve_turn_bands(...) call: trade.record_turn_prices(conn, result=result, narration=_narration_text(result),
-      gold_note=gold_note, seller=seller, turn=turn, day=day, cset=cset) and, when the prose names no price,
-      trade.settlement_price(conn, name, settlement_id, day=day, cset=cset) for the GOLD op's amount. Only conn,
-      result, gold_note and turn are locals there; the hook adds cset = currency.active_set(conn),
-      day = get_world_time(conn)["day"] and seller = {"settlement_id", "location_id", "npc_id"} built from the
-      scene keeper (the npcs row the purchase names, or None when there is no keeper).
-  app/world.py:_settle_purse() -> instead of applying a named purchase: trade.open_offer(conn, trade.make_offer(
-      kind="buy", item_name=..., quantity=..., unit_price=..., cset=currency.active_set(conn), seller_npc_id=...,
-      location_id=..., settlement_id=..., turn=_turn_value(conn))) and park result["player"]["gold_delta"] = 0 with
-      gold_note["source"] = "offer_parked". That function has no turn or cset local; it already calls _turn_value(conn)
-      for its journal line.
-  app/world.py:get_state() -> beside state["open_quest_offers"]: state["open_trade_offers"] =
-      trade.state_view(conn, cset=currency.active_set(conn))["open_trade_offers"].
-  app/main.py:_answer_offer() -> the same shape for POST /api/trade/{id}/accept|decline|haggle|alternatives through
-      trade.accept_offer / trade.decline_offer / trade.run_haggle / trade.alternatives_for, 409 when the helper returns None.
-  app/world.py:apply_turn() -> beside the apply_turn_intel(conn, player_input, turn) call: answer =
-      trade.answer_from_line(trade.open_offers(conn), player_input, cset=cset) and the accept / decline / run_haggle call it names.
   app/world.py:_apply_turn_npc_relationship_deltas() -> for a HaggleResult with relationship_event:
       relationships.update_relationship(conn, npc_id, reason="haggle", **RELATIONSHIP_EVENTS[result["relationship_event"]]).
-  app/world.py:_apply_inventory() and _apply_player() -> fulfilment_proposal(offer, cset=cset): its inventory_changes go to
-      _apply_inventory(conn, changes) and its gold_delta_legacy to result["player"]["gold_delta"]; then trade.mark_settled(conn, id, turn=turn).
-  app/world.py:apply_turn() -> after the SELECT current_location_id FROM player WHERE id = 1 that sets _cur_loc_id
-      (there is no player object in apply_turn): trade.expire_stale(conn, turn=turn, location_id=_cur_loc_id).
+  app/main.py:_answer_offer() -> the same shape for POST /api/trade/{id}/accept|decline|haggle|alternatives through
+      trade.accept_offer / trade.decline_offer / trade.run_haggle / trade.alternatives_for, 409 when the helper returns None.
+  app/world.py:apply_turn() -> trade.record_turn_prices(conn, result=result, narration=_narration_text(result), ...)
+      for prices the prose names outside a Clerk form (the Clerk records the prices it settles).
 
 Turn on:
-  [ ] playthrough_options.trade_offers_enabled (default off) gates all of it; read by the wiring, never here
-  [ ] app/db.py:_migrate_columns(): try: from app.trade import ensure_schema; ensure_schema(conn) except Exception: pass
+  [x] app/db.py:_migrate_columns() creates the Clerk's tables; trade.ensure_schema runs on first use
+  [ ] playthrough_options.trade_offers_enabled: AI_RPG_CLERK=on|shadow|off gates it instead (world._clerk_mode)
   [ ] app/world.py:WORLD_TABLES and RESTORE_ORDER gain price_ledger, price_index, trade_offers; AUTOINC_TABLES gains
       price_ledger and trade_offers; price_index (text key) joins _REPLACE_ONLY_WHEN_EXPORTED and the two quest_clocks
       snapshot sites in _save_snapshot and _restore_snapshot_rows; _clear_playthrough deletes from all three
   [ ] routes: POST /api/trade/{id}/accept, /decline, /haggle, /alternatives on the _answer_offer pattern
   [ ] UI: an offer strip in the renderOfferPrompt style with Accept / Refuse / Haggle / Other options cards
-  [ ] prompt: one line in the DSL user prompt listing open trade offers; "a price only offered is not paid" is already there for GOLD
+  [x] prompt: the Clerk's done / refused lines carry the answer; open offers reach the UI through get_state
 
-Tests: tests/test_trade.py
+Tests: tests/test_trade.py, tests/test_clerk_trade.py
 """
 from __future__ import annotations
 

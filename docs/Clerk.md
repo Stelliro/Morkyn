@@ -129,6 +129,29 @@ Locks and keys (`use` key on door: held? present?), crafting (held parts -> made
 "did the player report it done in *their* line" before paying: the T11 hypothetical pay), bartering
 (goods for goods: two forms settled together, CLAUDE.md m2).
 
+## Built (what differs from the design above)
+
+1. **Stage 1** (app/clerk.py, tests/test_clerk.py): as designed. The NPC purse is rolled from a role band
+   (seeded) rather than set by the world; a `take` reads the place's or person's holdings, never the prose.
+2. **Stage 2** (app/clerk_read.py): as designed, with `AI_RPG_CLERK=off|shadow|on` (default shadow) in
+   place of a playthrough option; a candidate built from a name is dropped when no ask answers, one built
+   from a code is kept.
+3. **Stage 3** (app/clerk_line.py, app/clerk_scene.py): the must-show line is read by grammar, no ask;
+   the scene reader files proposals in shadow and on modes alike (records only); a gift held out is a
+   `buy` offer at 0 noted `gift`; a searched find the clerk filed is not also granted from the prose.
+4. **Stage 4** (app/clerk.py `answer_offer` / `owe` / `debts_to` / `pay_debt`, app/clerk_read.py
+   `offer_answer`, world `_clerk_requests_for_line`, tests/test_clerk_trade.py): trading goes through the
+   clerk end to end. Differences: (a) the form has `offer_id`, and a stated sum that meets an open offer for
+   the same item and person counts as the price on record whatever the offer's kind (the T40 "five caps for
+   the board" and the T42 "five caps is fine, here is the board" are one agreement); (b) a decline or a haggle
+   is a record change in shadow mode too (never purse or inventory), and a haggle's counter / refusal /
+   withdrawal reaches the narrator as a `done` fact, not a must-show line; (c) debts have a `creditor_name`
+   column beside the designed ones: the backstory's debt ("owes them two hundred caps") is filed at setup to
+   the name it finds ("Ledger") and bound to a person by the first payment "toward my debt" to someone here
+   (`debt_for_payment`); (d) the `trade_offer` packet line is shadow mode's only; (e) `get_state` gets
+   `open_trade_offers` and a `clerk` block (debts, holdings here), and the db export lists `purse_units`,
+   holdings, debts and offers. Not done: the haggle's relationship event, the `/api/trade` routes, any UI.
+
 ## Build order (tests from recorded turns; no 8B runs until Stell says)
 
 1. `app/clerk.py`: form, `check`, `apply`, holdings and NPC purse schema. Tests from qwen30 T52-55

@@ -804,6 +804,22 @@ def _migrate_columns(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    # What the player owes whom (app/clerk.py, docs/Clerk.md stage 4): creditor_kind 'npc'
+    # binds the row to an npcs id; 'name' is a creditor the backstory named that no row
+    # holds yet, bound by the first payment "toward my debt" to someone here.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS debts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            creditor_kind TEXT NOT NULL DEFAULT 'npc',
+            creditor_id INTEGER NOT NULL DEFAULT 0,
+            creditor_name TEXT NOT NULL DEFAULT '',
+            amount_units INTEGER NOT NULL DEFAULT 0,
+            note TEXT NOT NULL DEFAULT '',
+            turn INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
     table_columns = {
         table: {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
         for table in ("locations", "npcs", "inventory", "events", "player", "abilities")

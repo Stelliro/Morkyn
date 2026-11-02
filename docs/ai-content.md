@@ -53,7 +53,7 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 | `app/main.py` | FastAPI app, every `/api/*` route, `APP_VERSION` |
 | `app/world.py` | The engine: state, saves, `play_turn`, `apply_turn`, money, people, places (the largest file; read by section) |
 | `app/currency.py`, `app/purse.py`, `app/coin_rate.py` | Money: the world's currency set (or a custom coin and its rate, which only translates the engine's legacy-gold scale), the purse in base units |
-| `app/clerk.py` | The Clerk (docs/Clerk.md): one form for every item and coin move, `check` (held, present, can pay, on record, quantity: a decision string, no write) and `apply` through the engine's writers; NPC purses (`npcs.purse_units`) and `holdings` (what people carry, what places have) |
+| `app/clerk.py` | The Clerk (docs/Clerk.md): one form for every item and coin move (`offer_id` names the open offer it answers), `check` (held, present, can pay, on record, quantity: a decision string, no write) and `apply` through the engine's writers; NPC purses (`npcs.purse_units`, moved by every sale, purchase and payment) and `holdings` (what people carry, what places have); stage 4: the `debts` table (`owe`, `debts_to`, `pay_debt`, `debt_for_payment`: a pay to a creditor comes off the debt; `debt_from_backstory` files the setup's debt to the name it finds, bound by the first payment toward it), `answer_offer` (a typed decline or haggle moves the offer's record; the haggle runs `trade.run_haggle` with the engine's check), coin found reaching the purse by a `take` (`clerk_coin_taken`). `get_state` carries `open_trade_offers` (trade.state_view) and a `clerk` block (`debts`, `holdings_here`); tools/export_world_db.py lists `purse_units`, holdings, debts and offers |
 | `app/clerk_read.py` | The Clerk, stage 2: the pre-draft read of the player's line (candidates by verb class, held rows, codes, people here and `app.currency` sums; one yes/no per candidate). `world._clerk_requests_for_line` runs it under `AI_RPG_CLERK` = `shadow` (default: checked and logged as `clerk_shadow`, nothing written), `on` (applied; the packet gets `done` / `refused` and `turn_dsl.CLERK_RULE`) or `off` |
 | `app/clerk_line.py` | The Clerk, stage 3a: the must-show line after the draft. For every form the clerk settled or refused, the engine's own line (seeded pool, coins through `app.currency`, `[[X]]` codes); `read` says whether the draft shows it, contradicts it (another sum, the other side refusing, a refused hand-over shown) or leaves it out; `show` inserts it after the matching sentence in on mode (`attack_line.insert_after`, never a rewrite; `clerk_beats` beside `attack_beats`, ledger `clerk_line_shown` / `clerk_line_inserted` / `clerk_line_contradicted`) and only notes `clerk_line_shadow` in shadow mode. Runs where `interpreter.show_attacks` runs |
 | `app/clerk_scene.py` | The Clerk, stage 3b: the scene reader, proposals only. Candidates by keyword over the narration (a price quoted by someone here, a thing held out, a thing lying here after the player searched or took, the player's own offer from the line with the other side's sum as a counter), one yes/no each (cap 6, "no" or no answer drops); `file_proposals` writes open offers (`trade.open_offer` / `counter_offer`; a gift is a `buy` at 0 noted `gift`) and `holdings` rows, never purse or inventory. `world._clerk_scene_read` runs it in shadow and on modes beside the gold read (ledger `clerk_scene_filed` / `clerk_scene_none`); in on mode a searched find the clerk filed is not also granted from the prose (`clerk_find_filed`), and the packet gets `here_to_take_or_buy` |
@@ -125,6 +125,18 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   the attack line (shown / contradicted / unshown -> the engine's line inserted, no rewrite; `clerk_beats`), and
   the scene reader files proposals only (a price quoted -> trade offer, a thing held out -> holding + gift offer,
   a find -> the place's holding); packet `here_to_take_or_buy`. Not seen live.
+- The Clerk, stage 4 (app/clerk.py, app/clerk_read.py, world._clerk_requests_for_line, tests/test_clerk_trade.py):
+  trading through the clerk end to end. An open offer at the player's place is answered first (trade.answer_from_line
+  over the committing clauses: accept -> the offer's form with `offer_id`; decline / haggle -> `clerk.answer_offer`,
+  a record change in shadow mode too, the haggle rolled by the engine's check); a stated sum that meets an open
+  offer for the item and person is the price on record; `apply` settles the offer at the settled price and moves the
+  NPC's purse both ways (`clerk_cannot_pay` names the other side). `debts` table (creditor_kind npc | name,
+  creditor_id, creditor_name, amount_units, note, turn; in WORLD_TABLES / RESTORE_ORDER / AUTOINC_TABLES and
+  `_clear_playthrough`): the backstory's debt filed at setup, a pay to the creditor reduces it (`clerk_debt_paid`,
+  the `done` line says the remainder), packet `debts` beside `here_to_take_or_buy`. Coin found and taken reaches
+  the purse (`clerk_coin_taken`), never an inventory row. `trade.expire_stale` once per turn; the `trade_offer`
+  packet line is shadow mode's only. State keys: `open_trade_offers`, `clerk.debts`, `clerk.holdings_here`,
+  the NPC row's `purse_units`. app/trade.py is "wired through the Clerk" (its leaf tests say so). Not seen live.
 
 **0.11.4 (2026-10-28, stable)**
 - New-game settings are tabs (Primary, Identity, Powers, World, People, Rules, Checks & Dice,

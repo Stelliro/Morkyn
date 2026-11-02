@@ -117,6 +117,8 @@ WORLD_TABLES = [
     # What people carry and places have lying about (app/clerk.py, docs/Clerk.md).
     # Campaign state: a slot from before it loads it empty.
     "holdings",
+    # What the player owes whom (app/clerk.py, docs/Clerk.md stage 4).
+    "debts",
 ]
 # Slots written before a table joined the export do not name it. Loading one
 # must not wipe rows that slot never stored. An empty list still replaces:
@@ -203,8 +205,9 @@ AUTOINC_TABLES = [
     # Town grid knowledge is append-only, so a rewind removes a turn's rows by
     # max id with no snapshot rows at all (docs/TownGrid.md 9).
     "town_seen",
-    # The clerk's holdings rows a turn files (app/clerk.py).
+    # The clerk's holdings rows a turn files, and its debts (app/clerk.py).
     "holdings",
+    "debts",
 ]
 # Settings rows a turn writes after the snapshot (apply_turn) or just
 # before it (play_turn's social check). Snapshotted by key, absence
@@ -273,6 +276,7 @@ RESTORE_ORDER = [
     "town_cells",
     "town_seen",
     "holdings",
+    "debts",
 ]
 
 
@@ -4950,6 +4954,49 @@ def get_state(include_hidden: bool = False) -> dict[str, Any]:
             ]
         except Exception:
             state["open_quest_offers"] = []
+        # Open trade offers (app/trade.py's state view) and the clerk's records here (docs/Clerk.md
+        # stage 4): debts on record and what the place and the people here hold. No UI yet.
+        try:
+            from app import clerk, trade
+
+            state["open_trade_offers"] = trade.state_view(conn, cset=world_set)["open_trade_offers"]
+        except Exception:
+            state["open_trade_offers"] = []
+        try:
+            from app import clerk
+
+            here_id = int(player.get("current_location_id") or 0) if player else 0
+            debts_view = []
+            for debt in clerk.open_debts(conn)[:8]:
+                creditor = ""
+                creditor_code = ""
+                if str(debt.get("creditor_kind")) == "npc" and int(debt.get("creditor_id") or 0):
+                    row = conn.execute("SELECT name, code FROM npcs WHERE id = ?", (int(debt["creditor_id"]),)).fetchone()
+                    creditor = str((row["name"] if row else "") or "")
+                    creditor_code = str((row["code"] if row else "") or "").upper()
+                debts_view.append({
+                    "id": int(debt.get("id") or 0),
+                    "creditor": creditor or str(debt.get("creditor_name") or ""),
+                    "creditor_code": creditor_code,
+                    "creditor_id": int(debt.get("creditor_id") or 0),
+                    "units": int(debt.get("amount_units") or 0),
+                    "amount": _currency.format_amount(int(debt.get("amount_units") or 0), world_set),
+                    "note": str(debt.get("note") or ""),
+                })
+            holdings_view = [
+                {"owner": "place", "item_name": h["item_name"], "qty": int(h.get("qty") or 1)}
+                for h in (clerk.holdings_of(conn, "place", here_id) if here_id else [])[:12]
+            ]
+            for npc in npcs:
+                if int(npc.get("location_id") or 0) != here_id:
+                    continue
+                for h in clerk.holdings_of(conn, "npc", int(npc["id"]))[:6]:
+                    holdings_view.append({"owner": "npc", "owner_code": str(npc.get("code") or "").upper(),
+                                          "owner_name": str(npc.get("name") or ""), "item_name": h["item_name"],
+                                          "qty": int(h.get("qty") or 1)})
+            state["clerk"] = {"debts": debts_view, "holdings_here": holdings_view}
+        except Exception:
+            state["clerk"] = {"debts": [], "holdings_here": []}
         # Go with / Stay and Travel there buttons, and the set destination (TODO
         # n21, n22): drawn under the narration by static/app.js renderMovePrompt.
         try:
@@ -5392,14 +5439,15 @@ def _clear_playthrough(conn) -> None:
         # A new campaign has seen no streets, and its era may differ.
         "town_seen",
         "town_cells",
-        # What the last game's people carried and its places held (app/clerk.py).
+        # What the last game's people carried and its places held, and what it owed (app/clerk.py).
         "holdings",
+        "debts",
     ):
         conn.execute(f"DELETE FROM {table}")
     conn.execute(
         """
         DELETE FROM sqlite_sequence
-        WHERE name IN ('locations', 'npcs', 'faded_people', 'inventory', 'equipment_slots', 'inventory_capacity_modifiers', 'player_skills', 'abilities', 'events', 'conversations', 'response_drafts', 'aliases', 'player_aliases', 'karma_history', 'turn_summaries', 'model_logs', 'verification_memory', 'gm_events', 'turn_snapshots', 'journal', 'quests', 'quest_steps', 'npc_player_relationships', 'town_seen', 'holdings')
+        WHERE name IN ('locations', 'npcs', 'faded_people', 'inventory', 'equipment_slots', 'inventory_capacity_modifiers', 'player_skills', 'abilities', 'events', 'conversations', 'response_drafts', 'aliases', 'player_aliases', 'karma_history', 'turn_summaries', 'model_logs', 'verification_memory', 'gm_events', 'turn_snapshots', 'journal', 'quests', 'quest_steps', 'npc_player_relationships', 'town_seen', 'holdings', 'debts')
         """
     )
     conn.execute("DELETE FROM pacing")
@@ -5767,6 +5815,24 @@ def start_playthrough(options: dict[str, Any]) -> dict[str, Any]:
         from app.example_pools import remember_player_name
 
         remember_player_name(conn, player_name)
+        # A debt the backstory states ("owes them two hundred caps for a water filter") is on record
+        # from the start (docs/Clerk.md stage 4): filed once to the creditor named, bound to a person
+        # by the first payment toward it.
+        try:
+            from app import clerk as _clerk
+
+            stated_debt = _clerk.debt_from_backstory(character_backstory, world_set)
+            if stated_debt and stated_debt.get("units"):
+                filed_debt = _clerk.owe(conn, {"kind": "name", "id": 0, "name": str(stated_debt.get("creditor") or "")},
+                                        int(stated_debt["units"]), note=str(stated_debt.get("note") or "backstory"), turn=0)
+                if filed_debt is None and int(stated_debt["units"]) > 0:
+                    # No creditor named at all: still owed, to whoever the story says.
+                    filed_debt = _clerk.owe(conn, {"kind": "name", "id": 0, "name": "the one the story names"},
+                                            int(stated_debt["units"]), note=str(stated_debt.get("note") or "backstory"), turn=0)
+                turn_ledger.note("clerk", "clerk_debt_filed_from_backstory", creditor=str(stated_debt.get("creditor") or ""),
+                                 units=int(stated_debt["units"]), filed=bool(filed_debt))
+        except Exception:
+            pass
         try:
             from app.player_resources import seed_player_resources
 
@@ -29131,8 +29197,17 @@ def _clerk_done_line(req: dict[str, Any], out: dict[str, Any], cset: dict[str, A
     if act == "buy":
         return f"the {name} from {label}, -{coins}" if coins else f"the {name} from {label}"
     if act == "pay":
+        debt = (out.get("applied") or {}).get("debt") if isinstance(out.get("applied"), dict) else None
+        if isinstance(debt, dict):
+            # Against a debt on record (stage 4): the remainder is the fact the narrator keeps.
+            left = int(debt.get("after") or 0)
+            tail = f"{_currency.format_amount(left, cset)} still owed." if left > 0 else "the debt is cleared."
+            return f"{coins} to {label}; {tail}"
         return f"{coins} to {label}"
     if act == "take":
+        coin = (out.get("applied") or {}).get("coin") if isinstance(out.get("applied"), dict) else None
+        if isinstance(coin, dict) and int(coin.get("units") or 0) > 0:
+            return f"{_currency.format_amount(int(coin['units']), cset)}, picked up"
         return f"the {name}, taken"
     if act == "use":
         return f"the {name}, in hand"
@@ -29157,7 +29232,11 @@ def _clerk_refused_line(req: dict[str, Any], verdict: dict[str, Any], who: str, 
         return f"{other} is not here"
     if reason == clerk.CANNOT_PAY:
         price = int(facts.get("price") or req.get("amount") or 0)
-        return f"{who} cannot pay {_currency.format_amount(price, cset)}" if price else f"{who} cannot pay that"
+        # The other side pays for the player's sale (stage 4): they are the one short.
+        payer = other if (act == "sell" and other) else who
+        if act == "sell" and other and (facts.get("other") or {}).get("code"):
+            payer = f"{other} [[{(facts.get('other') or {}).get('code')}]]"
+        return f"{payer} cannot pay {_currency.format_amount(price, cset)}" if price else f"{payer} cannot pay that"
     if reason == clerk.NO_OFFER:
         return f"no price is agreed for the {name}" if name else "no sum is named"
     if reason == clerk.SHORT:
@@ -29198,16 +29277,47 @@ def _clerk_requests_for_line(
     refused: list[str] = []
     applied: list[dict[str, Any]] = []
     verdicts: list[dict[str, Any]] = []
+    answer_out: dict[str, Any] | None = None
     with connect().closing() as conn:
+        from app import trade
+
         cset = _currency.active_set(conn)
         purse = _purse.purse_units(conn, cset)
         rows = [dict(r) for r in conn.execute("SELECT code, name, quantity FROM inventory WHERE quantity > 0").fetchall()]
+        turn = _turn_value(conn)
+        here = clerk._here(conn)
+        # Offers go stale after their turns or when the player has left (stage 4): once per turn, here.
+        try:
+            expired = trade.expire_stale(conn, turn=turn, location_id=here or None)
+            if expired:
+                turn_ledger.note("clerk", "clerk_offers_expired", offers=expired)
+                conn.commit()
+        except Exception as exc:
+            turn_ledger.note("clerk", "clerk_expire_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+        open_rows = _clerk_open_offers_here(conn, here)
+        holdings_here = clerk.holdings_of(conn, "place", here) if here else []
         requests = clerk_read.requests_from_line(
             line, inventory_rows=rows, people_here=people, purse_units=purse, cset=cset, ask=chosen,
-            report=report, addressed=addressed,
+            report=report, addressed=addressed, open_offers=open_rows, holdings_here=holdings_here,
         )
         labels = report.get("labels") or []
-        turn = _turn_value(conn)
+        # A decline or a haggle moves the offer's record in shadow and on modes alike (a record, not a
+        # purse or inventory write); an accepted haggle becomes the form that settles it.
+        answer = report.get("answer") if isinstance(report.get("answer"), dict) else None
+        if answer and answer.get("action") in ("decline", "haggle"):
+            try:
+                answer_out = clerk.answer_offer(
+                    conn, answer, turn=turn, cset=cset, line=line, **_clerk_haggle_inputs(context),
+                )
+                conn.commit()
+            except Exception as exc:
+                turn_ledger.note("clerk", "clerk_answer_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+                answer_out = None
+            if answer_out and answer_out.get("request"):
+                requests = [answer_out["request"], *requests]
+                labels = [{"phrase": "accept the haggled price", "other_name": "", "by": "offer"}, *labels]
+            if answer_out and answer_out.get("line") and mode == "on" and not answer_out.get("request"):
+                done.append(answer_out["line"])
         for i, req in enumerate(requests):
             label = labels[i] if i < len(labels) else {}
             if mode == "on":
@@ -29225,6 +29335,8 @@ def _clerk_requests_for_line(
             conn.commit()
         # What is here to take or buy (stage 3): the narrator is told it in on mode.
         holdings = _clerk_holdings_here(conn) if mode == "on" else []
+        # What the player owes whom, at the creditor's place (stage 4): one plain line each, on mode.
+        debts = _clerk_debt_lines(conn, here, who, cset) if mode == "on" else []
     pack: dict[str, Any] = {
         "mode": mode,
         "requests": requests,
@@ -29234,13 +29346,23 @@ def _clerk_requests_for_line(
         "dropped": report.get("dropped") or [],
         "cset": cset,
     }
+    answer_seen = report.get("answer") if isinstance(report.get("answer"), dict) else None
+    if answer_seen or answer_out:
+        pack["answer"] = {k: (answer_seen or {}).get(k) for k in ("action", "offer_id", "bid", "item")}
+        if answer_out:
+            pack["answer"].update({k: answer_out.get(k) for k in ("action", "decision", "line")})
+            pack["answer"]["offer_id"] = int((answer_out.get("offer") or {}).get("id") or pack["answer"].get("offer_id") or 0)
+        elif answer_seen and answer_seen.get("action") == "accept":
+            pack["answer"]["decision"] = "accepted"
     if mode == "on":
         pack["done"] = done
         pack["refused"] = refused
         pack["applied"] = applied
         if holdings:
             pack["holdings"] = holdings
-    if pack["candidates"] or requests:
+        if debts:
+            pack["debts"] = debts
+    if pack["candidates"] or requests or answer_out:
         turn_ledger.note(
             "clerk",
             "clerk_shadow" if mode == "shadow" else "clerk_on",
@@ -29251,8 +29373,72 @@ def _clerk_requests_for_line(
             dropped=pack["dropped"],
             done=done,
             refused=refused,
+            answer=pack.get("answer"),
         )
     return pack
+
+
+def _clerk_open_offers_here(conn, here: int) -> list[dict[str, Any]]:
+    """The open trade offers the player can answer here (stage 4): those at this place or at no place, with
+    the other side's code and name added for the forms."""
+    from app import trade
+
+    out: list[dict[str, Any]] = []
+    for offer in trade.open_offers(conn, limit=trade.STATE_VIEW_LIMIT):
+        where = int(offer.get("location_id") or 0)
+        if where and here and where != here:
+            continue
+        seller = conn.execute("SELECT code, name FROM npcs WHERE id = ?", (int(offer.get("seller_npc_id") or 0),)).fetchone()
+        out.append({**offer, "seller_code": str((seller["code"] if seller else "") or "").upper(),
+                    "seller_name": str((seller["name"] if seller else "") or "")})
+    return out
+
+
+def _clerk_haggle_inputs(context: dict[str, Any]) -> dict[str, Any]:
+    """What trade.run_haggle's check needs, fed as apply_turn feeds resolve_check: the player's stats and
+    skills from the context, the merged check settings, and a seeded rng of this turn."""
+    from app.skill_checks import merge_check_settings
+
+    player = context.get("player") if isinstance(context.get("player"), dict) else {}
+    raw_bonus = player.get("effective_stats")
+    if isinstance(raw_bonus, dict):
+        stats = _gear_scores(raw_bonus)
+    else:
+        raw_stats = player.get("stats")
+        stats = raw_stats if isinstance(raw_stats, dict) else {}
+    skills = context.get("skills") if isinstance(context.get("skills"), list) else []
+    opts = ((context.get("settings") or {}).get("playthrough_options") or {}) if isinstance(context.get("settings"), dict) else {}
+    opts = opts if isinstance(opts, dict) else {}
+    check_cfg = merge_check_settings(opts.get("skill_check_settings") if isinstance(opts.get("skill_check_settings"), dict) else opts)
+    check_turn, check_seed = _skill_check_seed()
+    return {
+        "player_stats": stats,
+        "player_skills": skills,
+        "check_settings": check_cfg,
+        "rng": _skill_check_rng(check_turn, check_seed, 90, "haggle"),
+    }
+
+
+def _clerk_debt_lines(conn, here: int, who: str, cset: dict[str, Any]) -> list[str]:
+    """One plain line per debt whose creditor is here ("Juno owes Bisi Fontaine [[E]] 150 bottle caps."); a debt
+    filed to a name no row holds is told wherever the player is."""
+    from app import clerk
+
+    out: list[str] = []
+    for debt in clerk.open_debts(conn)[:6]:
+        amount = _currency.format_amount(int(debt.get("amount_units") or 0), cset)
+        if str(debt.get("creditor_kind")) == "npc" and int(debt.get("creditor_id") or 0):
+            npc = conn.execute("SELECT name, code, location_id FROM npcs WHERE id = ?", (int(debt["creditor_id"]),)).fetchone()
+            if npc is None or (here and int(npc["location_id"] or 0) != here):
+                continue
+            code = str(npc["code"] or "").strip().upper()
+            label = f"{npc['name']} [[{code}]]" if code else str(npc["name"] or "")
+        else:
+            label = str(debt.get("creditor_name") or "").strip()
+            if not label:
+                continue
+        out.append(f"{who} owes {label} {amount}.")
+    return out
 
 
 def _clerk_holdings_here(conn) -> list[str]:
@@ -30039,9 +30225,10 @@ def play_turn(
         except Exception as exc:
             turn_ledger.note("clerk", "clerk_read_failed", error=f"{type(exc).__name__}: {exc}"[:200])
             clerk_pack = None
-        if clerk_pack and (clerk_pack.get("requests") or clerk_pack.get("candidates") or clerk_pack.get("holdings")):
+        if clerk_pack and (clerk_pack.get("requests") or clerk_pack.get("candidates") or clerk_pack.get("holdings")
+                           or clerk_pack.get("debts") or clerk_pack.get("answer")):
             mechanics_context["clerk"] = {
-                key: clerk_pack[key] for key in ("mode", "requests", "verdicts", "done", "refused", "holdings")
+                key: clerk_pack[key] for key in ("mode", "requests", "verdicts", "done", "refused", "holdings", "debts")
                 if key in clerk_pack
             }
             context["mechanics_context"] = mechanics_context

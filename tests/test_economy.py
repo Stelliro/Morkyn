@@ -1001,7 +1001,10 @@ class EconomyDbTests(unittest.TestCase):
 class LeafTests(unittest.TestCase):
     # New modules of this same pass that the contracts allow to import economy (trade in-cluster,
     # settlement_visits lazily). Each must itself be an unwired leaf of the pass.
-    _ALLOWED_IMPORTERS = {"app/trade.py", "app/agreements.py", "app/settlement_visits.py"}
+    _ALLOWED_IMPORTERS = {"app/agreements.py", "app/settlement_visits.py"}
+    # app/trade.py is wired through the Clerk (docs/Clerk.md stage 4, 2026-11-03) and still imports
+    # economy for the market multiplier; economy itself stays a leaf.
+    _WIRED_IMPORTERS = {"app/trade.py"}
 
     def test_module_is_a_leaf(self):
         pattern = re.compile(r"app\.economy\b|from app import economy\b|import economy\b|app/economy")
@@ -1018,6 +1021,9 @@ class LeafTests(unittest.TestCase):
                     continue
                 if rel in self._ALLOWED_IMPORTERS:
                     self.assertIn("Status: built, not wired", text, f"{rel} imports economy but is not an unwired leaf")
+                    continue
+                if rel in self._WIRED_IMPORTERS:
+                    self.assertIn("Status: wired through the Clerk", text, f"{rel} imports economy and does not say how it is wired")
                     continue
                 offenders.append(rel)
         self.assertEqual(offenders, [], f"existing code refers to app.economy: {offenders}")

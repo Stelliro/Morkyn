@@ -29,8 +29,12 @@ CELL_LIMIT = 4000
 VIEW = [
     ("player", ["name", "level", "xp", "gold", "health", "max_health", "energy", "max_energy", "current_location_id"]),
     ("locations", ["id", "code", "name", "kind"]),
-    ("npcs", ["code", "name", "role", "location_id", "attitude", "trust", "knows_player_name"]),
+    ("npcs", ["code", "name", "role", "location_id", "attitude", "trust", "knows_player_name", "purse_units"]),
     ("inventory", ["name", "quantity", "item_type", "rarity", "equipped_slot"]),
+    # The clerk's records (app/clerk.py, app/trade.py): what people and places hold, what is owed, offers.
+    ("holdings", ["owner_kind", "owner_id", "item_name", "qty", "turn"]),
+    ("debts", ["creditor_kind", "creditor_id", "creditor_name", "amount_units", "note", "turn"]),
+    ("trade_offers", ["code", "status", "kind", "item_name", "quantity", "total_price", "counter_price", "seller_npc_id", "offered_turn"]),
     ("abilities", ["name", "rank", "locked", "cost", "power_type"]),
     ("player_skills", ["name", "rank", "xp"]),
     ("quests", ["code", "title", "status", "current_step", "total_steps", "reward_gold", "reward_xp"]),

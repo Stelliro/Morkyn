@@ -35,8 +35,15 @@ verb aimed at "me" ("give me the knife") is the other side's act.
 
 Asks: at most MAX_ASKS per line (``report["asks"]`` holds each with its timing, interpreter._ask).
 "no" drops the candidate. No answer (no model, a timeout, the cap) keeps a candidate only when it
-was built from a code (``!I5``, ``@A``, ``[[J]]``); a name-built one is dropped, and ``report["dropped"]``
-says why.
+was built from a code (``!I5``, ``@A``, ``[[J]]``) or from an open offer; a name-built one is
+dropped, and ``report["dropped"]`` says why.
+
+Stage 4: an open offer at the player's place is answered first (trade.answer_from_line over the
+clauses that commit, never a question or an "I ask whether"): an accept is the offer's own form
+(``offer_id`` set, the price on the table, one ask); a decline or a haggle bid is left in
+``report["answer"]`` for world._clerk_requests_for_line to move the record (clerk.answer_offer).
+A take of coin the scene reader filed as found ("I pick up the six caps") is a take of that
+holding by the coin's word, the count from the line or the whole pile.
 
 Run the tests:  .venv/bin/python -m unittest tests.test_clerk_read
 """
@@ -279,14 +286,32 @@ def other_in(text: str, people_here: list[dict[str, Any]], *, earlier: str = "",
     if named:
         return {**named, "by": "name"}
     if _PRONOUN_OTHER_RE.search(text) and not _ME_RE.search(text):
-        before = _named_person(str(earlier or "").lower(), people)
+        before = _last_named_person(str(earlier or ""), people)
         if before:
             return {**before, "by": "pronoun"}
-        for m in _NPC_CODE_RE.finditer(str(earlier or "")):
-            return person(m.group(1), "pronoun")
         if addressed and addressed.upper() in by_code:
             return person(addressed, "pronoun")
     return None
+
+
+def _last_named_person(earlier: str, people: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The person named or coded last in the text before the clause ("thank Teresa, then walk to @E Bisi and
+    pay ..." pays Bisi): the nearest mention wins, a code and a name alike."""
+    low = earlier.lower()
+    best: tuple[int, dict[str, Any]] | None = None
+    for p in people:
+        code = str(p.get("code") or "").upper()
+        positions: list[int] = []
+        if code:
+            positions += [m.start() for m in re.finditer(r"(?:@|\[\[)" + re.escape(code) + r"(?:\]\])?(?![\w])", earlier, re.I)]
+        name = str(p.get("name") or "")
+        if name and name.lower() in low:
+            positions.append(low.rfind(name.lower()))
+        for w in _name_words(name):
+            positions += [m.start() for m in re.finditer(r"(?<![\w'])" + re.escape(w.lower()) + r"(?![\w])", low)]
+        if positions and (best is None or max(positions) > best[0]):
+            best = (max(positions), {"code": code, "name": name, "kind": "npc"})
+    return best[1] if best else None
 
 
 # ---------------------------------------------------------------------------
@@ -309,6 +334,44 @@ def _clauses(text: str) -> list[tuple[int, str]]:
     return out
 
 
+def answer_text(line: str) -> str:
+    """The clauses of the line that commit: no question, no "I ask whether", no denied clause. What
+    trade.answer_from_line reads, so "I ask if she will buy it for eight caps" answers no offer."""
+    from app.prose_state import strip_negated_clauses
+
+    text = strip_negated_clauses(_norm(line))
+    kept: list[str] = []
+    for _start, clause in _clauses(text):
+        if _QUESTION_RE.search(clause) or _ASKED_RE.search(clause):
+            continue
+        kept.append(clause)
+    return ". ".join(kept)
+
+
+def _coin_take(after: str, cset: dict[str, Any], holdings_here: list[dict[str, Any]] | None) -> tuple[dict[str, Any], int] | None:
+    """A take of coin lying here: the holding named by the coin's word, the count the clause states or the
+    whole pile. None when no coin holding is here or the clause names no coin."""
+    if not holdings_here:
+        return None
+    coins = [h for h in holdings_here if isinstance(h, dict)
+             and clerk.is_coin_name(str(h.get("item_name") or h.get("name") or ""), cset)]
+    if not coins:
+        return None
+    sums = amounts_in(after, cset)
+    coin_re = re.compile(r"\b(?:" + currency.coin_pattern(cset) + r")|\b(?:coins?|coinage|change|money|cash)\b", re.I)
+    if not coin_re.search(after):
+        return None
+    row = coins[0]
+    name = str(row.get("item_name") or row.get("name") or "")
+    held = max(1, int(row.get("qty") or 1))
+    if sums:
+        # "the six caps": the count of the coin the holding is; capped at the pile.
+        denom = currency.denomination(cset, name.lower())
+        value = max(1, int((denom or {}).get("value") or 1))
+        return {"name": name, "code": None}, max(1, min(held, sums[0] // value))
+    return {"name": name, "code": None}, held
+
+
 def _form(act: str, item: dict[str, Any] | None, qty: int, other: dict[str, Any] | None, amount: int | None,
           by: str, clause: str) -> dict[str, Any]:
     return {
@@ -323,9 +386,11 @@ def _form(act: str, item: dict[str, Any] | None, qty: int, other: dict[str, Any]
 
 
 def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: list[dict[str, Any]],
-               cset: dict[str, Any], addressed: str | None = None) -> list[dict[str, Any]]:
+               cset: dict[str, Any], addressed: str | None = None,
+               holdings_here: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """The moves the line's words commit to, by keyword and record only (no model). Each:
-    {act, item: {name, code, qty} | None, other: code | None, other_name, amount, by: code|name, clause}."""
+    {act, item: {name, code, qty} | None, other: code | None, other_name, amount, by: code|name, clause}.
+    ``holdings_here`` (the place's holdings rows) lets a take of coin found name the coin holding."""
     from app.prose_state import strip_negated_clauses
 
     raw = _norm(line)
@@ -395,12 +460,17 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
                     continue
             elif act == "take":
                 noun = noun_after(after, cset, people_here)
+                coin = _coin_take(after, cset, holdings_here) if not noun else None
                 if noun:
                     item, qty = {"name": noun[0], "code": None}, noun[1]
+                elif coin:
+                    # "I pick up the six caps": the coin the scene reader filed as lying here (stage 4).
+                    item, qty = coin
+                    by = "coin"
                 elif held and held["by"] == "code":
                     item, by = held, "code"
                 else:
-                    continue  # "take the six caps", "take it": coin found is the scene reader's (stage 3)
+                    continue  # "take it": nothing on record to take
                 if clause_amounts and re.search(r"\bfor\s+(?:" + _DETERMINER + r"\s+)?(?:\$|\w+\s+" + currency.coin_pattern(cset) + ")", after, re.I):
                     act = "buy"  # "take it for 4 gold": a purchase at that price
                 else:
@@ -463,18 +533,87 @@ def ask_commits(line: str, phrase: str) -> str:
     return f"Read this.\n\n{line}\n\nDoes the player {phrase} in this line? Answer yes or no."
 
 
+def offer_answer(line: str, open_offers: list[dict[str, Any]] | None, cset: dict[str, Any]) -> dict[str, Any] | None:
+    """The open offer the line answers (trade.answer_from_line over the committing clauses), or None. The
+    answer carries the offer row as "offer"."""
+    from app import trade
+
+    rows = [o for o in open_offers or [] if isinstance(o, dict) and o.get("status") in trade.OPEN_STATES]
+    if not rows:
+        return None
+    text = answer_text(line)
+    if not text:
+        return None
+    answer = trade.answer_from_line(rows, text, cset=cset)
+    if not answer:
+        return None
+    offer = next((o for o in rows if int(o.get("id") or 0) == int(answer.get("offer_id") or 0)), None)
+    if offer is None:
+        return None
+    return {**answer, "offer": offer}
+
+
+def _same_thing(a: str, b: str) -> bool:
+    """Two item names for one thing, by the engine's matcher either way ("board" and "circuit board")."""
+    a_l, b_l = a.lower().strip(), b.lower().strip()
+    if not a_l or not b_l:
+        return False
+    return a_l == b_l or _mentions(a_l, b_l) or _mentions(b_l, a_l)
+
+
+def _accept_form(offer: dict[str, Any], clause: str) -> dict[str, Any]:
+    from app.clerk import _offer_price
+
+    return {
+        "act": str(offer.get("kind") or "buy"),
+        "item": {"name": str(offer.get("item_name") or ""), "code": None, "qty": max(1, int(offer.get("quantity") or 1))},
+        "other": str(offer.get("seller_code") or "").upper() or None,
+        "other_name": str(offer.get("seller_name") or ""),
+        "amount": int(_offer_price(offer)),
+        "by": "offer",
+        "clause": clause,
+        "offer_id": int(offer.get("id") or 0),
+    }
+
+
 def requests_from_line(line: str, *, inventory_rows: list[dict[str, Any]], people_here: list[dict[str, Any]],
                        purse_units: int, cset: dict[str, Any], ask: Ask | None, report: dict[str, Any],
-                       addressed: str | None = None) -> list[dict[str, Any]]:
-    """The clerk's forms for the player's line: candidates by keyword, one yes/no each, normalised with
-    clerk.make_request (source "line", the line as evidence). ``report`` gets "candidates", "asks",
-    "dropped", "capped" and "labels" (one {phrase, other_name, by} per form returned, in order)."""
+                       addressed: str | None = None, open_offers: list[dict[str, Any]] | None = None,
+                       holdings_here: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """The clerk's forms for the player's line: an answer to an open offer first (stage 4), then candidates
+    by keyword, one yes/no each, normalised with clerk.make_request (source "line", the line as evidence).
+    ``report`` gets "candidates", "asks", "dropped", "capped", "labels" (one {phrase, other_name, by} per
+    form returned, in order) and "answer" (the typed answer to an open offer, when there is one).
+
+    ``open_offers`` are the open rows at the player's place with "seller_code" / "seller_name" added by
+    the caller; an accept becomes that offer's form (``offer_id`` set). A decline or a haggle builds no
+    form here: the record moves in clerk.answer_offer, called by the wiring."""
     from app.interpreter import _ask, plain, yes_no
 
     report.setdefault("asks", [])
     report.setdefault("dropped", [])
     report["labels"] = []
-    found = candidates(line, inventory_rows=inventory_rows, people_here=people_here, cset=cset, addressed=addressed)
+    answer = offer_answer(line, open_offers, cset)
+    found: list[dict[str, Any]] = []
+    own = candidates(line, inventory_rows=inventory_rows, people_here=people_here, cset=cset, addressed=addressed,
+                     holdings_here=holdings_here)
+    if answer is not None:
+        offer = answer["offer"]
+        report["answer"] = {k: v for k, v in answer.items() if k != "offer"}
+        report["answer"]["item"] = str(offer.get("item_name") or "")
+        about = [f for f in own if f.get("item") and _same_thing(str(f["item"].get("name") or ""), str(offer.get("item_name") or ""))]
+        if answer.get("action") == "accept":
+            if any(f.get("act") in ("buy", "sell", "give") and f.get("amount") for f in about):
+                # The line itself moves the thing at a sum ("five caps is fine and hand her the board"):
+                # its own form settles the offer on record (clerk._agreed_offer_for); the answer is noted only.
+                report["answer"]["by"] = "line"
+            else:
+                found.append(_accept_form(offer, answer_text(line)))
+                own = [f for f in own if f not in about]
+        else:
+            # A decline or a haggle: the line's move of that thing is the answer, not a second form.
+            own = [f for f in own if f not in about]
+    found.extend(own)
     report["candidates"] = [{k: v for k, v in f.items() if k != "clause"} for f in found]
     report["purse_units"] = int(purse_units or 0)
     out: list[dict[str, Any]] = []
@@ -497,13 +636,13 @@ def requests_from_line(line: str, *, inventory_rows: list[dict[str, Any]], peopl
         if answer is False:
             report["dropped"].append({"act": form["act"], "phrase": phrase, "why": "the model says no"})
             continue
-        if answer is None and form.get("by") != "code":
+        if answer is None and form.get("by") not in ("code", "offer", "coin"):
             report["dropped"].append({"act": form["act"], "phrase": phrase, "why": f"{why}; built from a name, not a code"})
             continue
         try:
             request = clerk.make_request(
                 act=form["act"], item=form.get("item"), other=form.get("other"), amount=form.get("amount"),
-                source="line", evidence=line,
+                source="line", evidence=line, offer_id=form.get("offer_id"),
             )
         except ValueError as exc:
             report["dropped"].append({"act": form["act"], "phrase": phrase, "why": f"bad form: {exc}"})

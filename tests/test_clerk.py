@@ -455,7 +455,7 @@ class TheForm(unittest.TestCase):
 
         req = clerk.make_request(act="Buy", item={"name": " a  knife ", "code": "!i5", "qty": "2"}, other="@j", amount="30")
         self.assertEqual(req, {"who": "player", "act": "buy", "item": {"name": "a knife", "code": "I5", "qty": 2},
-                               "other": "J", "amount": 30, "source": "line", "evidence": ""})
+                               "other": "J", "amount": 30, "source": "line", "evidence": "", "offer_id": 0})
         self.assertIsNone(clerk.make_request(act="pay", amount=5)["item"])
         with self.assertRaises(ValueError):
             clerk.make_request(act="steal", item={"name": "x"})

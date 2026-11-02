@@ -1,29 +1,33 @@
-"""The Clerk: every item and coin move asks the engine first (docs/Clerk.md, stage 1).
-
-Status: built, not wired (stage 2 reads the player's line and runs it in shadow).
+"""The Clerk: every item and coin move asks the engine first (docs/Clerk.md, stages 1 and 4).
 
 One form (``make_request``), one checker (``check``: pure read, a decision string), one writer
 (``apply``: only after an ok verdict, through the engine's own inventory and purse writers). The
 model never moves a thing; it asks, and this module says yes or no.
 
-Stage 1 builds the counter and its records only; nothing calls it from a turn yet (stage 2 reads the
-player's line and runs it in shadow beside today's readers). The two records the checks need live
-here as well: an NPC's purse (``npcs.purse_units``, rolled from a role band the first time it is
-asked for, seeded, stored) and ``holdings`` (what a person carries or a place has lying about).
+The records the checks need live here: an NPC's purse (``npcs.purse_units``, rolled from a role
+band the first time it is asked for, seeded, stored; moved by every sale, purchase and payment),
+``holdings`` (what a person carries or a place has lying about) and, since stage 4, ``debts``
+(what the player owes whom: ``owe``, ``debts_to``, ``pay_debt``; a ``pay`` to a creditor reduces
+the debt and the verdict carries the remainder).
 
 Refusals, in the order they are decided:
   clerk_not_held    the mover does not hold the item (inventory for the player; holdings otherwise)
   clerk_not_here    the other side is not at the player's place, or is nobody
-  clerk_cannot_pay  the payer's purse is below the price
+  clerk_cannot_pay  the payer's purse is below the price (the NPC's purse for a sale or a pay to the player)
   clerk_no_offer    a buy or sell with no price on record (open offer or price ledger), or a pay with no sum
   clerk_short       held quantity below the quantity asked
 ok is ``clerk_ok``; a successful apply notes ``clerk_applied``. Every verdict is noted on the turn
 ledger as area "clerk" with the form (safe when no ledger is open).
 
+A form may name ``offer_id``: the open offer the player answered (trade.answer_from_line, read in
+app/clerk_read.py); its price on the table is the price on record and the settlement closes it. A
+``take`` of a holding named by the coin's word (coins the scene reader filed as found) reaches the
+purse, never an inventory row (``clerk_coin_taken``).
+
 Amounts are base units of the world's currency set (app.currency), ints the engine read from
 ``$N`` or coin words; never a model's own number.
 
-Run the tests:  .venv/bin/python -m unittest tests.test_clerk
+Run the tests:  .venv/bin/python -m unittest tests.test_clerk tests.test_clerk_trade
 """
 from __future__ import annotations
 
@@ -47,6 +51,10 @@ CANNOT_PAY = "clerk_cannot_pay"
 NO_OFFER = "clerk_no_offer"
 SHORT = "clerk_short"
 APPLIED = "clerk_applied"
+DEBT_PAID = "clerk_debt_paid"
+COIN_TAKEN = "clerk_coin_taken"
+
+FORM_KEYS: frozenset[str] = frozenset({"who", "act", "item", "other", "amount", "source", "evidence", "offer_id"})
 
 HOLDINGS_SQL = """
 CREATE TABLE IF NOT EXISTS holdings (
@@ -58,6 +66,48 @@ CREATE TABLE IF NOT EXISTS holdings (
     turn INTEGER NOT NULL DEFAULT 0
 )
 """
+# What the player owes whom (stage 4). creditor_kind 'npc' binds the row to an npcs id; 'name'
+# is a creditor named at setup (the backstory's "owes the Ledger two hundred caps") that no row
+# holds yet: the first payment "toward my debt" to someone here binds it to them.
+DEBTS_SQL = """
+CREATE TABLE IF NOT EXISTS debts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    creditor_kind TEXT NOT NULL DEFAULT 'npc',
+    creditor_id INTEGER NOT NULL DEFAULT 0,
+    creditor_name TEXT NOT NULL DEFAULT '',
+    amount_units INTEGER NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
+    turn INTEGER NOT NULL DEFAULT 0
+)
+"""
+_DEBT_WORD_RE = re.compile(r"\b(?:debt|debts|owe|owes|owed|owing|tab|arrears|what\s+i\s+owe)\b", re.I)
+# "owes them two hundred caps for a water filter", "owes the Ledger 200 caps": the backstory's debt.
+_BACKSTORY_DEBT_RE = re.compile(
+    r"\b[Oo]wes?\s+(?P<who>(?:the\s+)?[A-Z][\w'’-]*(?:\s+[A-Z][\w'’-]*){0,2}|them|him|her|"
+    r"(?:the\s+)?[a-z][\w'’-]*(?:\s+[a-z][\w'’-]*){0,2}?)"
+    r"\s+(?P<sum>[^.;,]{1,60}?)\s*(?=\bfor\b|[.;,]|$)",
+)
+# "two hundred caps", "three thousand credits": the hundreds and thousands app.currency's parser leaves
+# to the digits; folded to digits before the parse.
+_SCALE_WORDS = {"hundred": 100, "thousand": 1000}
+_SMALL_WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+                "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40,
+                "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
+_SCALED_RE = re.compile(r"\b(?P<small>" + "|".join(_SMALL_WORDS) + r"|\d{1,3})\s+(?P<scale>hundred|thousand)\b"
+                        r"(?:(?:\s+and\s+|\s+)(?P<rest>(?:" + "|".join(w for w in _SMALL_WORDS if w not in ("a", "an"))
+                        + r"|\d{1,2})\b))?", re.I)
+
+
+def _fold_scaled_numbers(text: str) -> str:
+    def fold(m: re.Match[str]) -> str:
+        small = m.group("small").lower()
+        base = int(small) if small.isdigit() else _SMALL_WORDS.get(small, 1)
+        total = base * _SCALE_WORDS[m.group("scale").lower()]
+        rest = (m.group("rest") or "").lower()
+        if rest:
+            total += int(rest) if rest.isdigit() else _SMALL_WORDS.get(rest, 0)
+        return str(total)
+    return _SCALED_RE.sub(fold, str(text or ""))
 
 # What a person is likely to carry, in legacy gold (converted to the world's units by
 # app.currency.from_legacy_gold): the band is picked by a word in the role, first match wins.
@@ -149,6 +199,8 @@ def make_request(**fields: Any) -> dict[str, Any]:
         "amount": units,
         "source": source,
         "evidence": str(fields.get("evidence") or "")[:400],
+        # The open trade offer this form answers (stage 4); 0 for none.
+        "offer_id": max(0, _int(fields.get("offer_id"), 0)),
     }
 
 
@@ -158,8 +210,9 @@ def make_request(**fields: Any) -> dict[str, Any]:
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
-    """The holdings table and npcs.purse_units when missing. Idempotent; no commit here."""
+    """The holdings and debts tables and npcs.purse_units when missing. Idempotent; no commit here."""
     conn.execute(HOLDINGS_SQL)
+    conn.execute(DEBTS_SQL)
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(npcs)").fetchall()}
     if "purse_units" not in columns:
         try:
@@ -305,6 +358,147 @@ def set_npc_purse(conn: sqlite3.Connection, npc_id: int, units: int) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Records: debts (stage 4)
+# ---------------------------------------------------------------------------
+
+
+def _creditor_fields(conn: sqlite3.Connection, creditor: Any) -> tuple[str, int, str]:
+    """(creditor_kind, creditor_id, creditor_name) for an npcs id, a code, a {"kind","id","name"} dict or a
+    plain name. A name no row holds is kind 'name' with id 0."""
+    if isinstance(creditor, dict):
+        kind = str(creditor.get("kind") or "npc")
+        cid = _int(creditor.get("id"))
+        name = str(creditor.get("name") or "")
+        if kind == "npc" and cid:
+            row = conn.execute("SELECT name FROM npcs WHERE id = ?", (cid,)).fetchone()
+            return "npc", cid, str((row["name"] if row else "") or name)
+        return ("npc", cid, name) if cid else ("name", 0, name)
+    if isinstance(creditor, int) and not isinstance(creditor, bool):
+        row = conn.execute("SELECT name FROM npcs WHERE id = ?", (creditor,)).fetchone()
+        return "npc", int(creditor), str(row["name"] if row else "")
+    text = str(creditor or "").strip()
+    code = _code(text)
+    npc = _npc_by_code(conn, code) if code and _CODE_RE.match(code) else None
+    if npc is not None:
+        return "npc", _int(npc["id"]), str(npc["name"] or "")
+    if text:
+        row = conn.execute("SELECT id, name FROM npcs WHERE lower(name) = lower(?)", (text,)).fetchone()
+        if row is not None:
+            return "npc", _int(row["id"]), str(row["name"] or "")
+    return "name", 0, text
+
+
+def owe(conn: sqlite3.Connection, creditor: Any, amount: int, note: str = "", turn: int = 0) -> dict[str, Any] | None:
+    """File a debt of ``amount`` base units to ``creditor`` (an npcs id, a code, a name or a dict); None for
+    nothing owed. A debt already on record to the same creditor grows by the amount instead."""
+    ensure_schema(conn)
+    units = _int(amount)
+    if units <= 0:
+        return None
+    kind, cid, name = _creditor_fields(conn, creditor)
+    if not cid and not name:
+        return None
+    for row in debts_to(conn, {"kind": kind, "id": cid, "name": name}):
+        conn.execute("UPDATE debts SET amount_units = amount_units + ?, turn = ? WHERE id = ?", (units, _int(turn), row["id"]))
+        stored = conn.execute("SELECT * FROM debts WHERE id = ?", (row["id"],)).fetchone()
+        return dict(stored) if stored else None
+    cur = conn.execute(
+        "INSERT INTO debts (creditor_kind, creditor_id, creditor_name, amount_units, note, turn) VALUES (?, ?, ?, ?, ?, ?)",
+        (kind, cid, name[:120], units, str(note or "")[:300], _int(turn)),
+    )
+    stored = conn.execute("SELECT * FROM debts WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return dict(stored) if stored else None
+
+
+def debts_to(conn: sqlite3.Connection, creditor: Any) -> list[dict[str, Any]]:
+    """Open debts (amount > 0) to this creditor: by npcs id when bound, else by name, oldest first."""
+    ensure_schema(conn)
+    kind, cid, name = _creditor_fields(conn, creditor)
+    if kind == "npc" and cid:
+        rows = conn.execute(
+            "SELECT * FROM debts WHERE amount_units > 0 AND ((creditor_kind = 'npc' AND creditor_id = ?) "
+            "OR (creditor_kind = 'name' AND lower(creditor_name) = lower(?) AND ? != '')) ORDER BY id ASC",
+            (cid, name, name),
+        ).fetchall()
+    elif name:
+        rows = conn.execute(
+            "SELECT * FROM debts WHERE amount_units > 0 AND lower(creditor_name) = lower(?) ORDER BY id ASC", (name,)
+        ).fetchall()
+    else:
+        rows = []
+    return [dict(r) for r in rows]
+
+
+def open_debts(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    ensure_schema(conn)
+    return [dict(r) for r in conn.execute("SELECT * FROM debts WHERE amount_units > 0 ORDER BY id ASC").fetchall()]
+
+
+def unbound_debts(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Debts filed to a name no npcs row holds (the backstory's creditor), oldest first."""
+    return [d for d in open_debts(conn) if str(d.get("creditor_kind")) != "npc" or not _int(d.get("creditor_id"))]
+
+
+def bind_debt(conn: sqlite3.Connection, debt_id: int, npc_id: int) -> dict[str, Any] | None:
+    """Bind a debt to the person it is paid to. The name on the row stays as the note's context."""
+    row = conn.execute("SELECT * FROM debts WHERE id = ?", (_int(debt_id),)).fetchone()
+    npc = conn.execute("SELECT id, name FROM npcs WHERE id = ?", (_int(npc_id),)).fetchone()
+    if row is None or npc is None:
+        return None
+    conn.execute("UPDATE debts SET creditor_kind = 'npc', creditor_id = ? WHERE id = ?", (_int(npc["id"]), row["id"]))
+    stored = conn.execute("SELECT * FROM debts WHERE id = ?", (row["id"],)).fetchone()
+    return dict(stored) if stored else None
+
+
+def pay_debt(conn: sqlite3.Connection, debt_id: int, amount: int, turn: int = 0) -> dict[str, Any] | None:
+    """Reduce a debt by a payment; returns {"id", "before", "paid", "after"} (after is never below 0)."""
+    row = conn.execute("SELECT * FROM debts WHERE id = ?", (_int(debt_id),)).fetchone()
+    if row is None:
+        return None
+    before = max(0, _int(row["amount_units"]))
+    paid = min(before, max(0, _int(amount)))
+    conn.execute("UPDATE debts SET amount_units = ?, turn = ? WHERE id = ?", (before - paid, _int(turn), row["id"]))
+    return {"id": _int(row["id"]), "before": before, "paid": paid, "after": before - paid}
+
+
+def debt_for_payment(conn: sqlite3.Connection, npc_id: int, evidence: str = "") -> dict[str, Any] | None:
+    """The debt a payment to this person settles: one bound to them first; else, when the line speaks of a
+    debt, the one unbound debt on record (it is bound to them at apply). None when nothing is owed."""
+    bound = debts_to(conn, _int(npc_id))
+    if bound:
+        return bound[0]
+    if not _DEBT_WORD_RE.search(str(evidence or "")):
+        return None
+    loose = unbound_debts(conn)
+    return loose[0] if len(loose) == 1 else None
+
+
+def debt_from_backstory(text: str, cset: dict[str, Any]) -> dict[str, Any] | None:
+    """The one debt a backstory states ("owes them two hundred caps for a water filter"): {"creditor", "units",
+    "note"}; creditor "" when the text only says them / him / her. None when no sum is read."""
+    body = _fold_scaled_numbers(re.sub(r"\s+", " ", str(text or "")))
+    for m in _BACKSTORY_DEBT_RE.finditer(body):
+        try:
+            found = currency.parse_amount(m.group("sum"), cset)
+        except Exception:
+            found = None
+        units = _int((found or {}).get("units"))
+        if units <= 0:
+            continue
+        who = str(m.group("who") or "").strip()
+        if who.lower() in {"them", "him", "her", "you", "us", "me"}:
+            # "runs salvage for the Ledger ... and owes them": the last named party before the debt.
+            named = re.findall(r"\b(?:the|for|to|with|by)\s+((?:[A-Z][\w'’-]+)(?:\s+(?:of\s+)?[A-Z][\w'’-]+){0,2})", body[:m.start()])
+            creditor = named[-1] if named else ""
+        else:
+            creditor = re.sub(r"^(?:the)\s+", "", who, flags=re.I)
+        tail = body[m.end():m.end() + 80]
+        reason = re.match(r"\s*for\s+(?P<what>[^.;,]{1,60})", tail)
+        return {"creditor": creditor, "units": units, "note": (reason.group("what").strip() if reason else "")[:120]}
+    return None
+
+
+# ---------------------------------------------------------------------------
 # Reading the records for a form
 # ---------------------------------------------------------------------------
 
@@ -391,9 +585,35 @@ def _offer_price(offer: dict[str, Any]) -> int:
     return _int(offer.get("total_price"))
 
 
-def _price_on_record(conn: sqlite3.Connection, kind: str, name: str, qty: int, npc_id: int) -> dict[str, Any] | None:
-    """The price the records hold for this trade: an open offer first, else the price ledger. None = no record."""
+def _agreed_offer_for(conn: sqlite3.Connection, name: str, npc_id: int, stated: int) -> dict[str, Any] | None:
+    """An open offer for this item with this person at the very sum the line states, whatever its kind: the
+    player's "five caps for the board" filed as a buy and "five caps is fine, here is the board" two turns on
+    are one agreement (qwen30 T40-T42)."""
+    if stated <= 0:
+        return None
+    key = trade.item_key(name)
+    for offer in trade.open_offers(conn, limit=50):
+        if offer.get("item_key") != key and not _name_matches(name, str(offer.get("item_name") or "")):
+            continue
+        seller = _int(offer.get("seller_npc_id"))
+        if seller and npc_id and seller != npc_id:
+            continue
+        if _offer_price(offer) == stated:
+            return offer
+    return None
+
+
+def _price_on_record(conn: sqlite3.Connection, kind: str, name: str, qty: int, npc_id: int, *,
+                     offer_id: int = 0, stated: int | None = None) -> dict[str, Any] | None:
+    """The price the records hold for this trade: the offer the form answers (``offer_id``), else an open
+    offer of this kind, else an open offer at the stated sum, else the price ledger. None = no record."""
+    if offer_id:
+        answered = trade.get_offer(conn, offer_id)
+        if answered is not None and answered.get("status") in (*trade.OPEN_STATES, "accepted"):
+            return {"basis": "offer", "offer_id": _int(answered.get("id")), "offer": answered, "price": _offer_price(answered)}
     offer = _offer_for(conn, kind, name, npc_id)
+    if offer is None and stated:
+        offer = _agreed_offer_for(conn, name, npc_id, _int(stated))
     if offer is not None:
         return {"basis": "offer", "offer_id": _int(offer.get("id")), "offer": offer, "price": _offer_price(offer)}
     known = trade.known_price(conn, name)
@@ -408,6 +628,42 @@ def _price_on_record(conn: sqlite3.Connection, kind: str, name: str, qty: int, n
         if unit > 0:
             return {"basis": "ledger", "offer_id": 0, "offer": None, "price": unit * max(1, qty)}
     return None
+
+
+def is_coin_name(name: str, cset: dict[str, Any] | None = None) -> bool:
+    """A holding or item named by the coin's own word ("bottle caps", "coins"): a word of the world's set
+    (``cset``, the active one) first, then the engine's old coin matcher."""
+    text = " ".join(str(name or "").strip().lower().split())
+    if not text:
+        return False
+    if cset is not None:
+        words = set(currency.coin_words(cset))
+        if text in words or (text.split() or [""])[-1] in words:
+            return True
+    try:
+        from app.world import _coin_name_match
+
+        return bool(_coin_name_match(text))
+    except Exception:
+        return False
+
+
+def coin_units_of(name: str, qty: int, cset: dict[str, Any]) -> int:
+    """What a coin holding is worth in base units: ``qty`` of the denomination the name is (clerk_scene.coin_holding
+    files "bottle caps" x6), else the sum the name itself states ("1 gold and 5 silver" x1); 0 when neither."""
+    count = max(1, _int(qty, 1))
+    denom = currency.denomination(cset, str(name or "").strip().lower())
+    if denom is not None:
+        return count * max(0, _int(denom.get("value"), 0))
+    try:
+        found = currency.parse_amount(str(name or ""), cset)
+    except Exception:
+        found = None
+    units = _int((found or {}).get("units"))
+    if units > 0:
+        return units * count
+    # A bare coin word of the old sets ("coins"): one of the smallest unit each.
+    return count if is_coin_name(name, cset) else 0
 
 
 # ---------------------------------------------------------------------------
@@ -435,6 +691,9 @@ def check(conn: sqlite3.Connection, request: dict[str, Any]) -> dict[str, Any]:
     if other is not None:
         facts["other"] = other
     mover_is_player = req["who"] == "player"
+    mover = None if mover_is_player else _resolve_other(conn, req["who"], here)
+    if mover is not None:
+        facts["mover"] = mover
 
     # --- held: the mover holds the thing (give, sell, drop, use; take reads the other's holdings) ---
     held_row = None
@@ -449,8 +708,7 @@ def check(conn: sqlite3.Connection, request: dict[str, Any]) -> dict[str, Any]:
             if held_row is not None:
                 facts["item"] = {"name": str(held_row["name"]), "code": str(held_row["code"] or ""), "held": held_qty}
         else:
-            who = _resolve_other(conn, req["who"], here)
-            held = holding_row(conn, "npc", who["id"], item.get("name") or "") if who else None
+            held = holding_row(conn, "npc", mover["id"], item.get("name") or "") if mover else None
             held_qty = _int(held["qty"]) if held else 0
             if held:
                 facts["item"] = {"name": held["item_name"], "code": "", "held": held_qty}
@@ -472,16 +730,27 @@ def check(conn: sqlite3.Connection, request: dict[str, Any]) -> dict[str, Any]:
             return _verdict(False, NOT_HERE, facts, req)
         if held_qty < qty:
             return _verdict(False, SHORT, facts, req)
+        if held and is_coin_name(str(held["item_name"]), cset):
+            # Coin found and taken reaches the purse, never an inventory row (stage 4).
+            facts["coin_units"] = coin_units_of(str(held["item_name"]), qty, cset)
         return _verdict(True, OK, facts, req)
 
     # --- present: the other side is here and is someone ---
     if act in ("give", "sell", "buy", "pay"):
-        if other is None:
+        if not mover_is_player:
+            # Someone here hands or pays the player: they must be here and alive; the player is the other side.
+            if mover is None or mover.get("kind") != "npc":
+                facts["why"] = f"no one holds the code {req.get('who')}"
+                return _verdict(False, NOT_HERE, facts, req)
+            if not mover.get("present") or mover.get("dead"):
+                facts["why"] = "they are dead" if mover.get("dead") else "they are not here"
+                return _verdict(False, NOT_HERE, facts, req)
+        elif other is None:
             facts["why"] = "nobody named" if not req.get("other") else f"no one holds the code {req.get('other')}"
             return _verdict(False, NOT_HERE, facts, req)
-        if not other.get("present"):
+        elif not other.get("present"):
             return _verdict(False, NOT_HERE, facts, req)
-        if other.get("dead") and act != "give":
+        elif other.get("dead") and act != "give":
             facts["why"] = "they are dead"
             return _verdict(False, NOT_HERE, facts, req)
 
@@ -493,7 +762,7 @@ def check(conn: sqlite3.Connection, request: dict[str, Any]) -> dict[str, Any]:
             return _verdict(False, NO_OFFER, facts, req)
         name = str((facts.get("item") or {}).get("name") or item.get("name") or "")
         npc_id = other["id"] if other and other["kind"] == "npc" else 0
-        record = _price_on_record(conn, act, name, qty, npc_id)
+        record = _price_on_record(conn, act, name, qty, npc_id, offer_id=_int(req.get("offer_id")), stated=req.get("amount"))
         if record is not None:
             facts["price"] = record["price"]
             facts["basis"] = record["basis"]
@@ -513,6 +782,11 @@ def check(conn: sqlite3.Connection, request: dict[str, Any]) -> dict[str, Any]:
                 facts["why"] = "no sum named"
                 return _verdict(False, NO_OFFER, facts, req)
             facts["price"] = price
+            if mover_is_player and other is not None and other["kind"] == "npc":
+                debt = debt_for_payment(conn, other["id"], str(req.get("evidence") or ""))
+                if debt is not None:
+                    facts["debt"] = {"id": _int(debt["id"]), "owed": _int(debt["amount_units"]),
+                                     "creditor": str(debt.get("creditor_name") or other.get("name") or "")}
         else:
             price = record["price"] if record is not None else req.get("amount")
         payer_is_player = (act in ("buy", "pay") and mover_is_player) or (act == "sell" and not mover_is_player)
@@ -521,7 +795,9 @@ def check(conn: sqlite3.Connection, request: dict[str, Any]) -> dict[str, Any]:
                 purse = _purse.purse_units(conn, cset)
                 facts["purse"] = purse
             else:
-                payer = other if other and other["kind"] == "npc" else None
+                # The player's sale is paid by the other side; a person's own pay or buy is paid by them.
+                payer = other if mover_is_player else mover
+                payer = payer if payer and payer.get("kind") == "npc" else None
                 purse = npc_purse(conn, payer["id"], store=False) if payer else 0
                 facts["other_purse"] = purse
             if purse < price:
@@ -541,7 +817,7 @@ def check(conn: sqlite3.Connection, request: dict[str, Any]) -> dict[str, Any]:
 
 
 def _is_form(request: Any) -> bool:
-    return isinstance(request, dict) and set(request) == {"who", "act", "item", "other", "amount", "source", "evidence"}
+    return isinstance(request, dict) and set(request) == FORM_KEYS
 
 
 # ---------------------------------------------------------------------------
@@ -567,11 +843,22 @@ def _move_inventory(conn: sqlite3.Connection, name: str, delta: int, reason: str
 
 
 def _settle_offer(conn: sqlite3.Connection, offer_id: int, price: int, turn: int) -> dict[str, Any] | None:
+    """Close the offer the move settles at the settled price: open -> accepted -> settled; one a haggle
+    already accepted goes straight to settled."""
     if not offer_id:
         return None
-    accepted = trade.accept_offer(conn, offer_id, turn=turn, price=price)
-    if accepted is None:
+    current = trade.get_offer(conn, offer_id)
+    if current is None:
         return None
+    if current.get("status") in trade.OPEN_STATES:
+        accepted = trade.accept_offer(conn, offer_id, turn=turn, price=price)
+        if accepted is None:
+            return None
+    elif current.get("status") != "accepted":
+        return None
+    elif _int(current.get("total_price")) != _int(price):
+        conn.execute("UPDATE trade_offers SET total_price = ?, unit_price = ? WHERE id = ?",
+                     (_int(price), max(0, _int(price) // max(1, _int(current.get("quantity"), 1))), _int(offer_id)))
     return trade.mark_settled(conn, offer_id, turn=turn)
 
 
@@ -618,8 +905,17 @@ def apply(conn: sqlite3.Connection, request: dict[str, Any], *, turn: int) -> di
     elif act == "take":
         hold(conn, other["kind"], other["id"], name, -qty, turn)
         applied["holdings"][f"{other['kind']}:{other['id']}"] = {name: -qty}
-        applied["inventory"].append(_move_inventory(conn, name, qty, f"taken from {other_label or 'here'}"))
-        line = f"Took {name} x{qty}" + (f" from {other_label}." if other_label else ".")
+        coin_units = _int(facts.get("coin_units"))
+        if coin_units > 0:
+            # Coin found reaches the purse by the take, never an inventory row (stage 4).
+            _purse.add_units(conn, coin_units, cset)
+            applied["purse_delta"] = coin_units
+            applied["coin"] = {"name": name, "qty": qty, "units": coin_units}
+            turn_ledger.note("clerk", COIN_TAKEN, name=name, qty=qty, units=coin_units)
+            line = f"Took {currency.format_amount(coin_units, cset)}" + (f" from {other_label}." if other_label else ".")
+        else:
+            applied["inventory"].append(_move_inventory(conn, name, qty, f"taken from {other_label or 'here'}"))
+            line = f"Took {name} x{qty}" + (f" from {other_label}." if other_label else ".")
     elif act == "sell":
         applied["inventory"].append(_move_inventory(conn, name, -qty, f"sold to {other_label}"))
         if price:
@@ -662,8 +958,18 @@ def apply(conn: sqlite3.Connection, request: dict[str, Any], *, turn: int) -> di
                 set_npc_purse(conn, other["id"], had + price)
                 applied["npc_purse"][other["id"]] = price
             line = f"Paid {currency.format_amount(price, cset)} to {other_label}."
+            debt = facts.get("debt") if isinstance(facts.get("debt"), dict) else None
+            if debt and other and other["kind"] == "npc":
+                # A payment to a creditor comes off the debt (stage 4); a debt filed to a name is bound to them.
+                bind_debt(conn, _int(debt["id"]), other["id"])
+                paid = pay_debt(conn, _int(debt["id"]), price, turn)
+                if paid is not None:
+                    applied["debt"] = {**paid, "creditor": str(debt.get("creditor") or other_label)}
+                    turn_ledger.note("clerk", DEBT_PAID, creditor=other_label, paid=paid["paid"], remaining=paid["after"])
+                    line = (f"Paid {currency.format_amount(price, cset)} to {other_label} against the debt; "
+                            + (f"{currency.format_amount(paid['after'], cset)} still owed." if paid["after"] > 0 else "the debt is cleared."))
         else:
-            payer = _resolve_other(conn, req["who"], _int(facts.get("here")))
+            payer = facts.get("mover") if isinstance(facts.get("mover"), dict) else None
             if payer and payer["kind"] == "npc":
                 had = npc_purse(conn, payer["id"])
                 set_npc_purse(conn, payer["id"], had - price)
@@ -686,3 +992,124 @@ def apply(conn: sqlite3.Connection, request: dict[str, Any], *, turn: int) -> di
         applied["journal"] = line
     turn_ledger.note("clerk", APPLIED, request=req, applied=applied)
     return {"ok": True, "reason": OK, "facts": facts, "applied": applied, "request": req}
+
+
+# ---------------------------------------------------------------------------
+# Answering an open offer (stage 4): decline, haggle; an accept is a form
+# ---------------------------------------------------------------------------
+
+
+def _offer_label(conn: sqlite3.Connection, offer: dict[str, Any]) -> str:
+    """The other side of an offer as the prose calls them: "Rosa Jansen [[J]]"; "the seller" for nobody."""
+    npc = conn.execute("SELECT name, code FROM npcs WHERE id = ?", (_int(offer.get("seller_npc_id")),)).fetchone()
+    if npc is None:
+        return "the seller"
+    code = str(npc["code"] or "").strip().upper()
+    name = str(npc["name"] or "").strip()
+    return f"{name} [[{code}]]".strip() if code else (name or "the seller")
+
+
+def request_for_offer(conn: sqlite3.Connection, offer: dict[str, Any], *, evidence: str = "",
+                      price: int | None = None) -> dict[str, Any] | None:
+    """The form that settles an offer the player accepted: the offer's own kind, item and quantity, the other
+    side by code, the price on the table (or the one given) and ``offer_id``. None when the offer names no
+    person on record or is not a goods trade (a service or barter offer is a terms sheet, not a move)."""
+    if str(offer.get("kind") or "") not in ("buy", "sell"):
+        return None
+    npc = conn.execute("SELECT code FROM npcs WHERE id = ?", (_int(offer.get("seller_npc_id")),)).fetchone()
+    code = str((npc["code"] if npc else "") or "").strip().upper()
+    if not code:
+        return None
+    on_table = _offer_price(offer) if price is None else _int(price)
+    return make_request(
+        act=str(offer["kind"]), item={"name": str(offer.get("item_name") or ""), "code": None,
+                                     "qty": max(1, _int(offer.get("quantity"), 1))},
+        other=code, amount=on_table, source="line", evidence=evidence, offer_id=_int(offer.get("id")),
+    )
+
+
+def answer_offer(
+    conn: sqlite3.Connection,
+    answer: dict[str, Any],
+    *,
+    turn: int,
+    cset: dict[str, Any],
+    line: str = "",
+    player_stats: dict[str, Any] | None = None,
+    player_skills: list[Any] | None = None,
+    check_settings: dict[str, Any] | None = None,
+    rng: Any = None,
+) -> dict[str, Any]:
+    """Move the offer's record by the player's typed answer (trade.answer_from_line's shape: offer_id, action,
+    bid). A decline closes it; a haggle runs trade.run_haggle with the engine's check and the offer is
+    accepted, countered, left or withdrawn by the roll; an accept changes nothing here (its form settles it).
+
+    Returns {"action", "decision", "offer", "line", "request", "check"}: ``line`` is the plain fact for the
+    narrator ("Rosa [[J]] takes 8 bottle caps for the board."), ``request`` the form for an accepted
+    answer or haggle (None otherwise). A record change is noted ``clerk_offer_declined`` /
+    ``clerk_offer_haggled``; nothing here touches purse, inventory or holdings.
+    """
+    out: dict[str, Any] = {"action": str(answer.get("action") or ""), "decision": "", "offer": None, "line": "",
+                           "request": None, "check": None}
+    offer = trade.get_offer(conn, _int(answer.get("offer_id")))
+    if offer is None or offer.get("status") not in trade.OPEN_STATES:
+        out["decision"] = "not_open"
+        return out
+    who = _offer_label(conn, offer)
+    item = str(offer.get("item_name") or "")
+    if out["action"] == "decline":
+        closed = trade.decline_offer(conn, _int(offer["id"]), turn=turn)
+        out["offer"] = closed or offer
+        out["decision"] = "declined"
+        out["line"] = f"{who}'s offer of the {item} is declined; nothing changes hands."
+        turn_ledger.note("clerk", "clerk_offer_declined", offer_id=_int(offer["id"]), item=item)
+        return out
+    if out["action"] == "accept":
+        out["offer"] = offer
+        out["decision"] = "accepted"
+        out["request"] = request_for_offer(conn, offer, evidence=line)
+        return out
+    if out["action"] != "haggle":
+        out["decision"] = "unknown"
+        return out
+    bid = _int(answer.get("bid"))
+    if bid <= 0:
+        out["decision"] = "no_bid"
+        return out
+    try:
+        result = trade.run_haggle(
+            conn, _int(offer["id"]), bid=bid, turn=turn, cset=cset, player_stats=player_stats or {},
+            player_skills=player_skills or [], check_settings=check_settings, rng=rng, player_line=line,
+        )
+    except ValueError as exc:
+        # Rounds spent: the price stands.
+        out["decision"] = "refused"
+        out["offer"] = offer
+        out["line"] = f"{who} will not bargain further; the {item} stays at {currency.format_amount(_offer_price(offer), cset)}."
+        turn_ledger.note("clerk", "clerk_offer_haggled", offer_id=_int(offer["id"]), bid=bid, haggle="rounds_spent",
+                         error=str(exc)[:120])
+        return out
+    if result is None:
+        out["decision"] = "not_open"
+        return out
+    haggle = result.get("haggle") or {}
+    stored = result.get("offer") or offer
+    decision = str(haggle.get("decision") or "")
+    price = _int(haggle.get("price"))
+    out.update({"offer": stored, "check": result.get("check"), "haggle": haggle})
+    if decision == "accept":
+        out["decision"] = "accepted"
+        out["line"] = f"{who} takes {currency.format_amount(price, cset)} for the {item}."
+        out["request"] = request_for_offer(conn, stored, evidence=line, price=price)
+    elif decision == "counter":
+        out["decision"] = "countered"
+        out["line"] = f"{who} will not go below {currency.format_amount(price, cset)} for the {item}."
+    elif decision == "insulted":
+        out["decision"] = "withdrawn"
+        out["line"] = f"{who} is insulted by {currency.format_amount(bid, cset)} and withdraws the {item}."
+    else:
+        out["decision"] = "refused"
+        out["line"] = f"{who} will not bargain; the {item} stays at {currency.format_amount(price, cset)}."
+    turn_ledger.note("clerk", "clerk_offer_haggled", offer_id=_int(offer["id"]), bid=bid, haggle=out["decision"],
+                     price=price, outcome=str(haggle.get("outcome") or ""))
+    return out

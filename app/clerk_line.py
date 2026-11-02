@@ -138,6 +138,7 @@ _REFUSALS: dict[str, tuple[str, ...]] = {
     "not_here_other": ("{O} is not here.", "{O} is nowhere in reach.", "There is no {O} here to deal with."),
     "not_here_nobody": ("There is no one here to hand it to.", "Nobody is here to take it.", "No one is here for that."),
     "cannot_pay": ("You do not have {C} to pay.", "Your purse falls short of {C}.", "{C} is more than you carry."),
+    "cannot_pay_other": ("{O} does not have {C}.", "{O} cannot find {C} to pay.", "{O} comes up short of {C}."),
     "no_offer_item": ("No price is agreed for the {I}.", "The {I} has no price yet.", "Nothing is settled on the {I}'s price."),
     "no_offer_sum": ("No sum was named.", "There is no sum to pay.", "Nothing was named to pay."),
     "short": ("You do not have that many {I}.", "You have fewer {I} than that.", "There are not that many {I} on you."),
@@ -216,6 +217,9 @@ def line_for(request: dict[str, Any], verdict_or_applied: dict[str, Any] | None,
             return _pick(_REFUSALS["not_here_other"], seed).format(O=other, I=item, C=coins)
         return _pick(_REFUSALS["not_here_nobody"], seed)
     if reason == clerk.CANNOT_PAY:
+        if act == "sell" and other:
+            # The other side pays for the player's sale (stage 4).
+            return _pick(_REFUSALS["cannot_pay_other"], seed).format(O=other, C=coins or "the coin")
         return _pick(_REFUSALS["cannot_pay"], seed).format(C=coins or "that") if coins else "You cannot pay that."
     if reason == clerk.NO_OFFER:
         if item:

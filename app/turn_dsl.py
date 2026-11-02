@@ -2067,6 +2067,21 @@ def clerk_holdings_of(context: Any) -> list[str]:
     return [str(x) for x in note.get("holdings") or [] if str(x or "").strip()][:8]
 
 
+def clerk_debts_of(context: Any) -> list[str]:
+    """What the player owes whom, at the creditor's place (docs/Clerk.md stage 4), only in on mode; else []."""
+    note = _mechanics_of(context).get("clerk")
+    if not isinstance(note, dict) or note.get("mode") != "on":
+        return []
+    return [str(x) for x in note.get("debts") or [] if str(x or "").strip()][:6]
+
+
+def clerk_owns_offers(context: Any) -> bool:
+    """In on mode the clerk files and settles the player's offers (stage 4): the old trade_offer packet line
+    is shadow mode's only."""
+    note = _mechanics_of(context).get("clerk")
+    return isinstance(note, dict) and note.get("mode") == "on"
+
+
 def previous_act_of(context: Any) -> dict[str, Any] | None:
     """How the last rolled act turned out (playtest #85a), or None."""
     note = _mechanics_of(context).get("previous_act")
@@ -2334,10 +2349,15 @@ def build_dsl_user_prompt(context: dict[str, Any], player_input: str) -> str:
         here_holds = clerk_holdings_of(context)
         if here_holds:
             packet["here_to_take_or_buy"] = here_holds
+        # What the player owes whom, at the creditor's place (stage 4, on mode): plain facts, no rule.
+        owed = clerk_debts_of(context)
+        if owed:
+            packet["debts"] = owed
         # The player's own offer (playtest #75, T7: the last 3 gold offered for
         # directions was never paid). The engine takes the sum when it is accepted.
-        # Settled by the clerk already (done carries the coin): no second money line.
-        offer = None if (settled and settled["done"]) else player_trade_offer(own)
+        # Settled by the clerk already (done carries the coin), or the clerk owns the
+        # offers (on mode: filed as a record, settled by the player's next line): no second money line.
+        offer = None if ((settled and settled["done"]) or clerk_owns_offers(context)) else player_trade_offer(own)
         if offer:
             # The offer in the world's coins and as the money command (m1): the
             # model never does the coin math, and "three silver" is no "0.03 gold".

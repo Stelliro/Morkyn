@@ -1020,13 +1020,13 @@ class RunHaggleDbTests(unittest.TestCase):
 class LeafTests(unittest.TestCase):
     # Sibling leaves of this pass may name app.trade (economy's docstring lists the in-cluster call,
     # agreements imports it); each must carry the unwired Status line.
-    # app/clerk.py (docs/Clerk.md stage 1) reads offers and the ledger and settles them; it is
-    # not called from a turn until stage 2.
-    _ALLOWED_MENTIONS = {"app/economy.py", "app/agreements.py", "app/currency.py", "app/clerk.py"}
-    # The Clerk is the designed turn path into trade.py's records (docs/Clerk.md stages 3-4):
-    # app/clerk_scene.py files what a scene quotes as open offers and counters. trade.py stays
-    # a leaf (it imports nothing of the engine); these callers need no "not wired" line.
-    _CLERK_CALLERS = {"app/clerk_scene.py"}
+    _ALLOWED_MENTIONS = {"app/economy.py", "app/agreements.py", "app/currency.py"}
+    # The Clerk is the turn path into trade.py's records (docs/Clerk.md stages 3-4, wired 2026-11-03):
+    # app/clerk_scene.py files what a scene quotes as open offers and counters, app/clerk_read.py
+    # reads the player's answer, app/clerk.py settles and haggles, app/world.py expires offers once a
+    # turn and shows them in get_state. trade.py stays a leaf (it imports nothing of the engine);
+    # these callers need no "not wired" line.
+    _CLERK_CALLERS = {"app/clerk_scene.py", "app/clerk_read.py", "app/clerk.py", "app/world.py", "app/clerk_line.py"}
 
     def test_module_is_a_leaf(self):
         pattern = re.compile(r"app\.trade\b|from app import trade\b|import trade\b|app/trade")
@@ -1049,7 +1049,8 @@ class LeafTests(unittest.TestCase):
                 offenders.append(rel)
         self.assertEqual(offenders, [], f"existing code refers to app.trade: {offenders}")
         doc = trade.__doc__ or ""
-        self.assertIn("Status: built, not wired (TODO n15).", doc)
+        self.assertIn("Status: wired through the Clerk (docs/Clerk.md stage 4", doc)
+        self.assertIn("Wired (the Clerk, docs/Clerk.md stage 4):", doc)
         self.assertIn("Wiring (not done):", doc)
         self.assertIn("Turn on:", doc)
         self.assertIn("Tests: tests/test_trade.py", doc)
@@ -1091,7 +1092,7 @@ class LeafTests(unittest.TestCase):
         self.assertIn("trade_offers_enabled", doc)
         self.assertIn("record_turn_prices", doc)
         self.assertIn("fulfilment_proposal", doc)
-        self.assertIn("Status: built, not wired", source_text())
+        self.assertIn("Status: wired through the Clerk", source_text())
 
     def test_module_imports_nothing_heavy_at_import_time(self):
         import importlib
