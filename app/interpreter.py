@@ -1420,6 +1420,12 @@ def run(text: str, records: dict[str, Any], ask: Ask, turn_result: dict[str, Any
         # The other way round: every rolled attack has the engine's result line
         # where the prose leaves it out or says otherwise (no ask: engine reads).
         text = show_attacks(text, turn_result, match, report, records, events)
+        # The same for what the clerk settled or refused before the draft (docs/Clerk.md stage 3,
+        # app/clerk_line.py): the engine's line where the prose leaves it out or says otherwise.
+        if isinstance(records.get("clerk"), dict):
+            from app import clerk_line
+
+            text = clerk_line.show(text, records.get("clerk"), report, records=records)
         # Where the body lies when the roster has the person elsewhere than the player.
         place_bodies(text, events, records, ask, report, match)
         text, returned = hold_the_dead(text, records, ask, report, match)

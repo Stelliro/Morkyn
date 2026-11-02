@@ -1,0 +1,449 @@
+"""The Clerk, stage 3a: the must-show line after the draft (docs/Clerk.md "After the draft").
+
+The attack line's pattern (app/attack_line.py, CLAUDE.md 2026-10-24: the engine writes the outcome
+line, the narrator writes the scene around it) applied to what the clerk settled before the draft.
+For every ``done`` form the clerk applied and every ``refused`` one, the engine has its own plain
+line (``line_for``: a seeded pool draw, coins through app.currency, codes in the ``[[X]]`` form the
+prose uses). ``read`` says what the draft shows of it, by grammar and the engine's names, no ask:
+
+  shown         a sentence names the item (and the other side, for a move between two parties)
+                beside a verb of that act, and nothing near it says otherwise
+  contradicted  such a sentence names a different sum, or the other side refuses; for a refused
+                form, the draft shows the hand-over the engine refused
+  unshown       the draft leaves it out
+
+``show`` is the wiring (called where interpreter.show_attacks runs): in on mode an unshown or
+contradicted fact gets the engine's line put in after the matching sentence (attack_line.insert_after;
+at the end when nothing matches), never a rewrite and never a sentence dropped; each becomes a
+``clerk_beats`` entry beside ``attack_beats``. In shadow mode nothing is inserted and the ledger
+notes ``clerk_line_shadow`` with what it would have done.
+
+Run the tests:  .venv/bin/python -m unittest tests.test_clerk_line
+"""
+from __future__ import annotations
+
+import random
+import re
+from typing import Any
+
+from app import clerk, currency, turn_ledger
+from app.attack_line import insert_after
+
+# The verbs a scene shows each act with (any tense; the draft is written to "you").
+_GIVE = (r"hand(?:s|ed|ing)?(?:\s+over)?|giv(?:e|es|en|ing)|gave|pass(?:es|ed|ing)?|offer(?:s|ed|ing)?|"
+         r"h(?:o|e)ld(?:s|ing)?\s+out|press(?:es|ed|ing)?|slid(?:e|es|ing)?|toss(?:es|ed|ing)?|"
+         r"set(?:s|ting)?|plac(?:e|es|ed|ing)|put(?:s|ting)?|drop(?:s|ped|ping)?|tak(?:e|es|ing)|took|"
+         r"accept(?:s|ed|ing)?|pocket(?:s|ed|ing)?|turn(?:s|ed|ing)?\s+over|surrender(?:s|ed|ing)?|"
+         r"reliev(?:e|es|ed|ing)\s+you\s+of|chang(?:e|es|ed|ing)\s+hands|exchang(?:e|es|ed|ing)")
+_COIN_MOVE = (r"pay(?:s|ing)?|paid|count(?:s|ed|ing)?(?:\s+out)?|sell(?:s|ing)?|sold|buy(?:s|ing)?|bought|"
+              r"trad(?:e|es|ed|ing)|purchas(?:e|es|ed|ing)|settl(?:e|es|ed|ing)|cost(?:s)?|owe(?:s|d)?")
+_TAKE = (r"tak(?:e|es|ing)|took|pick(?:s|ed|ing)?(?:\s+up)?|snatch(?:es|ed|ing)?|grab(?:s|bed|bing)?|"
+         r"pocket(?:s|ed|ing)?|lift(?:s|ed|ing)?|pull(?:s|ed|ing)?|tug(?:s|ged|ging)?|scoop(?:s|ed|ing)?|"
+         r"shov(?:e|es|ed|ing)|slip(?:s|ped|ping)?|stow(?:s|ed|ing)?|collect(?:s|ed|ing)?|gather(?:s|ed|ing)?|"
+         r"pluck(?:s|ed|ing)?|claim(?:s|ed|ing)?|hoist(?:s|ed|ing)?|work(?:s|ed|ing)?\s+(?:it\s+)?free|"
+         r"pr(?:y|ies|ied|ying)|wrench(?:es|ed|ing)?|retriev(?:e|es|ed|ing)")
+_USE = (r"draw(?:s|ing|n)?|drew|rais(?:e|es|ed|ing)|level(?:s|led|ed|ling|ing)?|grip(?:s|ped|ping)?|"
+        r"wield(?:s|ed|ing)?|aim(?:s|ed|ing)?|swing(?:s|ing)?|swung|read(?:y|ies|ied|ying)|lift(?:s|ed|ing)?|"
+        r"pull(?:s|ed|ing)?|tak(?:e|es|ing)|took|h(?:o|e)ld(?:s|ing)?|clutch(?:es|ed|ing)?|brandish(?:es|ed|ing)?|"
+        r"in\s+(?:your|one|each)\s+hand|unsheath(?:e|es|ed|ing)|unsling(?:s|ing)?|unslung|cock(?:s|ed|ing)?|"
+        r"light(?:s|ed|ing)?|lit|us(?:e|es|ed|ing)|fir(?:e|es|ed|ing)|shoot(?:s|ing)?|shot|stab(?:s|bed|bing)?|"
+        r"strik(?:e|es|ing)|struck|thrust(?:s|ing)?")
+_DROP = (r"drop(?:s|ped|ping)?|set(?:s|ting)?\s+(?:it\s+|them\s+)?down|put(?:s|ting)?\s+(?:it\s+|them\s+)?down|"
+         r"leav(?:e|es|ing)|left|discard(?:s|ed|ing)?|toss(?:es|ed|ing)?|let(?:s|ting)?\s+(?:it|them)?\s*go|"
+         r"abandon(?:s|ed|ing)?|lay(?:s|ing)?\s+(?:it\s+|them\s+)?(?:down|aside)|laid|cast(?:s|ing)?\s+aside")
+_VERBS_BY_ACT = {
+    "give": _GIVE,
+    "sell": _GIVE + "|" + _COIN_MOVE,
+    "buy": _GIVE + "|" + _COIN_MOVE,
+    "pay": _GIVE + "|" + _COIN_MOVE,
+    "take": _TAKE,
+    "use": _USE,
+    "drop": _DROP,
+}
+_VERB_RES = {act: re.compile(r"(?<![A-Za-z])(?:" + forms + r")(?![A-Za-z])", re.I) for act, forms in _VERBS_BY_ACT.items()}
+# The other side saying no to the move, in the sentence that shows it or the next.
+_REFUSES_RE = re.compile(
+    r"\b(?:refus\w*|declin\w*|shak(?:es|ing|e)\s+(?:his|her|their|its)\s+head|won['’]t\s+(?:take|accept|have|touch)|"
+    r"will\s+not\s+(?:take|accept|have|touch)|not\s+interested|push(?:es|ed|ing)?\s+(?:it|them|the\s+\w+)\s+back|"
+    r"hand(?:s|ed|ing)?\s+(?:it|them)\s+back|giv(?:e|es|ing)\s+(?:it|them)\s+back|gave\s+(?:it|them)\s+back|"
+    r"wav(?:es|ed|ing|e)\s+(?:it|them|you)\s+(?:off|away)|turn(?:s|ed|ing)?\s+(?:it|them|you)\s+down|no\s+deal|"
+    r"keep(?:s)?\s+(?:it|your\s+\w+)|doesn['’]t\s+(?:take|want|accept)|does\s+not\s+(?:take|want|accept)|"
+    r"wants?\s+nothing|not\s+for\s+sale|can['’]t\s+(?:take|accept)|cannot\s+(?:take|accept))",
+    re.I,
+)
+# The draft showing the lack the engine refused on ("no rope", "empty hands", "nothing to give").
+_LACK_RE = re.compile(
+    r"\b(?:no|without|lack\w*|nothing|empty|don['’]t\s+have|do\s+not\s+have|haven['’]t|have\s+not|not\s+(?:got|have|carrying)|"
+    r"isn['’]t|aren['’]t|nowhere|none|short\s+of|can['’]t\s+(?:pay|afford)|cannot\s+(?:pay|afford)|not\s+enough|"
+    r"too\s+(?:few|little)|come\s+up\s+short|not\s+here|gone|missing)\b",
+    re.I,
+)
+_EMPTY_HANDS_RE = re.compile(r"\b(?:empty(?:-|\s+)hand(?:s|ed)?|nothing\s+to\s+(?:give|hand|sell|offer|pay|take)|have\s+nothing)\b", re.I)
+_PRONOUN_OTHER_RE = re.compile(r"\b(?:he|she|they|him|her|them|his|their)\b", re.I)
+_CODE_RE = re.compile(r"\[\[([A-Z]{1,3}|L\d{1,6})\]\]")
+
+_POOLS: dict[str, tuple[str, ...]] = {
+    "give": (
+        "You hand {O} the {I}.",
+        "You pass the {I} to {O}.",
+        "The {I} goes to {O}.",
+        "You give {O} the {I}.",
+    ),
+    "sell": (
+        "You hand {O} the {I}; {C} change hands.",
+        "{O} takes the {I} and counts out {C}.",
+        "{O} has the {I} now, and {C} are yours.",
+        "You sell {O} the {I} for {C}.",
+    ),
+    "buy": (
+        "You pay {O} {C} and take the {I}.",
+        "{C} to {O}, and the {I} is yours.",
+        "You count out {C}; {O} hands over the {I}.",
+        "The {I} is yours for {C}, paid to {O}.",
+    ),
+    "pay": (
+        "You pay {O} {C}.",
+        "You count out {C} for {O}.",
+        "{C} pass from your hand to {O}.",
+        "You hand {O} {C}.",
+    ),
+    "paid_to_you": (
+        "{O} pays you {C}.",
+        "{O} counts {C} into your hand.",
+        "{C} come to you from {O}.",
+    ),
+    "take": (
+        "You take the {I}.",
+        "The {I} goes into your pack.",
+        "You pick up the {I}.",
+        "The {I} is yours now.",
+    ),
+    "use": (
+        "You take up the {I}.",
+        "The {I} is in your hand.",
+        "You ready the {I}.",
+    ),
+    "drop": (
+        "You set down the {I}.",
+        "The {I} is left where you stand.",
+        "You let the {I} go.",
+    ),
+}
+_REFUSALS: dict[str, tuple[str, ...]] = {
+    "not_held_give": ("You have no {I} to give.", "There is no {I} on you to hand over.", "You carry no {I}."),
+    "not_held_sell": ("You have no {I} to sell.", "There is no {I} on you to sell.", "You carry no {I}."),
+    "not_held_drop": ("You have no {I} to set down.", "You carry no {I}."),
+    "not_held_use": ("You have no {I} to hand.", "There is no {I} on you.", "You carry no {I}."),
+    "not_held_take": ("There is no {I} here to take.", "No {I} is here for the taking.", "Nothing here is a {I}."),
+    "not_here_other": ("{O} is not here.", "{O} is nowhere in reach.", "There is no {O} here to deal with."),
+    "not_here_nobody": ("There is no one here to hand it to.", "Nobody is here to take it.", "No one is here for that."),
+    "cannot_pay": ("You do not have {C} to pay.", "Your purse falls short of {C}.", "{C} is more than you carry."),
+    "no_offer_item": ("No price is agreed for the {I}.", "The {I} has no price yet.", "Nothing is settled on the {I}'s price."),
+    "no_offer_sum": ("No sum was named.", "There is no sum to pay.", "Nothing was named to pay."),
+    "short": ("You do not have that many {I}.", "You have fewer {I} than that.", "There are not that many {I} on you."),
+    "other": ("That does not happen.", "It cannot be done."),
+}
+
+
+# ---------------------------------------------------------------------------
+# The engine's line
+# ---------------------------------------------------------------------------
+
+
+def _label(request: dict[str, Any], facts: dict[str, Any], names: dict[str, str] | None) -> str:
+    """The other side as the prose calls them: "Rosa Jansen [[J]]"; "" for nobody."""
+    other = facts.get("other") if isinstance(facts.get("other"), dict) else {}
+    code = str(other.get("code") or request.get("other") or "").strip().upper()
+    name = str(other.get("name") or (names or {}).get(code) or "").strip()
+    if not code and not name:
+        return ""
+    if code and other.get("kind") == "place":
+        return f"{name} [[{code}]]".strip() if name else f"[[{code}]]"
+    return f"{name} [[{code}]]".strip() if code else name
+
+
+def _item_name(request: dict[str, Any], facts: dict[str, Any]) -> str:
+    return str(((facts.get("item") or {}).get("name") if isinstance(facts.get("item"), dict) else "")
+               or (request.get("item") or {}).get("name") or "").strip()
+
+
+def _price(request: dict[str, Any], facts: dict[str, Any]) -> int:
+    try:
+        return int(facts.get("price") or request.get("amount") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _pick(pool: tuple[str, ...], key: str) -> str:
+    return random.Random(key).choice(pool)
+
+
+def line_for(request: dict[str, Any], verdict_or_applied: dict[str, Any] | None, *, cset: dict[str, Any],
+             names: dict[str, str] | None = None) -> str:
+    """The engine's own line for a settled form (ok) or its refusal (not ok), drawn from a pool seeded by the
+    form so a replay reads the same. "" when the form says nothing (no act, or a done move with no item)."""
+    verdict = verdict_or_applied if isinstance(verdict_or_applied, dict) else {}
+    facts = verdict.get("facts") if isinstance(verdict.get("facts"), dict) else {}
+    act = str(request.get("act") or "")
+    if act not in clerk.ACTS:
+        return ""
+    item = _item_name(request, facts)
+    other = _label(request, facts, names)
+    price = _price(request, facts)
+    coins = currency.format_amount(price, cset) if price else ""
+    seed = f"{act}|{item}|{other}|{price}|{verdict.get('reason')}"
+    if verdict.get("ok", True) and verdict.get("reason", clerk.OK) == clerk.OK:
+        if act == "pay":
+            if not coins or not other:
+                return ""
+            pool = _POOLS["paid_to_you"] if str(request.get("who") or "player") != "player" else _POOLS["pay"]
+            return _pick(pool, seed).format(O=other, I=item, C=coins)
+        if not item:
+            return ""
+        if act in ("give", "sell", "buy") and not other:
+            return ""
+        if act in ("sell", "buy") and not coins:
+            # No coin on the record: the goods still moved; say that much.
+            return _pick(_POOLS["give"] if act == "sell" else _POOLS["take"], seed).format(O=other, I=item, C="")
+        return _pick(_POOLS[act], seed).format(O=other, I=item, C=coins)
+    reason = str(verdict.get("reason") or "")
+    if reason == clerk.NOT_HELD:
+        key = "not_held_take" if act == "take" else "not_held_sell" if act == "sell" else "not_held_drop" if act == "drop" \
+            else "not_held_use" if act == "use" else "not_held_give"
+        return _pick(_REFUSALS[key], seed).format(I=item or "such thing", O=other, C=coins) if (item or act != "take") else ""
+    if reason == clerk.NOT_HERE:
+        if other:
+            return _pick(_REFUSALS["not_here_other"], seed).format(O=other, I=item, C=coins)
+        return _pick(_REFUSALS["not_here_nobody"], seed)
+    if reason == clerk.CANNOT_PAY:
+        return _pick(_REFUSALS["cannot_pay"], seed).format(C=coins or "that") if coins else "You cannot pay that."
+    if reason == clerk.NO_OFFER:
+        if item:
+            return _pick(_REFUSALS["no_offer_item"], seed).format(I=item)
+        return _pick(_REFUSALS["no_offer_sum"], seed)
+    if reason == clerk.SHORT:
+        return _pick(_REFUSALS["short"], seed).format(I=item or "of those")
+    return _pick(_REFUSALS["other"], seed)
+
+
+# ---------------------------------------------------------------------------
+# What the draft shows
+# ---------------------------------------------------------------------------
+
+
+def _mentions(text_l: str, name: str) -> bool:
+    from app.world import _bare_item_name, _item_name_tokens, _sentence_mentions_item
+
+    bare = _bare_item_name(name)
+    if not bare:
+        return False
+    return _sentence_mentions_item(text_l, bare, _item_name_tokens(bare))
+
+
+def _name_words(name: str) -> list[str]:
+    return [w for w in re.findall(r"[A-Za-z][\w'’-]*", str(name or "")) if len(w) >= 3]
+
+
+def _other_names(request: dict[str, Any], facts: dict[str, Any], records: dict[str, Any] | None) -> tuple[str, list[str]]:
+    """(code, name words) of the other side, from the verdict's facts first, then the records' people."""
+    other = facts.get("other") if isinstance(facts.get("other"), dict) else {}
+    code = str(other.get("code") or request.get("other") or "").strip().upper()
+    name = str(other.get("name") or "")
+    if not name and code:
+        for row in (records or {}).get("people") or []:
+            if isinstance(row, dict) and str(row.get("code") or "").upper() == code:
+                name = str(row.get("name") or "")
+                break
+    return code, _name_words(name)
+
+
+def _names_other(sentence: str, code: str, words: list[str]) -> bool:
+    if code and re.search(r"\[\[" + re.escape(code) + r"\]\]", sentence):
+        return True
+    low = sentence.lower()
+    return any(re.search(r"(?<![\w'])" + re.escape(w.lower()) + r"(?![\w])", low) for w in words)
+
+
+def _sums_in(sentence: str, cset: dict[str, Any]) -> list[int]:
+    from app.clerk_read import amounts_in
+
+    return amounts_in(sentence, cset)
+
+
+def _sentences(text: str) -> list[tuple[int, int, str]]:
+    from app.interpreter import units
+
+    return [u for u in units(str(text or "")) if u[2].strip()]
+
+
+def _player_act_at(every: list[tuple[int, int, str]]) -> int | None:
+    from app.interpreter import _hook, players_own
+
+    act = next((u for u in reversed(every) if players_own(u[2], []) and not _hook(u[2])), None)
+    return act[1] if act is not None else None
+
+
+def read(text: str, request: dict[str, Any], line: str, *, records: dict[str, Any] | None = None,
+         verdict: dict[str, Any] | None = None, cset: dict[str, Any] | None = None,
+         refused: bool = False) -> dict[str, Any]:
+    """What the draft shows of this form: {"state": shown|contradicted|unshown, "action": inserted|end|None,
+    "after": offset, "where": target|passage|act|end, ...}. For a refused form (``refused``), the draft
+    showing the move is the contradiction, and the lack shown is "shown"."""
+    body = str(text or "")
+    facts = (verdict or {}).get("facts") if isinstance((verdict or {}).get("facts"), dict) else {}
+    act = str(request.get("act") or "")
+    item = _item_name(request, facts)
+    item_l = item.lower()
+    code, words = _other_names(request, facts, records)
+    needs_other = act in ("give", "sell", "buy", "pay")
+    price = _price(request, facts)
+    money = cset or currency.current_set()
+    verb_re = _VERB_RES.get(act)
+    every = _sentences(body)
+    if not every or verb_re is None:
+        return {"state": "unshown", "action": "end", "where": "end", "after": len(body)}
+
+    def names_item(s: str) -> bool:
+        return bool(item_l) and _mentions(s.lower(), item_l)
+
+    def names_other(i: int) -> bool:
+        s = every[i][2]
+        if not needs_other:
+            return True
+        if not (code or words):
+            return bool(_PRONOUN_OTHER_RE.search(s))
+        if _names_other(s, code, words):
+            return True
+        # A pronoun carries the person from the sentence before, in the same paragraph.
+        if _PRONOUN_OTHER_RE.search(s) and i > 0 and "\n\n" not in body[every[i - 1][1]:every[i][0]]:
+            return _names_other(every[i - 1][2], code, words)
+        return False
+
+    # Sentences that show the move: the verb, the item (a sum for a pure payment) and the other side.
+    shows: list[int] = []
+    for i, (_s, _e, sent) in enumerate(every):
+        if not verb_re.search(sent):
+            continue
+        has_thing = names_item(sent) if act != "pay" else bool(_sums_in(sent, money))
+        if act in ("sell", "buy") and not has_thing:
+            has_thing = bool(_sums_in(sent, money)) and names_other(i)
+        if has_thing and names_other(i):
+            shows.append(i)
+    if refused:
+        if shows:
+            i = shows[0]
+            return {"state": "contradicted", "action": "inserted", "after": every[i][1], "where": "passage",
+                    "sentences": [every[i][2]]}
+        lack = next((u for u in every if (_LACK_RE.search(u[2]) and (names_item(u[2]) or not item_l)) or _EMPTY_HANDS_RE.search(u[2])), None)
+        if lack is not None:
+            return {"state": "shown", "action": None, "where": "lack", "sentence": lack[2]}
+        return _unshown_at(every, body, names_item, code, words)
+    if shows:
+        # The last showing sentence decides; what sits beside it may contradict.
+        i = shows[-1]
+        sent = every[i][2]
+        following = every[i + 1][2] if i + 1 < len(every) and "\n\n" not in body[every[i][1]:every[i + 1][0]] else ""
+        contradiction = ""
+        if act in ("sell", "buy", "pay") and price:
+            sums = [s for s in _sums_in(sent, money) if s > 0]
+            if sums and price not in sums:
+                contradiction = "sum"
+        if not contradiction and _REFUSES_RE.search(sent) and not re.search(r"\byou\s+(?:refuse|decline)", sent, re.I):
+            contradiction = "refusal"
+        if not contradiction and following and _REFUSES_RE.search(following) and (names_other(i + 1) or not needs_other) \
+                and not re.search(r"\byou\s+(?:refuse|decline)", following, re.I):
+            contradiction = "refusal"
+        if contradiction:
+            span_end = every[i + 1][1] if (contradiction == "refusal" and following and _REFUSES_RE.search(following)
+                                           and not _REFUSES_RE.search(sent)) else every[i][1]
+            return {"state": "contradicted", "action": "inserted", "after": span_end, "where": "passage",
+                    "why": contradiction, "sentences": [sent] + ([following] if span_end != every[i][1] else [])}
+        return {"state": "shown", "action": None, "where": "shown", "sentence": sent}
+    return _unshown_at(every, body, names_item, code, words)
+
+
+def _unshown_at(every: list[tuple[int, int, str]], body: str, names_item: Any, code: str, words: list[str]) -> dict[str, Any]:
+    from app.interpreter import _hook
+
+    named = next((u for u in every if (names_item(u[2]) or (code or words) and _names_other(u[2], code, words)) and not _hook(u[2])), None)
+    if named is not None:
+        return {"state": "unshown", "action": "inserted", "after": named[1], "where": "target"}
+    at = _player_act_at(every)
+    if at is not None:
+        return {"state": "unshown", "action": "inserted", "after": at, "where": "act"}
+    return {"state": "unshown", "action": "end", "where": "end", "after": len(body)}
+
+
+# ---------------------------------------------------------------------------
+# The wiring: every settled form, where show_attacks runs
+# ---------------------------------------------------------------------------
+
+
+def _append_end(text: str, line: str) -> str:
+    from app.interpreter import _hook
+
+    every = _sentences(text)
+    if every and _hook(every[-1][2]):
+        # Before a closing question to the player, never after it.
+        head = text[:every[-1][0]].rstrip()
+        return f"{head} {line} {text[every[-1][0]:].lstrip()}".strip()
+    return f"{text.rstrip()} {line}".strip()
+
+
+def show(text: str, pack: dict[str, Any] | None, report: dict[str, Any], *, records: dict[str, Any] | None = None) -> str:
+    """The engine's line for every form the clerk settled or refused, put in where the draft leaves it out or
+    says otherwise (on mode); read only, noted as ``clerk_line_shadow``, in shadow mode. ``pack`` is
+    world._clerk_requests_for_line's pack (mode, requests, verdicts, cset)."""
+    if not isinstance(pack, dict) or not isinstance(pack.get("requests"), list) or not pack["requests"]:
+        return text
+    mode = str(pack.get("mode") or "shadow")
+    if mode == "off":
+        return text
+    cset = pack.get("cset") if isinstance(pack.get("cset"), dict) else currency.current_set()
+    names: dict[str, str] = {}
+    for row in (records or {}).get("people") or []:
+        if isinstance(row, dict) and row.get("code"):
+            names[str(row["code"]).upper()] = str(row.get("name") or "")
+    verdicts = pack.get("verdicts") if isinstance(pack.get("verdicts"), list) else []
+    for i, request in enumerate(pack["requests"]):
+        if not isinstance(request, dict):
+            continue
+        verdict = verdicts[i] if i < len(verdicts) and isinstance(verdicts[i], dict) else {}
+        ok = bool(verdict.get("ok"))
+        beat = line_for(request, verdict, cset=cset, names=names)
+        if not beat:
+            continue
+        seen = read(text, request, beat, records=records, verdict=verdict, cset=cset, refused=not ok)
+        entry: dict[str, Any] = {
+            "act": request.get("act"), "item": _item_name(request, verdict.get("facts") or {}),
+            "other": request.get("other"), "ok": ok, "beat": beat, "state": seen["state"],
+            "action": seen.get("action") or "none", "where": seen.get("where") or "",
+        }
+        if seen["state"] == "shown":
+            entry["sentence"] = str(seen.get("sentence") or "")
+            entry["action"] = "none"
+            turn_ledger.note("clerk", "clerk_line_shown", act=entry["act"], item=entry["item"], ok=ok,
+                             sentence=entry["sentence"][:300])
+        elif mode != "on":
+            entry["action"] = "none"
+            turn_ledger.note("clerk", "clerk_line_shadow", act=entry["act"], item=entry["item"], ok=ok, state=seen["state"],
+                             would=seen.get("action") or "none", where=entry["where"], beat=beat,
+                             kept=[str(s)[:200] for s in seen.get("sentences") or []])
+        else:
+            if seen.get("action") == "inserted":
+                text = insert_after(text, int(seen.get("after") or 0), beat)
+            else:
+                text = _append_end(text, beat)
+                entry["action"] = "inserted"
+                entry["where"] = "end"
+            if seen["state"] == "contradicted":
+                entry["kept"] = [str(s) for s in seen.get("sentences") or []]
+                entry["why"] = seen.get("why") or ("shown as done" if not ok else "")
+                turn_ledger.note("clerk", "clerk_line_contradicted", act=entry["act"], item=entry["item"], ok=ok,
+                                 beat=beat, where=entry["where"], why=entry["why"],
+                                 kept=[str(s)[:200] for s in entry["kept"]])
+            else:
+                turn_ledger.note("clerk", "clerk_line_inserted", act=entry["act"], item=entry["item"], ok=ok,
+                                 beat=beat, where=entry["where"])
+        report.setdefault("clerk_beats", []).append(entry)
+    return text

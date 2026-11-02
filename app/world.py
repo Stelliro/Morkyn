@@ -27384,6 +27384,15 @@ def apply_turn(
                 inv_changes = _hold_loot_from_living(conn, inv_changes, narration, player_input, killed=killed - {""})
             except Exception as exc:
                 turn_ledger.note("inventory", "loot_hold_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+        # What the scene introduced, filed as records only (docs/Clerk.md stage 3,
+        # app/clerk_scene.py): a price quoted, a thing held out, a thing lying here.
+        # In on mode a searched find the clerk filed is not also granted from the prose.
+        try:
+            scene_read = _clerk_scene_read(conn, result, narration, player_input, input_kind)
+            if scene_read and scene_read.get("mode") == "on":
+                inv_changes = _skip_finds_the_clerk_filed(inv_changes, scene_read.get("place_finds") or [])
+        except Exception as exc:
+            turn_ledger.note("clerk", "clerk_scene_failed", error=f"{type(exc).__name__}: {exc}"[:200])
         # Does the scene show money leaving or reaching the player (the
         # interpreter's gold asks, #41)? A loss it does not show is voided
         # below; both answers are logged beside _settle_stated_gold's.
@@ -27814,6 +27823,9 @@ def apply_turn(
                 # The last turn's prose, for the bodies it shows (attack_intent.bodies_not, F192).
                 records["prose_before"] = (str((prompt_context or {}).get("last_narration") or "")
                                            if isinstance(prompt_context, dict) else "")
+                # The clerk's settled and refused forms (stage 3): the engine's line goes in where
+                # the draft leaves one out or says otherwise (app/clerk_line.py, beside show_attacks).
+                records["clerk"] = result.get("_clerk") if isinstance(result.get("_clerk"), dict) else None
                 result = _run_interpreter(
                     result,
                     player_input if input_kind == "player" else "",
@@ -27826,6 +27838,7 @@ def apply_turn(
                 narration = _narration_text(result)
             except Exception as exc:
                 turn_ledger.note("interpreter", "run_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+        result.pop("_clerk", None)
         # The untargeted roll the interpreter matched after the draft: the combat
         # math followed the check on that row (attack_line.resolve); apply it, so
         # the line the prose carries has its hit (no hit line without the hit).
@@ -29210,6 +29223,8 @@ def _clerk_requests_for_line(
             verdicts.append(verdict)
         if applied:
             conn.commit()
+        # What is here to take or buy (stage 3): the narrator is told it in on mode.
+        holdings = _clerk_holdings_here(conn) if mode == "on" else []
     pack: dict[str, Any] = {
         "mode": mode,
         "requests": requests,
@@ -29217,11 +29232,14 @@ def _clerk_requests_for_line(
         "candidates": report.get("candidates") or [],
         "asks": report.get("asks") or [],
         "dropped": report.get("dropped") or [],
+        "cset": cset,
     }
     if mode == "on":
         pack["done"] = done
         pack["refused"] = refused
         pack["applied"] = applied
+        if holdings:
+            pack["holdings"] = holdings
     if pack["candidates"] or requests:
         turn_ledger.note(
             "clerk",
@@ -29235,6 +29253,108 @@ def _clerk_requests_for_line(
             refused=refused,
         )
     return pack
+
+
+def _clerk_holdings_here(conn) -> list[str]:
+    """What is here to take or buy, as short lines for the narrator (docs/Clerk.md stage 3, on mode): the
+    place's holdings and what the living people here hold (app/clerk.py holdings)."""
+    from app import clerk
+
+    here = clerk._here(conn)
+    if not here:
+        return []
+    out: list[str] = []
+    for row in clerk.holdings_of(conn, "place", here)[:6]:
+        qty = int(row.get("qty") or 1)
+        out.append(f"{row['item_name']}{f' x{qty}' if qty > 1 else ''} (here)")
+    for npc in conn.execute("SELECT * FROM npcs WHERE location_id = ? ORDER BY id ASC", (here,)).fetchall():
+        if int(clerk._row_get(npc, "dead", 0) or 0) or int(clerk._row_get(npc, "died_turn", 0) or 0):
+            continue
+        held = clerk.holdings_of(conn, "npc", int(npc["id"]))
+        if not held:
+            continue
+        names = ", ".join(f"{h['item_name']}{f' x{int(h['qty'])}' if int(h.get('qty') or 1) > 1 else ''}" for h in held[:4])
+        code = str(npc["code"] or "").strip().upper()
+        out.append(f"{npc['name']}{f' [[{code}]]' if code else ''} holds: {names}")
+    return out[:8]
+
+
+def _clerk_scene_read(conn, result: dict[str, Any], narration: str, player_input: str, input_kind: str) -> dict[str, Any] | None:
+    """The clerk's scene reader after the draft (docs/Clerk.md stage 3; app/clerk_scene.py): proposals only.
+
+    Prices quoted, things held out and things lying here become records (open offers, holdings),
+    in shadow and on modes alike; nothing reaches the purse or the inventory. Noted as
+    ``clerk_scene_filed`` with the proposals, or ``clerk_scene_none``. None when the clerk is off.
+    """
+    from app import clerk, clerk_scene
+
+    mode = _clerk_mode()
+    if mode == "off" or input_kind != "player" or not str(narration or "").strip():
+        return None
+    pack = result.get("_clerk") if isinstance(result.get("_clerk"), dict) else {}
+    pending = result.get("_interpreter_pending") if isinstance(result.get("_interpreter_pending"), dict) else None
+    ask = clerk_scene.ASK_OVERRIDE[0]
+    if ask is None and pending is not None:
+        from app.llm import _interpreter_ask, _model_timeout
+
+        ask = _interpreter_ask(
+            usage=result.setdefault("_model_usage", []), trace=result.setdefault("_model_trace", []),
+            timeout=_model_timeout(30, 90, "AI_RPG_CLERK_ASK_TIMEOUT"), config=pending.get("config") or None,
+        )
+    cset = _currency.active_set(conn)
+    here = clerk._here(conn)
+    place_row = conn.execute("SELECT id, code, name FROM locations WHERE id = ?", (here,)).fetchone() if here else None
+    place = dict(place_row) if place_row else {"id": here, "code": "", "name": ""}
+    people: list[dict[str, Any]] = []
+    for row in conn.execute("SELECT * FROM npcs WHERE location_id = ? ORDER BY id ASC", (here,)).fetchall():
+        if int(clerk._row_get(row, "dead", 0) or 0) or int(clerk._row_get(row, "died_turn", 0) or 0):
+            continue
+        people.append({"id": int(row["id"]), "code": str(row["code"] or "").upper(), "name": str(row["name"] or "")})
+    rows = [dict(r) for r in conn.execute("SELECT code, name, quantity FROM inventory WHERE quantity > 0").fetchall()]
+    # The player's own offer from the line, refused for want of a price on record: filed as the offer it is.
+    offers: list[dict[str, Any]] = []
+    verdicts = pack.get("verdicts") if isinstance(pack.get("verdicts"), list) else []
+    for i, req in enumerate(pack.get("requests") or []):
+        verdict = verdicts[i] if i < len(verdicts) and isinstance(verdicts[i], dict) else {}
+        if isinstance(req, dict) and req.get("act") in ("buy", "sell") and req.get("amount") and req.get("other") \
+                and not verdict.get("ok"):
+            offers.append({"act": req["act"], "item": req.get("item"), "other": req["other"], "amount": req["amount"]})
+    who = conn.execute("SELECT name, public_name FROM player WHERE id = 1").fetchone()
+    player_name = str((who["public_name"] if who else "") or (who["name"] if who else "") or "you")
+    report: dict[str, Any] = {"asks": []}
+    proposals = clerk_scene.proposals_from_scene(
+        narration, player_name=player_name, inventory_rows=rows, people_here=people, place=place, cset=cset,
+        ask=ask, report=report, player_line=_player_line(player_input), player_offers=offers,
+    )
+    filed = clerk_scene.file_proposals(conn, proposals, turn=_turn_value(conn), cset=cset, here_id=here) if proposals else []
+    if filed:
+        turn_ledger.note("clerk", "clerk_scene_filed", mode=mode, proposals=proposals, filed=filed,
+                         asks=len(report.get("asks") or []), dropped=report.get("dropped") or [])
+    else:
+        turn_ledger.note("clerk", "clerk_scene_none", mode=mode, candidates=report.get("candidates") or [],
+                         asks=len(report.get("asks") or []), dropped=report.get("dropped") or [])
+    finds = [str(f.get("item") or "") for f in filed
+             if f.get("what") == "holding" and str(f.get("owner") or "").startswith("place:") and f.get("by") == "find"]
+    return {"mode": mode, "proposals": proposals, "filed": filed, "place_finds": finds, "asks": report.get("asks") or []}
+
+
+def _skip_finds_the_clerk_filed(inv_changes: list[dict[str, Any]], finds: list[str]) -> list[dict[str, Any]]:
+    """On mode, stage 3: a searched find the clerk filed as the place's holding is not also granted from the
+    prose (_grant_shown_takes' shown_freed gains); it is taken when the player's line takes it."""
+    if not finds:
+        return inv_changes
+    kept: list[dict[str, Any]] = []
+    for change in inv_changes:
+        name = str((change or {}).get("name") or "").lower()
+        if (change or {}).get("source") == "shown_freed" and name and any(
+            _sentence_mentions_item(name, f.lower(), _item_name_tokens(f.lower()))
+            or _sentence_mentions_item(f.lower(), name, _item_name_tokens(name)) for f in finds if f
+        ):
+            turn_ledger.note("clerk", "clerk_find_filed", item=name,
+                             why="filed as the place's holding; it is taken when the player's line takes it")
+            continue
+        kept.append(change)
+    return kept
 
 
 def _clerk_applied_summary(pack: dict[str, Any]) -> dict[str, Any]:
@@ -29919,9 +30039,10 @@ def play_turn(
         except Exception as exc:
             turn_ledger.note("clerk", "clerk_read_failed", error=f"{type(exc).__name__}: {exc}"[:200])
             clerk_pack = None
-        if clerk_pack and (clerk_pack.get("requests") or clerk_pack.get("candidates")):
+        if clerk_pack and (clerk_pack.get("requests") or clerk_pack.get("candidates") or clerk_pack.get("holdings")):
             mechanics_context["clerk"] = {
-                key: clerk_pack[key] for key in ("mode", "requests", "verdicts", "done", "refused") if key in clerk_pack
+                key: clerk_pack[key] for key in ("mode", "requests", "verdicts", "done", "refused", "holdings")
+                if key in clerk_pack
             }
             context["mechanics_context"] = mechanics_context
     try:
@@ -30533,6 +30654,10 @@ def play_turn(
     # What the clerk applied before the draft (on mode): the post-draft readers leave it alone.
     if clerk_pack and clerk_pack.get("mode") == "on" and clerk_pack.get("applied") and isinstance(result, dict):
         result["clerk_applied"] = _clerk_applied_summary(clerk_pack)
+    # The clerk's forms and verdicts ride to apply_turn for the must-show line and the scene
+    # reader (stage 3); popped there once read.
+    if clerk_pack and isinstance(result, dict):
+        result["_clerk"] = clerk_pack
 
     # Attach the checks rolled before the draft to the turn output.
     try:

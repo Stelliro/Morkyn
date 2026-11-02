@@ -1023,6 +1023,10 @@ class LeafTests(unittest.TestCase):
     # app/clerk.py (docs/Clerk.md stage 1) reads offers and the ledger and settles them; it is
     # not called from a turn until stage 2.
     _ALLOWED_MENTIONS = {"app/economy.py", "app/agreements.py", "app/currency.py", "app/clerk.py"}
+    # The Clerk is the designed turn path into trade.py's records (docs/Clerk.md stages 3-4):
+    # app/clerk_scene.py files what a scene quotes as open offers and counters. trade.py stays
+    # a leaf (it imports nothing of the engine); these callers need no "not wired" line.
+    _CLERK_CALLERS = {"app/clerk_scene.py"}
 
     def test_module_is_a_leaf(self):
         pattern = re.compile(r"app\.trade\b|from app import trade\b|import trade\b|app/trade")
@@ -1039,6 +1043,8 @@ class LeafTests(unittest.TestCase):
                     continue
                 if rel in self._ALLOWED_MENTIONS:
                     self.assertIn("Status: built, not wired", text, f"{rel} names trade but is not an unwired leaf")
+                    continue
+                if rel in self._CLERK_CALLERS:
                     continue
                 offenders.append(rel)
         self.assertEqual(offenders, [], f"existing code refers to app.trade: {offenders}")

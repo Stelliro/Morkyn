@@ -2059,6 +2059,14 @@ def clerk_of(context: Any) -> dict[str, Any] | None:
     return {"done": done, "refused": refused} if (done or refused) else None
 
 
+def clerk_holdings_of(context: Any) -> list[str]:
+    """What is here to take or buy, as the clerk has it (docs/Clerk.md stage 3), only in on mode; else []."""
+    note = _mechanics_of(context).get("clerk")
+    if not isinstance(note, dict) or note.get("mode") != "on":
+        return []
+    return [str(x) for x in note.get("holdings") or [] if str(x or "").strip()][:8]
+
+
 def previous_act_of(context: Any) -> dict[str, Any] | None:
     """How the last rolled act turned out (playtest #85a), or None."""
     note = _mechanics_of(context).get("previous_act")
@@ -2321,6 +2329,11 @@ def build_dsl_user_prompt(context: dict[str, Any], player_input: str) -> str:
             if settled["refused"]:
                 packet["refused"] = settled["refused"]
             instructions.append(CLERK_RULE)
+        # What is here to take or buy, from the clerk's records (stage 3, on mode): a
+        # short list beside the inventory, no rule text.
+        here_holds = clerk_holdings_of(context)
+        if here_holds:
+            packet["here_to_take_or_buy"] = here_holds
         # The player's own offer (playtest #75, T7: the last 3 gold offered for
         # directions was never paid). The engine takes the sum when it is accepted.
         # Settled by the clerk already (done carries the coin): no second money line.
