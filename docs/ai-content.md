@@ -114,8 +114,11 @@ Newest first. One line per release; the full record is CHANGELOG.md.
 - A checkout run with MORKYN_HOME set puts its code folder on the server's import path (app/launcher.py).
 - The Clerk, stage 1 (app/clerk.py, docs/Clerk.md): one request form (who / act / item / other / amount), one
   engine checker (held, present, can pay, on record, quantity: `clerk_*` decisions), one writer through the
-  existing inventory and purse paths; `holdings` table and `npcs.purse_units` (rolled once, seeded). Built,
-  not wired: stage 2 reads the player's line before the draft.
+  existing inventory and purse paths; `holdings` table and `npcs.purse_units` (rolled once, seeded).
+- The Clerk, stage 2 (app/clerk_read.py): the player's line is read before the draft, candidates by keyword
+  and one yes/no ask each; `AI_RPG_CLERK` off | shadow (default: ledger `clerk_shadow`, nothing moves) | on
+  (applies, packet `done` / `refused` + CLERK_RULE, the old readers skip `clerk_already_applied`).
+  tools/clerk_shadow_replay.py replays a run's lines with no model. Not seen live.
 
 **0.11.4 (2026-10-28, stable)**
 - New-game settings are tabs (Primary, Identity, Powers, World, People, Rules, Checks & Dice,
