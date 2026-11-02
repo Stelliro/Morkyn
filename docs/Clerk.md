@@ -1,0 +1,141 @@
+# The Clerk: every item and coin move asks the engine first
+
+Stell (2026-11-03): "we need to think on the side of how a game engine works then give the llm the
+ability to make the call to ask the game engine 'does this meet the requirements?' same with trading,
+all else needs the same really." Designed from two code maps (2026-11-03, Fable agents) before any
+build, as CLAUDE.md asks for #157's cross-reference.
+
+## Why (what the maps found)
+
+- **Nothing reads the player's line for a trade before the draft.** Only the attack ask runs
+  pre-draft (`world.py:29737 _attack_check_for_line`). The narrator writes blind; 17 post-draft steps
+  in `apply_turn` (world.py:26861-28158) then argue over what it wrote. The 2026-10-25 decision
+  "transactions are settled before the draft" was agreed, not built.
+- **Three readers that can disagree.** Coin: `_settle_stated_gold` (regex, 25490) and the
+  interpreter's yes/no asks (`_read_gold_evidence` 24398, shadow only). Goods: `_remove_shown_gives`
+  (18267): `give_taken_from_line` removes an item on the line alone, while coin needs prose evidence;
+  `_settle_trade` (25951) reconciles only when the line has a sale verb and a price. So "I give X"
+  with no price: the item leaves, nothing is paid; a knife *bought* is taken from the inventory
+  (qwen30 T52-55).
+- **The narrator is never told a transaction's result.** It sees the purse text, the inventory and
+  open offers, writes a result of its own, and the gates cut it after (`inv_rejected`). That is the
+  invented "360 bottle cap coins" (T67) and the three prices for one sale (T42-45).
+- **`app/trade.py` is finished and unwired** (offers, counter, haggle, `fulfilment_proposal`,
+  price ledger; header lines 17-46 list the hooks). `fulfilment_proposal` never checks the purse or
+  the held item. No NPC has a purse; `_recipient_not_here` (26002) is the only check on the other side.
+
+## The mechanism
+
+One **form**, one **checker**, one **answer**, for everything that moves. The LLM never moves a
+thing; it asks, and the engine says yes or no.
+
+```
+player line ──► engine finds candidates by keyword (give/hand/sell/buy/pay/take/use/drop,
+                item names the player holds, @codes, $amounts and coin words)
+                one yes/no ask per candidate (interpreter.SYSTEM_PROMPT style):
+                  "Does the player hand the circuit board to Rosa in this line?"
+                      │
+                      ▼  request form
+                CLERK.check(conn, request) -> verdict        (no model)
+                  held?  present?  can_pay?  price or offer on record?  quantity?
+                  ok      -> CLERK.apply: purse, inventory, offer -> settled, journal
+                  refused -> the reason (a ledger decision string)
+                      │
+                      ▼
+                narrator packet:  done:    "the circuit board to Rosa [[J]], +10 caps"
+                                  refused: "Juno has no rope"
+                one rule line beside ACT_OUTCOME_RULE: it already happened; show it, do not undo it
+                      │
+                      ▼
+scene written ──► must-show check (attack_line.read's states: shown / contradicted / unshown)
+                unshown or contradicted -> attack_line.insert_after with the engine's own line
+                scene reader: finds, gifts, prices quoted -> proposals filed as records
+                (trade.open_offer; a find as an item offered at the place), applied only when the
+                player's next line acts on them, through the same form
+```
+
+### The form
+
+```
+request = {
+  "who":    "player" | "<npc code>",
+  "act":    "give" | "take" | "sell" | "buy" | "pay" | "use" | "drop",
+  "item":   {"name": str, "code": "I5" | None, "qty": int},      # None for a pure payment
+  "other":  "<npc code>" | "<place code>" | None,                  # to / from
+  "amount": int | None,            # base units (app.currency), from $N or coin words; never the model's die
+  "source": "line" | "scene",      # the player's commit, or something the scene introduced
+  "evidence": str,                 # the sentence it came from
+}
+```
+
+### The checks (pure engine, each a decision string)
+
+| Check | Record it reads | Refusal |
+|---|---|---|
+| held | `inventory` rows (player); NPC / place holdings (new, below) | `clerk_not_held` |
+| present | the other's row is at the player's place, alive | `clerk_not_here` |
+| can_pay | `player.purse_units`; the NPC's purse (new) | `clerk_cannot_pay` |
+| on_record | `trade_offers` open / countered for this item and other; `price_ledger` | `clerk_no_offer` (a sale with no agreed price is filed as an offer, not applied) |
+| quantity | held qty >= asked; a plural with no count is rolled by the engine | `clerk_short` |
+
+`check` never writes. `apply` writes purse and inventory through the existing writers
+(`_apply_inventory`, `_apply_player`'s money path), settles the offer (`trade.mark_settled`), and
+notes `clerk_applied` with the form. Every refusal is `turn_ledger.note("clerk", <reason>, request=)`.
+
+### New records the checks need
+
+- **NPC purse**: `npcs.purse_units` (nullable). The first time an NPC is asked to pay, the engine
+  rolls one from the role's band (seeded, stored), so "the other side has the coin" is a fact.
+- **Holdings**: one table `holdings(owner_kind, owner_id, item_name, qty, turn)` for what an NPC
+  carries or a shop stocks and what a place has to find; the scene reader files into it (a knife
+  on the counter, a valve in the tunnel), the clerk reads from it. Finds are then a `take` from a
+  place that holds the thing, not a grant from prose.
+
+### Reading the line: engine first, one yes/no per candidate
+
+The ask is the simplest shape the 8B gets right (interpreter.py's "Read this. ... Answer yes or
+no."), one question per candidate; the engine built the candidate from keywords and its own records,
+so the model only confirms. Amounts come from `$N` or coin words via `app.currency`; the model never
+sizes a sum. Helper: `llm._interpreter_ask` (Ask callable `(phase, prompt, max_tokens) -> str`),
+timeout `AI_RPG_CLERK_ASK_TIMEOUT`, asks capped and timed in `report["asks"]`.
+
+### The narrator's side
+
+The packet gets `done` and `refused` beside `act_outcome` (`turn_dsl.py:2406`), each a plain line,
+and one rule line in the same place as `ACT_OUTCOME_RULE`. No other prompt text. The `trade_offer`
+packet entry (2414) is replaced by this.
+
+### After the draft
+
+- Must-show: for each `done`, `attack_line.read`-style matching; unshown or contradicted ->
+  `insert_after` with the engine's line (seeded pool, like `attack_line.line_for`). No rewrite.
+- Scene reader: the same keyword candidates over the narration, yes/no asks, producing proposals
+  only (`source: scene`): a price quoted -> `trade.open_offer`; a thing offered or lying there ->
+  `holdings`; a gift held out -> an offer. Nothing is applied from the scene. The player's next line
+  acting on a proposal goes through `check` like any other request.
+
+### Retire, in shadow first
+
+Stage 2 runs the clerk beside today's readers and logs `clerk_shadow` (agree / disagree, both
+answers) on the recorded turns of the hermes-waste100 and qwen30-waste100 runs. When it wins, the old
+path goes behind it: `_settle_stated_gold`, `_grant_shown_takes`, `_remove_shown_gives`
+(`give_taken_from_line` first), `_void_unbought_spend`, `_settle_purse`, `_settle_trade`, the
+interpreter's gold shadow. The band roller keeps nothing of money or item counts.
+
+## Later, on the same form
+
+Locks and keys (`use` key on door: held? present?), crafting (held parts -> made thing), equipment
+(`use` weapon: held, so `unowned_weapon_dropped` becomes a clerk refusal), quest pay (the parser asks
+"did the player report it done in *their* line" before paying: the T11 hypothetical pay), bartering
+(goods for goods: two forms settled together, CLAUDE.md m2).
+
+## Build order (tests from recorded turns; no 8B runs until Stell says)
+
+1. `app/clerk.py`: form, `check`, `apply`, holdings and NPC purse schema. Tests from qwen30 T52-55
+   (knife bought, taken from inventory), T42-45 and P4's board sale, hermes-waste100 T87 (pistol
+   removed, nothing given), T54 (bought flask never filed).
+2. Pre-draft read of the player's line + `done` / `refused` in the packet, shadow mode
+   (`AI_RPG_CLERK=shadow|on|off`, default shadow until it wins).
+3. Must-show insert and the scene reader (proposals only).
+4. Wire `trade.py` through the clerk (offers, counter, haggle, settle); NPC purse roll.
+5. Retire the old readers as the shadow log says the clerk wins; update docs/ai-content.md's map.

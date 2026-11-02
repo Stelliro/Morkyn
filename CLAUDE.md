@@ -142,6 +142,19 @@ belong to, with the date).
 
 ## Design decisions
 
+- **The Clerk: every item and coin move asks the engine first** (2026-11-03): "we need to think
+  on the side of how a game engine works then give the llm the ability to make the call to ask
+  the game engine 'does this meet the requirements?' same with trading, all else needs the same
+  really." One request form (who / act / item / other / amount), one engine checker (held,
+  present, can pay, on record, quantity), one answer handed to the narrator as a done or refused
+  fact before it writes; the scene only files proposals. Design and build order in docs/Clerk.md;
+  built from the attack line's pattern, `app/trade.py` (unwired until then) and the interpreter's
+  yes/no asks. The qwen30 run (docs/showcase/qwen30-waste100-findings-2026-11-02.md) showed a
+  bigger model does not move these families; the engine does.
+- **Anyone may use the code; nobody may make money from it** (2026-10-28): "i dont care if
+  people use our code, i just dont want anyone making money off it". That is the PolyForm
+  Noncommercial licence; keep it. Public archives (Software Heritage) are fine. Proof of
+  authorship is the dated public history; nothing in the code may harm a copy or phone home.
 - **No GPL in published packs** (2026-10-23). Mørkyn is PolyForm Noncommercial and imports the
   runtime packs into its own process, so a pack uploaded to the release carries no GPL code:
   the Linux window is PySide6 (LGPL), not PyQt6. Piper (piper-tts 1.8.0, and espeak-ng inside
@@ -271,10 +284,22 @@ belong to, with the date).
   follow it. Exception: the preset Idea box is five lines when empty and grows with its text
   (Stell, same day: "too tall ... shorten it to around 5 lines with no input and expand as more
   text is input").
+  Stell (2026-10-30): not the game panels or the Settings dialog: "no, as the ui is more complex
+  i will guide any changes as it depends on the ui we are working on". Play-screen layout
+  changes wait for Stell's direction.
 - **Play-screen bookmarks** (2026-10-28): on narrow windows and touch screens (desktop mode
   too), a handle on the screen's edge is slid (never tapped) to open a bookmarked window,
   Character first; pop-out windows stay where there is room, so no device loses a way in.
   Tutorials show the steps the device has.
+  Stell (2026-10-30), on the Character window's "Pop out" on phones: "it should be swapped out
+  with 'bookmark' with a max number of bookmarks as we should make slots for them down the side
+  of the phone ensuring they do not cover other things". On phones a window's Pop out button is
+  a Bookmark button; bookmarks sit in fixed slots down the screen's side, capped at a maximum,
+  and never cover other content. Stell's picks (same day): at most 4 slots (Character is slot 1,
+  plus 3 the player adds); a strip down the right side is reserved for them and the story and
+  panels narrow by its width; when full, the Bookmark button says so and the player removes one
+  first (long-press a handle); every pop-out gets it on phones (the Character sheet's Pop out
+  and the play-panel tabs' pop-out marks).
 - **The Settlement map view is for the settlement you are in** (2026-10-23): "when the player is
   not in a town or settlemnet the player can still view the settlement tab". It was built for
   #19 as "the settlement you are in, or one you know"; outside a settlement it is not offered.
@@ -314,6 +339,9 @@ belong to, with the date).
 - **UI comes from the logo** (Media/ key art): black-violet void, one thread of light as a line,
   never a fill, cut-corner shards. Generic dark-fantasy chrome was rejected. Rules in
   docs/UI_RULEBOOK.md.
+  The world map follows it (2026-10-30, Stell picked style A, "thread chart", of three mockups):
+  dark terrain cast with line glyphs, dashed-thread roads, towns as shards, the player a thread
+  ring, markers as lines (jobs --warn, danger --moon), no emoji, colours from the theme tokens.
 - **On/off duty** is derived from a per-job shift template plus the world seed, not stored as a
   role ("off-duty guard" is a state, the job is "guard") (#83).
 
@@ -364,7 +392,7 @@ belong to, with the date).
 - **Typical model faults** (handle them with the guiding rule above): acting or speaking for the
   player, prose and ops disagreeing (moves, places, people, items, gold), stock phrases, codes
   or op text in the prose, voice slipping to first or third person, retry prompts echoed back.
-- **The full test suite** has 14 known failures and one known flake (as of 2026-10-18); the list and
+- **The full test suite** has 12 known failures on Linux and one known flake (as of 2026-10-28); the list and
   how to run it (`tools/run_suite.py`, never a bare `-m unittest`) are in the `run-suite` skill
   (.claude/skills/run-suite/SKILL.md, local only). Anything beyond that list is new.
 - **Evidence lives in model traces** (`data/model_traces/turn-*.json`): read them before the code.
