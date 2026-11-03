@@ -147,6 +147,16 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   buy; search turns get one list ask (clerk_scene.list_finds, `clerk_scene_list`) and a junk guard (is_junk); a take
   of a thing the previous scene showed is filed and applied after one yes/no (world._clerk_reconcile_take,
   `clerk_take_reconciled`); contradicted beats file nothing; `clerk_debt_paid` names `paid_to`. Default still shadow.
+- The Clerk live, stage 2 (docs/showcase/clerk-stage2-findings-2026-11-03.md) and its fixes, stage 7
+  (tests/test_clerk_stage2.py): draft finds defer to a filed holding (`clerk_find_filed`, any source); a sum under
+  the price on the table is a haggle even beside refusal words (trade.answer_from_line reads the sum first);
+  "seven more caps" parses (currency `_FILLER_RE`); presence and shop stock reconciled from the previous scene by one
+  yes/no each (world._clerk_reconcile_presence `clerk_present_reconciled`, _clerk_reconcile_stock
+  `clerk_stock_reconciled`); the ask uses the line's words for a described person (clerk_read.described_person);
+  `not_held_buy` pool; the done line lands after the passage's last deal sentence (clerk_line `_unshown_at`); the list
+  ask only on search lines (clerk_scene.is_search_line) and "take out <held>" is a use; a refusal with no item is
+  shown only by a lack naming the other side or coin (clerk_line.shows_lack). Logged for the movement family: an
+  unasked move the prose shows is applied, not offered (`_unasked_unshown_move`).
 
 **0.11.4 (2026-10-28, stable)**
 - New-game settings are tabs (Primary, Identity, Powers, World, People, Rules, Checks & Dice,
