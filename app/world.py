@@ -29399,6 +29399,13 @@ def _clerk_requests_for_line(
                         done.append(proposed["line"])
                     continue
             kept_requests.append(req)
+            # A take of a thing on no record that the previous scene showed (stage1 F-C): the holding is
+            # filed from that scene (one yes/no) so the take goes through, instead of refused.
+            if req.get("act") == "take" and not req.get("other") and here:
+                try:
+                    _clerk_reconcile_take(conn, req, context, chosen, report, here=here, turn=turn)
+                except Exception as exc:
+                    turn_ledger.note("clerk", "clerk_reconcile_failed", error=f"{type(exc).__name__}: {exc}"[:200])
             if mode == "on":
                 out = clerk.apply(conn, req, turn=turn)
                 verdict = {"ok": out["ok"], "reason": out["reason"], "facts": out.get("facts") or {}}
@@ -29460,6 +29467,51 @@ def _clerk_requests_for_line(
             answer=pack.get("answer"),
         )
     return pack
+
+
+def _clerk_reconcile_take(conn, req: dict[str, Any], context: dict[str, Any], ask: Any, report: dict[str, Any],
+                          *, here: int, turn: int) -> dict[str, Any] | None:
+    """A take of a thing the place has no holding for (clerk.check would say clerk_not_held), pre-draft
+    (stage1 F-C, CLAUDE.md's "reconcile the state to the prose"): when the previous scene
+    (``context["last_narration"]``) names the thing, one yes/no over the sentence(s) that do
+    (clerk_scene.shown_ask_text); yes files it as the place's holding (clerk.hold, a record in every mode)
+    and returns {"item", "qty", "sentence"}, noted ``clerk_take_reconciled``. Never mentioned, no, or no
+    answer: None, and the refusal stands. The line's own "from the blanket" is a source, not the thing."""
+    from app import clerk, clerk_scene
+    from app.interpreter import _ask, yes_no
+
+    item = req.get("item") if isinstance(req.get("item"), dict) else None
+    name = str((item or {}).get("name") or "").strip()
+    if not name or ask is None:
+        return None
+    if clerk.holding_row(conn, "place", here, name) is not None:
+        return None
+    shown = clerk_scene.shown_before(_clerk_last_narration(context), name)
+    if not shown:
+        return None
+    reply = _ask(ask, report, "clerk_take_shown", clerk_scene.shown_ask_text(name, shown["passage"]))
+    answer = yes_no(reply)
+    if answer is not True:
+        turn_ledger.note("clerk", "clerk_take_not_shown", item=name, answer=answer, sentence=shown["sentences"][0][:300])
+        return None
+    qty = max(1, int((item or {}).get("qty") or 1))
+    clerk.hold(conn, "place", here, name, qty, turn)
+    conn.commit()
+    turn_ledger.note("clerk", "clerk_take_reconciled", item=name, qty=qty, sentence=shown["sentences"][0][:300],
+                     why="the previous scene showed it; filed as the place's holding so the take goes through")
+    return {"item": name, "qty": qty, "sentence": shown["sentences"][0]}
+
+
+def _clerk_last_narration(context: dict[str, Any]) -> str:
+    """The previous scene's text: ``last_narration`` when the context carries it (the prompt context and the
+    resume snapshot do), else the newest narration row of the state's history (as build_prompt_context reads it)."""
+    direct = str(context.get("last_narration") or "").strip()
+    if direct:
+        return direct
+    for row in context.get("history") or []:
+        if isinstance(row, dict) and str(row.get("kind") or "") == "narration" and str(row.get("content") or "").strip():
+            return str(row["content"]).strip()
+    return ""
 
 
 def _clerk_open_offers_here(conn, here: int) -> list[dict[str, Any]]:

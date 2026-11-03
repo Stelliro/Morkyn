@@ -173,6 +173,24 @@ Locks and keys (`use` key on door: held? present?), crafting (held parts -> made
    is a buy of the thing the line priced earlier, else of a holding of that person (or their only one),
    else an open offer with them; with nothing to bind there is no request, and "offer" never builds a bare
    pay (`pay` needs pay / give / hand over).
+6. **Stage 6** (the first live run's F-B and F-C; app/clerk_scene.py `is_junk` / `list_ask_text` / `list_finds`
+   / `shown_before` / `shown_ask_text`, world `_clerk_reconcile_take` / `_clerk_last_narration`,
+   tests/test_clerk_stage1_finds.py). (a) Finds after a search: the regex cues stay the first pass, then a
+   search turn (the line matches `_SEARCHED_RE`) gets one **list ask** over the whole scene in the plain shape
+   ("What things lie here that the player could pick up? One per line, short names. Write none if nothing."); the
+   engine keeps the answers that name a thing (determiners stripped, at most four words and six names, not
+   scenery, not a person, not held, not already found by the cues) and files them as the place's holdings
+   `by "find_list"` with no yes/no each; the list counts toward the ask cap and is skipped when the cues spent
+   it. Every find candidate, regex or list, passes a **junk guard**: a noun whose last word is a verb, auxiliary
+   or adverb ("items are", "tools scattered") or whose first word is a bare pronoun or determiner is never a
+   thing. Noted `clerk_scene_list` (asked, reply, answers, kept, dropped with why). (b) A take the previous scene
+   showed: pre-draft, a `take` with no other side and no holding on record at the place looks for the thing in
+   the previous narration (`last_narration`, else the newest history narration); named there, one yes/no over
+   the sentence(s) that name it ("Is there an old radio here the player could pick up? Answer yes or no."); yes
+   files `clerk.hold(place, here, name, qty)` (a record, shadow mode too) and the take goes through `clerk.apply`
+   / `check` as normal, noted `clerk_take_reconciled` (item, qty, sentence); no is noted `clerk_take_not_shown`
+   and never mentioned is silent, and in both the refusal stands as before. The line's own "from the blanket" is
+   a source, not the thing: the previous scene decides.
 
 ## Build order (tests from recorded turns; no 8B runs until Stell says)
 

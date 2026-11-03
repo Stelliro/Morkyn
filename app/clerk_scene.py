@@ -14,6 +14,21 @@ most MAX_ASKS; "no" drops; no answer drops (the scene has no codes to lean on). 
 offer (confirmed before the draft by stage 2) is filed without an ask; the other side's answer
 with a sum becomes a counter (trade.counter_offer) after one ask.
 
+After a search line (the player's line matches _SEARCHED_RE) the find cues are too few for a scene
+that simply lists what lies about (stage1 F-B: "There's an old radio ..., some rusted tools ... and
+several lengths of frayed electrical wire" filed nothing, and "The items are scattered" filed
+``items are``). So a search turn gets one **list ask** over the narration in the same plain shape
+(``list_ask_text``): what things lie here the player could pick up, one per line, none if nothing.
+The engine keeps the answers that name a thing (``list_finds``: not scenery, not a person, not held,
+not junk, at most four words, at most MAX_LIST), files them ``by "find_list"`` and skips the regex
+candidates the list already named. Every find candidate, regex or list, passes the junk guard in
+``_is_thing``: a noun whose last word is a verb, auxiliary or adverb, or that is a bare pronoun or
+determiner, is never a thing.
+
+``shown_before`` (stage1 F-C) is the pre-draft side: the sentences of the previous scene that name
+a thing the player's line takes, and the one yes/no over them (``shown_ask_text``); world's
+``_clerk_reconcile_take`` files the holding on a yes so the take goes through instead of refused.
+
 ``proposals_from_scene`` is pure (no database); ``file_proposals`` writes the records. Tests set
 ASK_OVERRIDE[0]; the game leaves it None.
 
@@ -33,7 +48,11 @@ Ask = Callable[[str, str, int], str]
 ASK_OVERRIDE: list[Ask | None] = [None]
 MAX_ASKS = 6
 MAX_CANDIDATES = 8
+MAX_LIST = 6
+MAX_LIST_WORDS = 4
+LIST_ASK_TOKENS = 64
 GIFT_NOTE = "gift"
+FIND_LIST = "find_list"
 
 _PRICE_CUE_RE = re.compile(
     r"\b(?:for|costs?|worth|price|give\s+you|pay\s+you|take|sell|buy|asking|charge|yours\s+for|make\s+it|call\s+it|"
@@ -116,6 +135,33 @@ _SCENERY = {
     "eyes", "eye", "face", "hand", "hands", "feet", "foot", "head", "back", "breath", "grip", "pack", "pocket", "pockets",
     "belt", "sleeve", "coat", "boots", "ribs", "heart", "frame", "street", "avenue", "gate", "town", "city", "block",
 }
+# The junk guard (stage1 F-B): a find candidate's last word that is a verb, an auxiliary or an adverb, not a
+# noun ("items are", "tools scattered", "a radio lying"); and a first word that is a bare pronoun or determiner.
+_JUNK_TAIL = {
+    "are", "is", "was", "were", "be", "been", "being", "am", "has", "have", "had", "do", "does", "did", "can", "could",
+    "will", "would", "shall", "should", "may", "might", "must", "scattered", "lying", "lies", "lie", "lay", "sitting",
+    "sits", "sit", "resting", "rests", "rest", "strewn", "piled", "stacked", "spread", "left", "waiting", "waits",
+    "here", "there", "now", "then", "still", "too", "also", "very", "just", "not", "no", "yes", "none", "nothing",
+    "something", "anything", "everything", "else", "more", "less", "only", "even", "away", "about", "around",
+    "nearby", "beneath", "under", "over", "inside", "outside", "and", "or", "of", "with", "from", "to", "in", "on",
+    "at", "by", "as", "than", "that", "which", "who", "it", "them", "they", "this", "these", "those", "the", "a", "an",
+}
+_JUNK_HEAD = {
+    "it", "them", "they", "this", "that", "these", "those", "the", "a", "an", "some", "any", "one", "you", "he", "she",
+    "we", "i", "me", "him", "her", "us", "his", "its", "their", "our", "your", "my", "something", "anything",
+    "nothing", "everything", "someone", "anyone", "nobody", "none", "no", "yes", "there", "here", "what", "which",
+    "who", "whatever", "each", "every", "all", "both", "either", "neither", "such", "else", "more", "most", "many",
+    "much", "few", "several", "other", "another",
+}
+_LIST_SPLIT_RE = re.compile(r"[\n;]+|,\s*|\s+and\s+(?=\S)", re.I)
+_LIST_LEAD_RE = re.compile(r"^\s*(?:[-*•·]+|\d{1,2}\s*[.):]|\(\d{1,2}\))\s*")
+_LIST_TRAIL_RE = re.compile(r"\s*(?:\([^)]*\)|[.!?:]+)\s*$")
+_LIST_DET_RE = re.compile(
+    r"^(?:(?:a|an|the|some|several|many|various|assorted|plenty\s+of|lots?\s+of|a\s+few|few|a\s+lot\s+of|a\s+pile\s+of|"
+    r"a\s+bunch\s+of|a\s+handful\s+of|a\s+heap\s+of|a\s+stack\s+of|lengths?\s+of|pieces?\s+of|bits?\s+of|scraps?\s+of|"
+    r"a\s+length\s+of|a\s+piece\s+of|a\s+bit\s+of)\s+)+",
+    re.I,
+)
 
 
 def _norm(text: Any) -> str:
@@ -176,9 +222,20 @@ def _speaker(every: list[tuple[int, int, str]], i: int, body: str, people: list[
     return None
 
 
+def is_junk(noun: str) -> bool:
+    """The junk guard (stage1 F-B): a noun whose last word is a verb, auxiliary or adverb ("items are"), or
+    that is a bare pronoun or determiner ("it", "something else"), never names a thing."""
+    words = [w.lower() for w in str(noun or "").split()]
+    if not words:
+        return True
+    if words[-1] in _JUNK_TAIL or words[0] in _JUNK_HEAD:
+        return True
+    return len(words) == 1 and (words[0].endswith("ly") and len(words[0]) > 4)
+
+
 def _is_thing(noun: str, cset: dict[str, Any], people: list[dict[str, Any]]) -> bool:
     words = noun.split()
-    if not words or words[-1] in _SCENERY or not clerk_read._is_thing(noun, cset):
+    if not words or words[-1] in _SCENERY or is_junk(noun) or not clerk_read._is_thing(noun, cset):
         return False
     names = {w.lower() for p in people for w in clerk_read._name_words(str(p.get("name") or ""))}
     return not any(w in names for w in words)
@@ -346,6 +403,95 @@ def ask_text(candidate: dict[str, Any], passage: str, cset: dict[str, Any]) -> s
     return f"Read this.\n\n{passage}\n\n{question} in this text? Answer yes or no."
 
 
+def list_ask_text(narration: str) -> str:
+    """The one list ask of a search turn (stage1 F-B): the plain shape, one question."""
+    return (f"Read this.\n\n{_plain(_norm(narration))}\n\n"
+            "What things lie here that the player could pick up? One per line, short names. Write none if nothing.")
+
+
+def _list_answers(reply: Any) -> list[str]:
+    """The lines of a list reply as plain lower-case names: bullets, numbering, trailing stops and brackets
+    stripped; "none" / "nothing" lines dropped."""
+    from app.interpreter import _reply_text
+
+    out: list[str] = []
+    for raw in _LIST_SPLIT_RE.split(_reply_text(reply)):
+        text = _LIST_TRAIL_RE.sub("", _LIST_LEAD_RE.sub("", _norm(raw))).strip().lower()
+        text = re.sub(r"[\"'“”‘’]+", "", text).strip()
+        if not text or text in ("none", "nothing", "no", "n/a", "nothing else"):
+            continue
+        out.append(text)
+    return out
+
+
+def list_finds(reply: Any, *, cset: dict[str, Any], people: list[dict[str, Any]], inventory_rows: list[dict[str, Any]],
+               already: list[str] | None = None, report: dict[str, Any] | None = None) -> list[tuple[str, int]]:
+    """The things a list reply names that the engine keeps: (name, qty) each, the determiners stripped, at most
+    MAX_LIST_WORDS words, passing _is_thing (scenery, a person, junk, a sum) and not held or already found.
+    ``report`` (optional) gets "answers", "kept" and "dropped" (name, why)."""
+    rows = [r for r in inventory_rows or [] if isinstance(r, dict)]
+    kept: list[tuple[str, int]] = []
+    dropped: list[dict[str, str]] = []
+    seen = [a.lower() for a in already or [] if a]
+    answers = _list_answers(reply)
+
+    def same(a: str, b: str) -> bool:
+        return a == b or clerk_read._mentions(a, b) or clerk_read._mentions(b, a)
+
+    for answer in answers:
+        text = _LIST_DET_RE.sub("", answer).strip()
+        if not text:
+            dropped.append({"name": answer, "why": "no name"})
+            continue
+        if len(text.split()) > MAX_LIST_WORDS + 1:
+            dropped.append({"name": answer, "why": "too long"})
+            continue
+        noun = clerk_read.noun_after(f"the {text}", cset, people)
+        name, qty = (noun[0], noun[1]) if noun else (text, 1)
+        if len(name.split()) > MAX_LIST_WORDS:
+            dropped.append({"name": answer, "why": "too long"})
+            continue
+        if not noun or not _is_thing(name, cset, people):
+            dropped.append({"name": answer, "why": "not a thing"})
+            continue
+        if _held(name, rows):
+            dropped.append({"name": answer, "why": "held"})
+            continue
+        if any(same(name, s) for s in seen):
+            dropped.append({"name": answer, "why": "already found"})
+            continue
+        if len(kept) >= MAX_LIST:
+            dropped.append({"name": answer, "why": "list cap"})
+            continue
+        seen.append(name)
+        kept.append((name, qty))
+    if report is not None:
+        report["answers"] = answers
+        report["kept"] = [k[0] for k in kept]
+        report["dropped"] = dropped
+    return kept
+
+
+def shown_before(narration: str, item_name: str, limit: int = 3) -> dict[str, Any] | None:
+    """Does the previous scene name this thing (stage1 F-C)? {"passage": the sentence(s) that mention it, plain;
+    "sentences": them as written} for the first ``limit`` sentences that do, else None. Pure."""
+    name = clerk_read._bare(str(item_name or ""))
+    if not name:
+        return None
+    hits = [_norm(sent) for _s, _e, sent in _sentences(str(narration or "")) if clerk_read._mentions(sent.lower(), name)]
+    if not hits:
+        return None
+    hits = hits[:limit]
+    return {"passage": _plain(" ".join(hits)), "sentences": hits}
+
+
+def shown_ask_text(item_name: str, passage: str) -> str:
+    """The one yes/no of a take the previous scene showed (stage1 F-C), in the plain shape."""
+    name = clerk_read._bare(str(item_name or ""))
+    article = "an" if name[:1] in "aeiou" else "a"
+    return f"Read this.\n\n{passage}\n\nIs there {article} {name} here the player could pick up? Answer yes or no."
+
+
 def held_by_other(narration: str, item_name: str, people_here: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Does the scene show this thing in someone else's hands, not given to the player? The first sentence where
     a third-person subject holds up / lifts / shows you the thing with no hand-over aimed at you:
@@ -492,6 +638,31 @@ def proposals_from_scene(
                 base["counter_evidence"] = cand["evidence"]
             continue
         out.append(label)
+    # A search turn gets one list ask over the whole scene after the cues (stage1 F-B): the things it names
+    # that the regex path did not find are filed as the place's holdings with no further ask. It counts
+    # toward the ask cap like any other.
+    line = _norm(player_line)
+    if every and ask is not None and line and _SEARCHED_RE.search(line):
+        found_already = [str(c.get("item") or "") for c in candidates if c.get("kind") == "holding" and c.get("by") == "find"]
+        if asked >= MAX_ASKS:
+            report["list"] = {"asked": False, "why": "ask cap", "answers": [], "kept": [], "dropped": []}
+            turn_ledger.note("clerk", "clerk_scene_list", asked=False, why="ask cap", answers=[], kept=[], dropped=[])
+            return out
+        asked += 1
+        owner = {"kind": "place", "id": int((place or {}).get("id") or 0), "code": str((place or {}).get("code") or ""),
+                 "name": str((place or {}).get("name") or "")}
+        listing: dict[str, Any] = {}
+        reply = _ask(ask, report, f"clerk_scene_{FIND_LIST}", list_ask_text(body), LIST_ASK_TOKENS)
+        found = list_finds(reply, cset=cset, people=people, inventory_rows=rows, already=found_already, report=listing) \
+            if reply is not None else []
+        listed = [name for name, _qty in found]
+        for name, qty in found:
+            out.append({"kind": "holding", "by": FIND_LIST, "item": name, "qty": max(1, int(qty)), "owner": owner,
+                        "evidence": _norm(body)[:300]})
+        report["list"] = {"asked": reply is not None, "answers": listing.get("answers") or [], "kept": listed,
+                          "dropped": listing.get("dropped") or []}
+        turn_ledger.note("clerk", "clerk_scene_list", asked=reply is not None, reply=str(reply or "")[:300],
+                         answers=listing.get("answers") or [], kept=listed, dropped=listing.get("dropped") or [])
     return out
 
 

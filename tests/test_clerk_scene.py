@@ -135,7 +135,9 @@ class ProposalsFromRecordedTurns(unittest.TestCase):
         # The board lying on the counter is the place's to take (proposal only).
         finds = [p for p in out if p["kind"] == "holding"]
         self.assertEqual([(p["by"], p["item"], p["owner"]["kind"]) for p in finds], [("find", "circuit board", "place")])
-        self.assertTrue(all(p.endswith("in this text? Answer yes or no.") for p in ask.prompts), ask.prompts)
+        # Every yes/no is in the plain shape; the search turn's one list ask (stage1 F-B) comes after them.
+        yes_no_prompts = [p for p in ask.prompts if "One per line" not in p]
+        self.assertTrue(yes_no_prompts and all(p.endswith("in this text? Answer yes or no.") for p in yes_no_prompts), ask.prompts)
 
     def test_a_sum_in_the_answer_counters_the_players_offer(self):
         ask = Scripted("yes")
