@@ -52,9 +52,34 @@ DIFFICULTY_MULTIPLIERS = {
 }
 
 BASE_REWARDS = {
-    "gold_per_step": 15,
     "xp_per_step": 25,
 }
+
+# A job whose pay nobody named used to pay a flat 15 gold a step whoever offered it (a beggar's errand
+# and a magnate's commission alike, and 15 gold is a fortune in a copper world). It is paid from the
+# giver's means instead: the band their role rolls a purse from (app/clerk.py PURSE_BANDS), a share of
+# that purse per step, scaled by the difficulty, rolled once from the campaign seed so the same job
+# pays the same on every call. A job with no giver on record pays from the local band.
+PAY_SHARE_BY_BAND: dict[str, float] = {"wealthy": 0.2, "shop": 0.4, "arms": 0.55, "poor": 0.7, "local": 0.5}
+
+
+def default_pay_units(conn, *, giver_npc_id: int | None, n_steps: int, difficulty: str, title: str = "") -> int:
+    """The pay a job gets when the story named none, in the world's base units (never 0)."""
+    from app import clerk, currency, rng
+
+    role = ""
+    if giver_npc_id:
+        row = conn.execute("SELECT role FROM npcs WHERE id = ?", (int(giver_npc_id),)).fetchone()
+        role = str(row["role"] or "") if row else ""
+    band, (low, high) = clerk.purse_band(role)
+    cset = currency.active_set(conn)
+    low_units = max(1, currency.from_legacy_gold(low, cset))
+    high_units = max(low_units, currency.from_legacy_gold(high, cset))
+    draw = rng.rng_for("job_pay", seed=rng.campaign_seed(conn), salt=f"{int(giver_npc_id or 0)}:{band}:{title}")
+    purse = draw.randint(low_units, high_units)
+    share = PAY_SHARE_BY_BAND.get(band, PAY_SHARE_BY_BAND["local"])
+    mult = DIFFICULTY_MULTIPLIERS.get(difficulty, 1.0)
+    return max(1, currency.round_price(int(round(purse * share * max(1, int(n_steps)) * mult))))
 
 
 def _quest_code(conn, quest_id: int) -> str:
@@ -98,12 +123,12 @@ def create_quest(
     mult = DIFFICULTY_MULTIPLIERS.get(difficulty, 1.0)
     n_steps = len(steps)
     reward_units = max(0, int(reward_units or 0))
+    if reward_gold is None and not reward_units:
+        reward_units = default_pay_units(conn, giver_npc_id=giver_npc_id, n_steps=n_steps, difficulty=difficulty, title=title)
     if reward_units:
         from app import currency
 
         reward_gold = currency.whole_legacy(currency.legacy_value(reward_units, currency.active_set(conn)))
-    if reward_gold is None:
-        reward_gold = int(BASE_REWARDS["gold_per_step"] * n_steps * mult)
     if reward_xp is None:
         reward_xp = int(BASE_REWARDS["xp_per_step"] * n_steps * mult)
     if reward_items is None:
