@@ -377,6 +377,11 @@ belong to, with the date).
   earlier runs used the compact contract; the next live stage is the first on the full contract with
   these fixes; MLE now passes `repeat_penalty` 1.1 for prose (F205; `MORKYN_REPEAT_PENALTY` turns it
   off), also unmeasured live. Stell (2026-10-25, twice): no 8B testing until they say so.
+  Stell (2026-11-03, after the Qwen3 30B-A3B run): "alright stick with the 8b model, continue working
+  on it": Hermes 8B stays the model, and the Clerk's live stages run on it (15 turns, Sonnet player,
+  `AI_RPG_CLERK=on`, fix / re-run until a stage is clean; first stage
+  docs/showcase/clerk-stage1-findings-2026-11-03.md). The Clerk's default flips from `shadow` to
+  `on` when a stage comes back clean, and Stell is told.
   The fantasy100 run (2026-10-26, docs/showcase/hermes-fantasy100-findings-2026-10-26.md; Stell: "a 8b 100
   turn full spectrum playtest with random theme"; theme rolled from the setup presets = fantasy, setup
   docs/showcase/thornhallow-setup.json; four Sonnet players playing straight, full contract, build 084c3f0):
