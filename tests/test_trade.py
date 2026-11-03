@@ -462,6 +462,27 @@ class HaggleTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
+    def test_each_partial_round_counters_closer_than_the_last(self):
+        # The keeper gives up a shrinking share of what still lies between the table and the bid, so a
+        # long haggle settles; the second round used to counter at the first round's price again.
+        offer = _offer()
+        first = trade.resolve_haggle(offer, bid=860, check={"outcome": "partial"}, relationship=self.FRIENDLY,
+                                     keeper_row=None, cset=CSET)
+        self.assertEqual((first["decision"], first["price"], first["round"]), ("counter", 930, 1))
+        prices = [first["price"]]
+        table = dict(offer, status="countered")
+        for round_number, expected in ((2, 907), (3, 898), (4, 893)):
+            table = dict(table, counter_price=prices[-1], total_price=prices[-1], rounds=round_number - 1)
+            result = trade.resolve_haggle(table, bid=860, check={"outcome": "partial"}, relationship=self.FRIENDLY,
+                                          keeper_row=None, cset=CSET)
+            _assert_haggle(self, result)
+            self.assertEqual((result["decision"], result["price"], result["round"]), ("counter", expected, round_number))
+            self.assertLess(result["price"], prices[-1])
+            self.assertGreaterEqual(result["price"], result["floor"])
+            prices.append(result["price"])
+        self.assertEqual(trade.COUNTER_GAP_SHARES, (1 / 2, 1 / 3, 1 / 5, 1 / 8))
+
+
 class AlternativesTests(unittest.TestCase):
     def test_alternatives_cheaper_better_other(self):
         offer = _offer(item_name="cheese", unit_price=10000, category="food")

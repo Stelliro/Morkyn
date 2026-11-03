@@ -76,6 +76,10 @@ TRUSTED_MAX_ROUNDS = 3
 LOWBALL_FRACTION = 0.5
 INSULT_RAISE = 0.10
 COUNTER_STEP_MIN = 1
+# A partial result counters from the price on the table toward the bid: the keeper gives up a share of
+# what still lies between them, and the share shrinks round by round, so a long haggle settles instead
+# of bouncing on the same midpoint (the second round used to counter at the first round's price).
+COUNTER_GAP_SHARES: tuple[float, ...] = (1 / 2, 1 / 3, 1 / 5, 1 / 8)
 CRIT_SUCCESS_FLOOR_MULT = 0.95
 # What a buyer pays the player for a thing, as a share of its selling price (the reference or the ledger):
 # the clerk weighs a player's sale against this, never the full retail (clerk-stage3 F-AH).
@@ -1228,7 +1232,8 @@ def resolve_haggle(
             return result("counter", on_table, outcome=outcome, left=rounds_left, event=None)
         return result("refuse", on_table, outcome=outcome, left=0, event=None)
     if outcome == "partial":
-        return counter_at(max(float(floor), (bid_value + asking) / 2.0))
+        share = COUNTER_GAP_SHARES[min(round_number, len(COUNTER_GAP_SHARES)) - 1]
+        return counter_at(max(float(floor), on_table - (on_table - bid_value) * share))
     if outcome == "success":
         if bid_value >= floor:
             return result("accept", bid_value, outcome=outcome, left=rounds_left, event="traded_npc")
