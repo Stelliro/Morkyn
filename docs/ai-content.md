@@ -137,6 +137,16 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   the purse (`clerk_coin_taken`), never an inventory row. `trade.expire_stale` once per turn; the `trade_offer`
   packet line is shadow mode's only. State keys: `open_trade_offers`, `clerk.debts`, `clerk.holdings_here`,
   the NPC row's `purse_units`. app/trade.py is "wired through the Clerk" (its leaf tests say so). Not seen live.
+- The Clerk live, stage 1 (docs/showcase/clerk-stage1-findings-2026-11-03.md; 15 turns, Hermes 8B, `AI_RPG_CLERK=on`)
+  and its fixes, stages 5-6 (tests/test_clerk_stage1_ops.py, _offers.py, _finds.py): on mode drops the draft's
+  inventory ops for items the clerk decided (`clerk_op_dropped`) and files a thing shown in another's hands as theirs
+  (`clerk_op_held_by_other`); every clerk ask shows roster names for codes (clerk_read.shown_line), code-built
+  candidates go unasked, an unknown name builds nothing (`clerk_name_unknown`), a retraction clause cancels the one
+  before; a player's stated price with no record is filed and answered by the engine's haggle check
+  (clerk.propose_price, `clerk_offer_answered`: accept applied, counter / refuse as done facts); "offer N for it" is a
+  buy; search turns get one list ask (clerk_scene.list_finds, `clerk_scene_list`) and a junk guard (is_junk); a take
+  of a thing the previous scene showed is filed and applied after one yes/no (world._clerk_reconcile_take,
+  `clerk_take_reconciled`); contradicted beats file nothing; `clerk_debt_paid` names `paid_to`. Default still shadow.
 
 **0.11.4 (2026-10-28, stable)**
 - New-game settings are tabs (Primary, Identity, Powers, World, People, Rules, Checks & Dice,
