@@ -273,6 +273,17 @@ def best_named(text: str, rows: list[Any], name_of: Callable[[Any], str]) -> tup
     nothing apart, so it matches only when a single row has it."""
     if not rows:
         return None, []
+    # A row whose head noun the text never names is no match at all: a lone "bottle of beer" does not
+    # answer a line about a bottle of whiskey (stage 3, T12).
+    text_l = re.sub(r"[’‘]", "'", str(text or "").lower())
+
+    def head_named(row: Any) -> bool:
+        words = _item_tokens(name_of(row))
+        return bool(words) and _word_present(words[-1], text_l)
+
+    rows = [row for row in rows if head_named(row)]
+    if not rows:
+        return None, []
     ranked = [(name_match_rank(text, name_of(row)), row) for row in rows]
     top = max(rank for rank, _row in ranked)
     tied = [row for rank, row in ranked if rank == top]

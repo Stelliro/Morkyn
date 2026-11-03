@@ -17273,6 +17273,11 @@ def _is_opening_kit(change: dict[str, Any]) -> bool:
 _ITEM_MEASURE_WORDS = frozenset({
     "set", "pair", "bundle", "bunch", "handful", "stack", "piece", "pieces", "bolt", "roll", "coil", "length",
     "slice", "chunk", "sheaf", "loaf", "wheel", "hunk", "scrap", "strip", "lump", "measure", "portion", "cut",
+    # Containers before "of" name the measure, not the thing: a "bottle of whiskey" is whiskey, never a match
+    # for a "bottle of beer" (clerk stage 3, T12).
+    "bottle", "bottles", "jar", "jars", "bag", "bags", "sack", "sacks", "box", "boxes", "crate", "crates",
+    "can", "cans", "pouch", "pouches", "tin", "tins", "vial", "vials",
+    "packet", "packets", "coils", "lengths", "rolls", "bolts", "strips", "lumps", "chunks", "slices",
 })
 
 
@@ -17294,9 +17299,13 @@ def _item_name_tokens(name_l: str) -> list[str]:
         back = [w for w in parts[1].split() if w not in {"a", "an", "the", "some"}]
         head = back[-1] if back else head
     head = _singular_item_noun(head)
+    # A measure before "of" ("bottle of beer", "coil of wiring") is no modifier either: "bottle" must not
+    # make a bottle of whiskey mention a bottle of beer (clerk stage 3, T12).
+    measured = len(parts) > 1 and (not front or front[-1] in _ITEM_MEASURE_WORDS)
     tokens = [
         tok for tok in re.findall(r"[a-z0-9']{4,}", str(name_l or "").lower())
         if tok.rstrip("s") != head and _singular_item_noun(tok) != head
+        and not (measured and tok in _ITEM_MEASURE_WORDS)
     ]
     if len(head) >= 3:
         tokens.append(head)

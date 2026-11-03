@@ -157,6 +157,19 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   ask only on search lines (clerk_scene.is_search_line) and "take out <held>" is a use; a refusal with no item is
   shown only by a lack naming the other side or coin (clerk_line.shows_lack). Logged for the movement family: an
   unasked move the prose shows is applied, not offered (`_unasked_unshown_move`).
+- The Clerk live, stage 3 (docs/showcase/clerk-stage3-findings-2026-11-03.md) and its fixes, stage 8
+  (tests/test_clerk_stage3_line.py, _scene.py, _measure.py). Matching: clerk.name_match_rank / best_named /
+  `_pick_match` and clerk_read.held_item_in take the row whose own words the line has, never a row whose head
+  the line lacks; world._ITEM_MEASURE_WORDS gained containers (bottle, jar, bag, box, can, tin, vial...) so
+  "bottle of X" is X; one form per clause ("offer N to buy back X" = buy); "Deal. Here are N for X" = buy / accept
+  (clerk_read `_handed_sum`); nouns stop at relative clauses; `inventory_name_is_a_sum`; use verbs gain "switch on".
+  Pricing: the stated sum is the price, the record the asking (clerk.check `facts["price"]` / `propose_price`);
+  trade.buying_price (BUYING_FRACTION 0.5) is a sale's asking; `_clerk_applied_summary.coin_acts` keeps the prose coin
+  reader off. Scene (clerk_scene): coin_find (a coin holding, count stated or rolled `clerk_coin_find_rolled`), `_held`
+  by all words, is_search_line excludes "look for <someone>", is_category, wares_of (a seller's wares file to them),
+  quoted_sums + price cues ("it'll cost you twenty"), scene_phrase for the stock / take asks, is_engine_line skipped
+  as evidence; clerk.STOCK_UNKNOWN (`clerk_stock_unknown`: a proposal `done` line, no refusal) and world
+  `_clerk_rehome_finds` (`clerk_finds_rehomed`); clerk_line.article_free.
 
 **0.11.4 (2026-10-28, stable)**
 - New-game settings are tabs (Primary, Identity, Powers, World, People, Rules, Checks & Dice,
