@@ -236,17 +236,23 @@ class AskShowsNames(_Case):
         pack = self._read(_line(5))
         self.assertEqual(self.ask.prompts, [])
         self.assertEqual([u["phrase"] for u in pack["unasked"]], ["sell the knife to Keeper 1"])
-        # Thirty caps for a knife the keeper holds at fifty: taken at the stated sum, no roll.
-        self.assertEqual([(o["act"], o["item"], o["stated"], o["decision"], o["price"], o["outcome"]) for o in pack["offers"]],
-                         [("sell", "knife", 30, "accepted", 30, "not_rolled")])
-        self.assertEqual([(r["act"], r["amount"], r["offer_id"]) for r in pack["requests"]], [("sell", 30, pack["offers"][0]["offer_id"])])
-        self.assertEqual(pack["done"], ["the knife to Keeper 1 [[A]], +30 bottle caps"])
-        self.assertEqual(self._purse(), PURSE + 30)
-        self.assertEqual(self._inventory().get("knife"), 2)
-        self.assertEqual(self._npc_purse("A"), 1420 - 30)
+        # Thirty caps for a knife that sells at fifty: the keeper buys at half that (stage 8b, F-AH: a buyer's
+        # price is below the reference), so thirty is over the buying price and the haggle rolls; never taken
+        # outright at the player's sum.
+        offered = pack["offers"][0]
+        self.assertEqual((offered["act"], offered["item"], offered["stated"], offered["asking"], offered["basis"]),
+                         ("sell", "knife", 30, 25, "reference"))
+        self.assertIn(offered["decision"], ("countered", "refused", "withdrawn"))
+        self.assertNotEqual(offered["outcome"], "not_rolled")
+        self.assertEqual(pack["requests"], [])
+        self.assertEqual(len(pack["done"]), 1, pack["done"])
+        self.assertIn("Keeper 1 [[A]]", pack["done"][0])
+        self.assertEqual(self._purse(), PURSE)
+        self.assertEqual(self._inventory().get("knife"), 3)
+        self.assertEqual(self._npc_purse("A"), 1420)
         offer = self._offers()[0]
-        self.assertEqual((offer["kind"], offer["item_name"], offer["status"], offer["total_price"], offer["asking_price"]),
-                         ("sell", "knife", "settled", 30, 50))
+        self.assertEqual((offer["kind"], offer["item_name"], offer["asking_price"]), ("sell", "knife", 25))
+        self.assertIn(offer["status"], ("countered", "offered", "withdrawn", "declined"))
 
     def test_t006_a_name_nobody_here_holds_builds_nothing_against_the_one_addressed(self):
         pack = self._read(_line(6))
@@ -341,6 +347,9 @@ class PlayerOfferAnswered(_Case):
         with self.connect().closing() as conn:
             conn.execute("DELETE FROM holdings")
             conn.commit()
+        # The keeper's stock is on record (a rope) and lacks the knife: refused. With no holdings at all it would
+        # be a proposal instead (stage 8b, F-AG; tests/test_clerk_stage3_scene.py).
+        self._hold("A", "rope")
         pack = self._read(_line(3))
         self.assertEqual(pack["offers"][0]["decision"], "not_held")
         self.assertEqual([v["reason"] for v in pack["verdicts"]], ["clerk_not_held"])

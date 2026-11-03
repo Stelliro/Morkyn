@@ -245,9 +245,14 @@ class BoardSale(_Case):
         before = (self._purse(), self._inventory(), self._npc_purse("J"))
         pack = self._read(_line(40))
         self.assertEqual([(r["act"], r["amount"]) for r in pack["requests"]], [("take", None), ("buy", 5)])
-        # Stage 5: a buy of a thing the other side does not hold on record is clerk_not_held (was clerk_no_offer).
-        self.assertEqual([v["reason"] for v in pack["verdicts"]], ["clerk_not_held", "clerk_not_held"])
-        self.assertEqual(pack["done"], [])
+        # Stage 5: a buy of a thing the other side does not hold on record is clerk_not_held (was clerk_no_offer);
+        # stage 8b (F-AG): with Rosa's stock on no record at all it is clerk_stock_unknown, a proposal, not a refusal.
+        self.assertEqual([v["reason"] for v in pack["verdicts"]], ["clerk_not_held", "clerk_stock_unknown"])
+        self.assertEqual(len(pack["done"]), 1, pack)
+        self.assertIn("offers", pack["done"][0])
+        self.assertTrue(pack["done"][0].endswith("'s."), pack["done"])
+        self.assertEqual(len(pack["refused"]), 1, pack["refused"])
+        self.assertTrue(pack["refused"][0].endswith("board here to take"), pack["refused"])
         self._scene(pack, _narration(40), _line(40))
         offers = self._offers()
         self.assertEqual([(o["kind"], o["item_name"], o["total_price"], o["status"], o["seller_npc_id"]) for o in offers],
@@ -575,12 +580,14 @@ class ThePacket(_Case):
         self.assertEqual(packet["done"], ["20 bottle caps to Bisi Fontaine [[E]]; 180 bottle caps still owed."])
         self.assertEqual(packet["debts"], ["Juno owes Bisi Fontaine [[E]] 180 bottle caps."])
         self.assertNotIn("trade_offer", packet)
-        # On mode with only a refused offer: the clerk owns the offer, so no trade_offer line either.
+        # On mode with only the player's offer on a stock nobody recorded (stage 8b, F-AG: a proposal told as a
+        # done fact, not a refusal): the clerk owns the offer, so no trade_offer line either.
         pack = self._read("I offer Rosa five caps for the valve.")
         context["mechanics_context"] = {"clerk": {k: pack[k] for k in ("mode", "requests", "verdicts", "done", "refused") if k in pack}}
         packet = json.loads(build_dsl_user_prompt(context, "I offer Rosa five caps for the valve."))
         self.assertNotIn("trade_offer", packet)
-        self.assertTrue(packet.get("refused"))
+        self.assertFalse(packet.get("refused"))
+        self.assertTrue(any("offers" in line and "valve" in line for line in packet.get("done") or []), packet.get("done"))
         self.assertIsNotNone(world)
 
 

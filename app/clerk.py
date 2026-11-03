@@ -50,6 +50,8 @@ NOT_HERE = "clerk_not_here"
 CANNOT_PAY = "clerk_cannot_pay"
 NO_OFFER = "clerk_no_offer"
 SHORT = "clerk_short"
+# A buy from someone whose stock is on no record at all (stage 8b, F-AG): not a refusal; the offer is a proposal.
+STOCK_UNKNOWN = "clerk_stock_unknown"
 APPLIED = "clerk_applied"
 DEBT_PAID = "clerk_debt_paid"
 COIN_TAKEN = "clerk_coin_taken"
@@ -1200,6 +1202,7 @@ def propose_price(
     player_skills: list[Any] | None = None,
     check_settings: dict[str, Any] | None = None,
     rng: Any = None,
+    stock_denied: bool = False,
 ) -> dict[str, Any] | None:
     """A buy or sell at a sum the player states with no price on record ("I offer @A twenty caps for the
     knife", "I sell him the radio for fifteen caps"): the player's offer is filed (trade.open_offer, kind =
@@ -1209,12 +1212,20 @@ def propose_price(
     None when this is not that case: not a buy or sell, no sum, an ``offer_id`` already, nobody here to
     trade with, a sale of a thing not held, or a price already on record (clerk.check decides those as
     before). A buy of a thing the other side does not hold on record is refused ``clerk_not_held``
-    (decision "not_held", with the verdict); a sale to someone with an empty purse is ``clerk_cannot_pay``.
+    (decision "not_held", with the verdict) when their stock is on record (they hold other things) or the
+    previous scene was asked and said no (``stock_denied``, stage 8b F-W); when their stock is on no record
+    at all it is "stock_unknown" (stage 8b, F-AG): the engine asserts no lack it does not have, the verdict
+    is ``clerk_stock_unknown`` with no must-show line, and the scene reader files the player's offer as a
+    proposal for the other side to answer. A sale to someone with an empty purse is ``clerk_cannot_pay``.
 
-    Returns {"decision": accepted | countered | refused | withdrawn | not_held | cannot_pay, "offer", "price",
-    "asking", "basis", "line", "request", "check", "haggle", "verdict"}: an accept's ``request`` is the
-    form that settles it (``offer_id`` set, the agreed price), ``line`` the plain fact for the narrator
-    otherwise. The record moves here in every mode; purse and inventory never do.
+    A sale's asking price is the buyer's price (stage 8b, F-AH): the reference or ledger price under
+    trade.buying_price, so a stated sum at or under it is taken as it stands and one above it rolls the
+    haggle; a sale never settles at the full retail price without a roll.
+
+    Returns {"decision": accepted | countered | refused | withdrawn | not_held | stock_unknown | cannot_pay,
+    "offer", "price", "asking", "basis", "line", "request", "check", "haggle", "verdict"}: an accept's
+    ``request`` is the form that settles it (``offer_id`` set, the agreed price), ``line`` the plain fact
+    for the narrator otherwise. The record moves here in every mode; purse and inventory never do.
     """
     req = make_request(**request) if not _is_form(request) else request
     act = req["act"]
@@ -1248,6 +1259,11 @@ def propose_price(
         stock = holding_row(conn, "npc", other["id"], name)
         if stock is None or _int(stock["qty"]) < qty:
             facts["item"] = {"name": name, "code": "", "held": _int(stock["qty"]) if stock else 0}
+            if stock is None and not stock_denied and not holdings_of(conn, "npc", other["id"]):
+                # Their stock is on no record (stage 8b, F-AG): no lack to assert; the offer is a proposal.
+                facts["why"] = "the seller's stock is on no record"
+                out.update({"decision": "stock_unknown", "verdict": _verdict(False, STOCK_UNKNOWN, facts, req)})
+                return out
             out.update({"decision": "not_held", "verdict": _verdict(False, NOT_HELD, facts, req)})
             return out
         name = str(stock["item_name"])
@@ -1261,6 +1277,10 @@ def propose_price(
     asking, basis = _asking_price(conn, name, qty, cset)
     if asking <= 0:
         asking, basis = stated, "stated"
+    elif act == "sell":
+        # The buyer's price is under what the thing sells for (stage 8b, F-AH): the reference or the ledger
+        # is a selling price; a sale at or under the buying price is taken, above it the haggle rolls.
+        asking = trade.buying_price(asking)
     offer = trade.make_offer(
         kind=act, item_name=name, quantity=qty, unit_price=max(0, stated // qty), cset=cset,
         seller_npc_id=other["id"], location_id=here, turn=turn, price_basis="player",

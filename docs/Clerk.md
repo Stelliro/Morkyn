@@ -234,6 +234,39 @@ Locks and keys (`use` key on door: held? present?), crafting (held parts -> made
    `inventory_name_is_a_sum`). (g) F-AD: the prose coin reader's guard keys on the clerk having moved coin at all
    (`_clerk_applied_summary` `coin_acts`), not on the net sum. (h) F-P2: switch on / turn on / power up / fire up /
    activate are use verbs. 8b (the scene, stock and pricing side) is the other half of the same run.
+   **Stage 8b** (the same run's scene, stock and pricing classes F-S, F-T, F-V, F-W, F-Y, F-AF, F-AG, F-AH, F-U, F-AA;
+   tests/test_clerk_stage3_scene.py). (a) F-S: a find that is the coin ("empty bottle caps") is the place's coin
+   holding (`clerk_scene.coin_find`: the count the scene states, else a pile rolled on the engine's seeded dice, `2d6`,
+   noted `clerk_coin_find_rolled`), never dropped and never an item; the draft's op for it is dropped (F-J) and the
+   next line's take goes to the purse. (b) F-T: a find is "held" only when every one of its own words is in a held
+   row's name, plurals folded (`clerk_scene._held`): "rusted multimeter" is not "father's pre-war multimeter". (c) F-V:
+   a look around *for a person* (someone, a role word, a code) is no search line (`_LOOK_FOR_PERSON_RE`); a bare
+   category or mass word (`is_category`: salvage, tech, goods, wares, stuff, junk, odds and ends, scrap...) is never a
+   thing; a thing the scene shows as someone's wares ("She sells spare parts", "has ... for sale"; `wares_of`) is
+   filed to that person when they resolve to someone here, else dropped ("someone's wares"). (d) F-W: the stock and
+   take asks name the thing by the scene's own words with the scene's article (`scene_phrase`, `shown_before["phrase"]`:
+   "Does Sofia Osei have wiring to sell here?"). (e) F-Y: the engine's own inserted lines (the clerk's pools and the
+   attack pools, `clerk_line.is_engine_line`) are never the previous-scene evidence (`shown_before`,
+   `person_shown_before`). (f) F-AF: "it'll cost you <sum>", "that'll be <sum>", "<sum> and it's yours", "I want <sum>
+   for it", "make it <sum>" are price cues; a bare number beside one ("cost you twenty") is a sum in the world's
+   smallest coin (`quoted_sums`); a quote with the thing as "it" or none is for the player's offer's thing, else the
+   line's, else an open offer's (`_line_items`); a pronoun carries its speaker back across paragraphs (`_speaker`),
+   and the player's own sentence is never a quote by the other side. (g) F-AG: a buy with a stated sum from a seller whose stock is on **no record at all** is
+   `clerk_stock_unknown` (`propose_price` decision "stock_unknown"): no refusal, no must-show line (`line_for` is ""),
+   the narrator is told the proposal as a fact ("Juno offers Pavel Garcia [[B]] 15 bottle caps for a bottle of whiskey;
+   the answer is Pavel Garcia's."), the scene reader files the player's offer and the draft's own grant is dropped
+   for the next line to settle; `clerk_not_held` stays when the seller's stock is on record and lacks the thing, or
+   the previous scene was asked and said no (`_clerk_reconcile_stock` returns `answer: False`, `stock_denied`); the
+   stock reconcile never reads the player's own words ('"Fifteen for a whiskey if you've got one."') as the scene
+   showing the seller's stock (`shown_before(skip_player=True)`).
+   (h) F-AH: a player's sale is weighed against the buyer's price, `trade.buying_price` = `BUYING_FRACTION` (0.5) of
+   the reference or ledger price: a sum at or under it is taken as stated, above it the haggle rolls (and the mirror,
+   the purse cap and the lowball softening stay). (i) F-U: finds the scene reader filed at the place the draft then
+   left are moved to where the player is after the move is applied (`world._clerk_rehome_finds`,
+   `clerk_finds_rehomed`). (j) F-AA: a possessive or one-word proper name takes no article in the pools and the asks
+   (`clerk_line.article_free` / `the` / `a`, `_fill`). Changed tests: stage1 offers T005 (a sale of a knife at 30
+   against a reference of 50 now rolls, the buying price being 25), the no-stock buy there and in stage 2 T04 and the
+   trade suite's T40 / packet test (a seller with no holdings at all is now the proposal case).
 
 ## Build order (tests from recorded turns; no 8B runs until Stell says)
 

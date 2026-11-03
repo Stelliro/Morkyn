@@ -90,6 +90,42 @@ _EMPTY_HANDS_RE = re.compile(
 _COIN_GENERIC_RE = re.compile(r"\b(?:coins?|coinage|money|cash|purse|pouch|funds|payment|change)\b", re.I)
 _PRONOUN_OTHER_RE = re.compile(r"\b(?:he|she|they|him|her|them|his|their)\b", re.I)
 _CODE_RE = re.compile(r"\[\[([A-Z]{1,3}|L\d{1,6})\]\]")
+# A name that takes no article (stage 8b, F-AA: "the father's pre-war multimeter"): its first word is a
+# possessive ("father's", "Sofia's", "my"), or it is one proper name ("Excalibur").
+_POSSESSIVE_FIRST_RE = re.compile(r"^(?:[\w-]+(?:['’]s|s['’])|my|your|his|her|their|our|its)$", re.I)
+
+
+def article_free(name: str) -> bool:
+    """Does this item name go without "the" / "a"? A possessive first word, or a single capitalised word."""
+    words = str(name or "").strip().split()
+    if not words:
+        return False
+    if _POSSESSIVE_FIRST_RE.match(words[0]):
+        return True
+    return len(words) == 1 and words[0][:1].isupper()
+
+
+def the(name: str) -> str:
+    """"the knife"; "father's pre-war multimeter" as it stands."""
+    text = str(name or "").strip()
+    return text if article_free(text) else f"the {text}"
+
+
+def a(name: str) -> str:
+    """"a knife" / "an old radio"; "father's pre-war multimeter" as it stands."""
+    text = str(name or "").strip()
+    if not text or article_free(text):
+        return text
+    return f"{'an' if text[:1].lower() in 'aeiou' else 'a'} {text}"
+
+
+def _fill(template: str, *, I: str = "", O: str = "", C: str = "") -> str:
+    """A pool line with its slots filled; "the {I}" / "a {I}" lose their article for an article-free name."""
+    text = template
+    if article_free(I):
+        text = re.sub(r"\b(?:the|a|an)\s+\{I\}", "{I}", text)
+    return text.format(I=I, O=O, C=C)
+
 
 _POOLS: dict[str, tuple[str, ...]] = {
     "give": (
@@ -210,39 +246,89 @@ def line_for(request: dict[str, Any], verdict_or_applied: dict[str, Any] | None,
             if not coins or not other:
                 return ""
             pool = _POOLS["paid_to_you"] if str(request.get("who") or "player") != "player" else _POOLS["pay"]
-            return _pick(pool, seed).format(O=other, I=item, C=coins)
+            return _fill(_pick(pool, seed), O=other, I=item, C=coins)
         if not item:
             return ""
         if act in ("give", "sell", "buy") and not other:
             return ""
         if act in ("sell", "buy") and not coins:
             # No coin on the record: the goods still moved; say that much.
-            return _pick(_POOLS["give"] if act == "sell" else _POOLS["take"], seed).format(O=other, I=item, C="")
-        return _pick(_POOLS[act], seed).format(O=other, I=item, C=coins)
+            return _fill(_pick(_POOLS["give"] if act == "sell" else _POOLS["take"], seed), O=other, I=item, C="")
+        return _fill(_pick(_POOLS[act], seed), O=other, I=item, C=coins)
     reason = str(verdict.get("reason") or "")
+    if reason == clerk.STOCK_UNKNOWN:
+        # The seller's stock is on no record (stage 8b, F-AG): the offer is a proposal the narrator is told
+        # as a fact; the engine asserts no lack it does not have, so there is no line to show.
+        return ""
     if reason == clerk.NOT_HELD:
         if act == "buy":
             key = "not_held_buy" if other else "not_held_buy_nobody"
         else:
             key = "not_held_take" if act == "take" else "not_held_sell" if act == "sell" else "not_held_drop" if act == "drop" \
                 else "not_held_use" if act == "use" else "not_held_give"
-        return _pick(_REFUSALS[key], seed).format(I=item or "such thing", O=other, C=coins) if (item or act != "take") else ""
+        return _fill(_pick(_REFUSALS[key], seed), I=item or "such thing", O=other, C=coins) if (item or act != "take") else ""
     if reason == clerk.NOT_HERE:
         if other:
-            return _pick(_REFUSALS["not_here_other"], seed).format(O=other, I=item, C=coins)
+            return _fill(_pick(_REFUSALS["not_here_other"], seed), O=other, I=item, C=coins)
         return _pick(_REFUSALS["not_here_nobody"], seed)
     if reason == clerk.CANNOT_PAY:
         if act == "sell" and other:
             # The other side pays for the player's sale (stage 4).
-            return _pick(_REFUSALS["cannot_pay_other"], seed).format(O=other, C=coins or "the coin")
-        return _pick(_REFUSALS["cannot_pay"], seed).format(C=coins or "that") if coins else "You cannot pay that."
+            return _fill(_pick(_REFUSALS["cannot_pay_other"], seed), O=other, C=coins or "the coin")
+        return _fill(_pick(_REFUSALS["cannot_pay"], seed), C=coins or "that") if coins else "You cannot pay that."
     if reason == clerk.NO_OFFER:
         if item:
-            return _pick(_REFUSALS["no_offer_item"], seed).format(I=item)
+            return _fill(_pick(_REFUSALS["no_offer_item"], seed), I=item)
         return _pick(_REFUSALS["no_offer_sum"], seed)
     if reason == clerk.SHORT:
-        return _pick(_REFUSALS["short"], seed).format(I=item or "of those")
+        return _fill(_pick(_REFUSALS["short"], seed), I=item or "of those")
     return _pick(_REFUSALS["other"], seed)
+
+
+# ---------------------------------------------------------------------------
+# The engine's own lines, read back (stage 8b, F-Y)
+# ---------------------------------------------------------------------------
+
+
+def _shape_re(template: str, slots: dict[str, str]) -> str:
+    """A pool template as a regex: each slot a lazy match, the rest escaped."""
+    parts: list[str] = []
+    pos = 0
+    for m in re.finditer(r"\{([A-Z])\}", template):
+        parts.append(re.escape(template[pos:m.start()]))
+        parts.append(slots.get(m.group(1), r".+?"))
+        pos = m.end()
+    parts.append(re.escape(template[pos:]))
+    return "".join(parts)
+
+
+def _engine_line_re() -> re.Pattern[str]:
+    from app import attack_line
+
+    shapes: list[str] = []
+    slots = {"I": r".+?", "O": r".+?", "C": r".+?"}
+    for pool in (*_POOLS.values(), *_REFUSALS.values()):
+        shapes.extend(_shape_re(t, slots) for t in pool)
+    attack_slots = {"N": r"(?:Your|The)\s.+?", "T": r".+?"}
+    for pool in attack_line._POOLS.values():
+        # The mishap clause rides on the attack line after a semicolon ("...; the knife bites your own hand.").
+        shapes.extend(_shape_re(t, attack_slots)[:-2] + r"(?:\.|;\s.+?\.)" for t in pool)
+    return re.compile(r"^\s*(?:" + "|".join(shapes) + r")\s*$")
+
+
+_ENGINE_LINE_RE: list[re.Pattern[str] | None] = [None]
+
+
+def is_engine_line(sentence: str) -> bool:
+    """Is this sentence one the engine itself put into a scene: a clerk done or refusal line (the pools above)
+    or an attack result line (attack_line's pools)? The stored narration keeps them; the previous-scene reads
+    (clerk_scene.shown_before, person_shown_before) skip them so a refusal is never its own evidence."""
+    text = re.sub(r"\s+", " ", str(sentence or "")).strip()
+    if not text:
+        return False
+    if _ENGINE_LINE_RE[0] is None:
+        _ENGINE_LINE_RE[0] = _engine_line_re()
+    return bool(_ENGINE_LINE_RE[0].match(text))
 
 
 # ---------------------------------------------------------------------------

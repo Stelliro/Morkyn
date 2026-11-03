@@ -708,9 +708,14 @@ class StockInTheTurn(_DbCase):
         self.assertEqual(self._holdings("npc", self.maya).get("rusted pipes", 0), 0)
 
     def test_t04_a_thing_the_scene_never_showed_is_refused_with_the_sellers_line(self):
-        from app import clerk_read, clerk_scene
+        from app import clerk, clerk_read, clerk_scene
 
         self._after_t03()
+        # Maya's stock is on record (a tin of beans) and lacks the sextant: refused. On no record at all the
+        # offer would be a proposal instead (stage 8b, F-AG; tests/test_clerk_stage3_scene.py).
+        with self.connect().closing() as conn:
+            clerk.hold(conn, "npc", self.maya, "tin of beans", 1, 3)
+            conn.commit()
         clerk_read.ASK_OVERRIDE[0] = Answers(default="yes")
         clerk_scene.ASK_OVERRIDE[0] = Answers(default="no", listing="none")
         trace = self._play("I offer @A five caps for the brass sextant on her counter.",

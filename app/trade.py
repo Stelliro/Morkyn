@@ -77,6 +77,9 @@ LOWBALL_FRACTION = 0.5
 INSULT_RAISE = 0.10
 COUNTER_STEP_MIN = 1
 CRIT_SUCCESS_FLOOR_MULT = 0.95
+# What a buyer pays the player for a thing, as a share of its selling price (the reference or the ledger):
+# the clerk weighs a player's sale against this, never the full retail (clerk-stage3 F-AH).
+BUYING_FRACTION = 0.5
 
 # A sample this far from the running average (after OUTLIER_MIN_SAMPLES samples) is kept in the ledger
 # but does not move the index.
@@ -351,6 +354,11 @@ def _clean_name(name: str) -> str:
 
 def _price_round(value: float) -> int:
     return currency.round_price(max(1, int(round(value))))
+
+
+def buying_price(selling_units: int) -> int:
+    """What a buyer pays for a thing the player sells: BUYING_FRACTION of its selling price, at least 1."""
+    return max(1, int(_int(selling_units) * BUYING_FRACTION))
 
 
 def _display(units: int, cset: dict) -> str:

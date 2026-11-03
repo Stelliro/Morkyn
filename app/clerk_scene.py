@@ -59,10 +59,24 @@ MAX_LIST_WORDS = 4
 LIST_ASK_TOKENS = 64
 GIFT_NOTE = "gift"
 FIND_LIST = "find_list"
+# A coin lying in the scene with no count stated (stage 8b, F-S): the engine rolls a small pile, seeded like
+# the plural roll (unnamed.roll_count), never below two.
+COIN_FIND_DICE = "2d6"
+COIN_FIND_ROLL_TAG = "clerk_coin_find"
 
 _PRICE_CUE_RE = re.compile(
     r"\b(?:for|costs?|worth|price|give\s+you|pay\s+you|take|sell|buy|asking|charge|yours\s+for|make\s+it|call\s+it|"
-    r"I['’]ll\s+go|say|each|apiece|a\s+piece|the\s+lot|all\s+in|flat)\b",
+    r"I['’]ll\s+go|say|each|apiece|a\s+piece|the\s+lot|all\s+in|flat|"
+    # A counter with the thing as "it" or none at all (stage 8b, F-AF: "It'll cost you twenty though").
+    r"cost\s+you|that['’]ll\s+be|it['’]ll\s+be|it['’]s\s+yours|and\s+it['’]s\s+yours|I\s+want|I['’]d\s+want|"
+    r"I['’]ll\s+take|I\s+need|I['’]d\s+need|I['’]ll\s+let\s+it\s+go|let\s+it\s+go\s+for)\b",
+    re.I,
+)
+# The counter's sentence names the thing by a pronoun or not at all: the player's line or the open offer says
+# what it is (F-AF).
+_PRONOUN_PRICED_RE = re.compile(
+    r"\b(?:cost\s+you|that['’]ll\s+be|it['’]ll\s+be|it['’]s\s+yours|make\s+it|call\s+it|I\s+want|I['’]d\s+want|I['’]ll\s+take|"
+    r"I\s+need|I['’]d\s+need|let\s+it\s+go|for\s+(?:it|that|this|them|those|these|the\s+(?:one|thing|lot)))\b",
     re.I,
 )
 _COSTS_RE = re.compile(
@@ -98,6 +112,14 @@ _GIVEN_TO_YOU_RE = re.compile(
 )
 _TO_YOU_RE = re.compile(r"\b(?:you|your|yours)\b", re.I)
 _PERSON_SUBJECT_RE = re.compile(r"^\W*(?:he|she|they|the\s+\w+|[A-Z][\w'’-]+)", re.I)
+_THIRD_PERSON_RE = re.compile(r"\b(?:he|she|they|him|her|them|his|their|hers|theirs)\b", re.I)
+# The player's own speech tag ('"Here," you say'): the quote beside it is the player's words, never the scene's showing.
+_PLAYER_SPEECH_RE = re.compile(
+    r"\byou\s+(?:say|said|ask|asked|call|called|tell|told|reply|replied|offer|offered|add|added|answer|answered|"
+    r"murmur|muttered?|shout|shouted|whisper|whispered|go\s+on|press|pressed|suggest|suggested|propose|proposed|"
+    r"name|named|quote|quoted|counter|countered|haggle|haggled|bargain|bargained)\b",
+    re.I,
+)
 _FIND_AFTER_RE = re.compile(
     r"\byou\s+(?:find|spot|notice|see|uncover|dig\s+out|pry\s+(?:loose|free|out)|catch\s+sight\s+of|come\s+across|turn\s+up|"
     r"make\s+out|discover|pull\s+out|fish\s+out|tug\s+free|work\s+free|pull\s+free|pluck|lift|pick\s+up|take|grab|snatch|"
@@ -143,6 +165,40 @@ _LIST_SEARCH_RE = re.compile(
     r"(?:go|goes|going|went|sort\w*|root\w*|rifl\w*|pick\w*|hunt\w*)\s+through\b|"
     r"(?:check\w*|examin\w*|inspect\w*|open\w*|empty\w*|turn\w*\s+out|turn\w*\s+over)\s+"
     r"(?:the|a|an|its|his|her|their|this|that|each|every|those|these|my|our|some|any)?\s*(?:[\w'’-]+\s+){0,2}?" + _CONTAINER + r"\b)",
+    re.I,
+)
+# A look around *for a person* is no search of the ground (stage 8b, F-V: "I look around the square for a
+# trader" ran the list ask and filed the vendors' wares as the square's). The object of the look decides:
+# someone, a role word, or a person by code.
+_PERSON_WORDS = (r"(?:someone|anyone|somebody|anybody|people|person|persons|folk|faces?|friends?|help|company|"
+                 r"traders?|merchants?|vendors?|sellers?|dealers?|buyers?|shopkeepers?|keepers?|peddlers?|hawkers?|"
+                 r"guards?|guardsmen|watchmen|soldiers?|officers?|men|man|women|woman|boys?|girls?|kids?|child|children|"
+                 r"strangers?|smiths?|healers?|doctors?|medics?|bartenders?|barkeeps?|innkeepers?|guides?|fixers?|"
+                 r"brokers?|contacts?|partners?|companions?|mechanics?|scavengers?|runners?|couriers?|cooks?|farmers?|"
+                 r"fishers?|hunters?|priests?|captains?|workers?|clerks?|bankers?|lenders?|crew|gang|locals?|"
+                 r"survivors?|travell?ers?|wanderers?|owners?|bosses|boss|leaders?|elders?|chiefs?|mayors?|sheriffs?)")
+_LOOK_FOR_PERSON_RE = re.compile(
+    r"\blook\w*\s+(?:around|about|over|up|out)?\s*(?:(?:the|a|an|this|that|my|our)\s+[\w'’-]+\s+)?for\s+"
+    r"(?:(?:a|an|the|some|any|my|our|another|other)\s+)?(?:(?:[\w'’-]+\s+){0,2}?" + _PERSON_WORDS + r"\b|@[A-Za-z]{1,3}\b|\[\[[A-Z]{1,3}\]\])",
+    re.I,
+)
+# A category or mass word is never a thing to file (stage 8b, F-V: T03 filed "salvage", "tech" and "trinkets"
+# as the square's holdings). Bare: "scrap" is a category, "scrap metal" a thing.
+_CATEGORY_WORDS = {
+    "salvage", "tech", "goods", "wares", "supplies", "stuff", "items", "things", "junk", "odds and ends", "scrap",
+    "loot", "gear", "merchandise", "stock", "inventory", "provisions", "produce", "valuables", "treasures", "treasure",
+    "equipment", "materials", "parts", "pieces", "bits", "bits and pieces", "bits and bobs", "trinkets", "baubles",
+    "curios", "knick-knacks", "knickknacks", "sundries", "essentials", "necessities", "offerings", "selection",
+    "assortment", "collection", "haul", "pickings", "finds", "leftovers", "remains", "refuse", "rubbish", "trash",
+    "garbage", "detritus", "debris", "wreckage", "everything", "anything", "nothing", "something", "more",
+}
+# A thing the scene shows as someone's wares (F-V): "She sells spare parts", "hawk small trinkets", "has a few
+# bits of tech ... for sale". Files to that person, never to the ground.
+_WARES_RE = re.compile(
+    r"\b(?:sells?|selling|sold|offers?|offering|hawks?|hawking|peddles?|peddling|deals?\s+in|dealing\s+in|trades?\s+in|"
+    r"trading\s+in|stocks?|stocking|carries|carrying|has|have|had|got|keeps?|keeping)\b[^.;!?]*?\bfor\s+sale\b|"
+    r"\b(?:sells?|selling|sold|hawks?|hawking|peddles?|peddling|deals?\s+in|dealing\s+in|trades?\s+in|trading\s+in|"
+    r"offers?\s+for\s+sale|has\s+for\s+sale|have\s+for\s+sale|stocks?|stocking)\b",
     re.I,
 )
 # Scenery the find patterns may land on: never a thing to carry.
@@ -237,6 +293,20 @@ def _speaker(every: list[tuple[int, int, str]], i: int, body: str, people: list[
         before = _person_in(every[j][2], people)
         if before:
             return before
+    # A pronoun carries its person across paragraphs (stage 8b, F-AF: '"Alright," she agrees ... "It'll cost
+    # you twenty though."' two paragraphs after "Sofia Osei [[A]] says"): the last person named before it. The
+    # pronoun may sit in the sentence itself or in one before it in the same paragraph (the speech tag).
+    pronoun = bool(_THIRD_PERSON_RE.search(every[i][2]))
+    for j in range(i - 1, -1, -1):
+        if pronoun or not _same_paragraph(body, every[j], every[i]):
+            break
+        if _THIRD_PERSON_RE.search(every[j][2]):
+            pronoun = True
+    if pronoun:
+        for j in range(i - 1, -1, -1):
+            before = _person_in(every[j][2], people)
+            if before:
+                return before
     live = [p for p in people if p.get("code")]
     if len(live) == 1:
         p = live[0]
@@ -255,16 +325,51 @@ def is_junk(noun: str) -> bool:
     return len(words) == 1 and (words[0].endswith("ly") and len(words[0]) > 4)
 
 
+def is_category(noun: str) -> bool:
+    """A bare category or mass word ("salvage", "tech", "odds and ends", "scrap"): never a thing to file (F-V)."""
+    text = " ".join(str(noun or "").lower().split())
+    return bool(text) and text in _CATEGORY_WORDS
+
+
 def _is_thing(noun: str, cset: dict[str, Any], people: list[dict[str, Any]]) -> bool:
     words = noun.split()
-    if not words or words[-1] in _SCENERY or is_junk(noun) or not clerk_read._is_thing(noun, cset):
+    if not words or words[-1] in _SCENERY or is_junk(noun) or is_category(noun) or not clerk_read._is_thing(noun, cset):
         return False
     names = {w.lower() for p in people for w in clerk_read._name_words(str(p.get("name") or ""))}
     return not any(w in names for w in words)
 
 
+_FIND_DET_WORDS = {"a", "an", "the", "some", "few", "several", "many", "two", "three", "four", "five", "six"}
+
+
+def _fold(word: str) -> str:
+    from app.world import _singular_item_noun
+
+    return _singular_item_noun(re.sub(r"['’]s$", "", str(word or "").lower()))
+
+
 def _held(noun: str, inventory_rows: list[dict[str, Any]]) -> bool:
-    return clerk_read.held_item_in(f"the {noun}", inventory_rows) is not None
+    """Is this find a thing the player already holds (stage 8b, F-T)? Only when every word of the find's own
+    name is in a held row's name (plurals folded): "rusted multimeter" is not "father's pre-war multimeter",
+    "multimeters" is. A code in the text still names its row. Coin rows never count."""
+    text = str(noun or "").strip()
+    if not text:
+        return False
+    if clerk_read._ITEM_CODE_RE.search(text) and clerk_read.held_item_in(text, inventory_rows) is not None:
+        return True
+    words = [_fold(w) for w in re.findall(r"[\w'’-]+", text.lower()) if w not in _FIND_DET_WORDS]
+    if not words:
+        return False
+    for row in inventory_rows or []:
+        if not isinstance(row, dict) or int(row.get("quantity") or 1) <= 0:
+            continue
+        name = str(row.get("name") or "")
+        if not name or clerk_read._is_coin(name):
+            continue
+        have = {_fold(w) for w in re.findall(r"[\w'’-]+", name.lower())}
+        if all(w in have for w in words):
+            return True
+    return False
 
 
 def _passage(every: list[tuple[int, int, str]], i: int, body: str) -> str:
@@ -286,16 +391,64 @@ def coin_holding(units: int, cset: dict[str, Any]) -> tuple[str, int]:
     return currency.format_amount(int(units), cset), 1
 
 
+def _coin_name_of(text: str, cset: dict[str, Any]) -> str:
+    """The coin a find names, as the holding row calls it: the denomination's plural ("bottle caps" for
+    "empty bottle caps"), else the bare coin word the old matcher knows ("coins"); "" when it is no coin."""
+    bare = _LIST_DET_RE.sub("", " ".join(str(text or "").lower().split())).strip()
+    if not bare or not clerk.is_coin_name(bare, cset):
+        return ""
+    words = bare.split()
+    for ref in (bare, words[-1], " ".join(words[-2:])):
+        denom = currency.denomination(cset, ref)
+        if denom is not None:
+            return str(denom.get("plural") or denom.get("singular") or ref)
+    return words[-1]
+
+
+def coin_find(text: str, sentence: str, cset: dict[str, Any], *, seed: int = 0, turn: int = 0,
+              report: dict[str, Any] | None = None) -> tuple[str, int, int] | None:
+    """A coin lying in the scene (stage 8b, F-S): (the holding's name, how many, units) for a find that names
+    the coin ("empty bottle caps", "a few coins"), the count the sentence states, else a small pile rolled on
+    the engine's seeded dice (COIN_FIND_DICE, the plural roll's shape), noted ``clerk_coin_find_rolled``.
+    None when the text names no coin."""
+    name = _coin_name_of(text, cset)
+    if not name:
+        return None
+    stated = [u for u in clerk_read.amounts_in(str(sentence or ""), cset) if u > 0]
+    if stated:
+        held_name, qty = coin_holding(stated[0], cset)
+        return held_name, qty, stated[0]
+    from app import rng
+
+    detail = rng.roll_dice(COIN_FIND_DICE, rng.rng_for(COIN_FIND_ROLL_TAG, turn=int(turn or 0), seed=int(seed or 0), salt=name))
+    qty = max(2, int(detail["total"]))
+    units = clerk.coin_units_of(name, qty, cset)
+    turn_ledger.note("clerk", "clerk_coin_find_rolled", coin=name, count=qty, units=units, notation=COIN_FIND_DICE,
+                     rolls=detail.get("rolls"), sentence=_norm(sentence)[:200],
+                     why="the scene shows coin lying here with no count; the engine rolled the pile")
+    if report is not None:
+        report.setdefault("coins", {})[name] = {"count": qty, "units": units, "rolled": True}
+    return name, qty, units
+
+
 # ---------------------------------------------------------------------------
 # Candidates
 # ---------------------------------------------------------------------------
 
 
-def _offer_candidates(every, body, people, inventory_rows, cset) -> list[dict[str, Any]]:
+def _offer_candidates(every, body, people, inventory_rows, cset, line_items: list[str] | None = None) -> list[dict[str, Any]]:
+    """A price quoted in the scene. ``line_items`` are the things the player's line or the open offers name:
+    a quote with the thing as "it" or no thing at all ("It'll cost you twenty though", stage 8b F-AF) is for
+    the first of them."""
+    from app.interpreter import _has_quote, players_own
+
     out: list[dict[str, Any]] = []
     for i, (_s, _e, sent) in enumerate(every):
-        sums = clerk_read.amounts_in(sent, cset)
+        sums = quoted_sums(sent, cset)
         if not sums or not _PRICE_CUE_RE.search(sent):
+            continue
+        if players_own(sent) and not _has_quote(sent):
+            # The player's own act ("You ..., offering ten bottle caps") is the player's offer, not a quote.
             continue
         who = _speaker(every, i, body, people)
         if not who:
@@ -310,10 +463,61 @@ def _offer_candidates(every, body, people, inventory_rows, cset) -> list[dict[st
         if not noun:
             m = _COSTS_RE.search(sent)
             noun = _norm(m.group("noun")).lower() if m else None
-        if not noun or not _is_thing(noun, cset, people):
+        if noun and not _is_thing(noun, cset, people):
+            noun = None
+        if not noun and line_items and _PRONOUN_PRICED_RE.search(sent):
+            noun = line_items[0]
+        if not noun:
             continue
         out.append({"kind": "offer", "by": "price", "offer_kind": "buy", "item": noun, "qty": 1, "unit_price": price,
                     "owner": {"kind": "npc", **who}, "evidence": _norm(sent), "index": i})
+    return out
+
+
+def quoted_sums(sentence: str, cset: dict[str, Any]) -> list[int]:
+    """The sums a sentence quotes: the coin amounts it names, else (stage 8b, F-AF) a bare number beside a price
+    cue ("It'll cost you twenty though.") read in the world's smallest coin."""
+    sums = [s for s in clerk_read.amounts_in(sentence, cset) if s > 0]
+    if sums or not _PRICE_CUE_RE.search(sentence):
+        return sums
+    m = re.search(currency._START_RE + r"(" + currency._AMOUNT_RE + r")(?![\w-])", sentence, re.I)
+    if not m:
+        return []
+    try:
+        value = currency._amount_value(m.group(1))
+    except Exception:
+        value = None
+    if value is None or value <= 0:
+        return []
+    unit = max(1, int((currency._smallest(cset) or {}).get("value") or 1))
+    return [int(value) * unit]
+
+
+def _line_items(player_line: str, player_offers: list[dict[str, Any]] | None, open_offers: list[dict[str, Any]] | None,
+                inventory_rows: list[dict[str, Any]], people: list[dict[str, Any]], cset: dict[str, Any]) -> list[str]:
+    """The things a quote with no thing in it can be for (F-AF): the player's own offers first, then what the
+    player's line names, then the open offers on record."""
+    out: list[str] = []
+
+    def add(name: Any) -> None:
+        text = str(name or "").strip()
+        if text and text.lower() not in {o.lower() for o in out}:
+            out.append(text)
+
+    for offer in player_offers or []:
+        item = offer.get("item") if isinstance(offer, dict) else None
+        add(item.get("name") if isinstance(item, dict) else item)
+    line = _norm(player_line)
+    if line:
+        try:
+            for form in clerk_read.candidates(line, inventory_rows=inventory_rows, people_here=people, cset=cset):
+                if form.get("act") in ("buy", "sell", "take") and isinstance(form.get("item"), dict):
+                    add(form["item"].get("name"))
+        except Exception:
+            pass
+    for offer in open_offers or []:
+        if isinstance(offer, dict):
+            add(offer.get("item_name") or offer.get("item"))
     return out
 
 
@@ -345,7 +549,8 @@ def _handed_candidates(every, body, people, inventory_rows, cset) -> list[dict[s
     return out
 
 
-def _find_candidates(every, body, people, inventory_rows, cset, place, player_line) -> list[dict[str, Any]]:
+def _find_candidates(every, body, people, inventory_rows, cset, place, player_line, *, seed: int = 0, turn: int = 0,
+                     report: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     line = _norm(player_line)
     if line and not _SEARCHED_RE.search(line):
@@ -394,7 +599,13 @@ def _find_candidates(every, body, people, inventory_rows, cset, place, player_li
                 continue
             noun = clerk_read.noun_after(m.group("obj"), cset, people) if m.re is _FIND_AFTER_RE else \
                 clerk_read.noun_after(f"the {m.group('obj')}", cset, people)
-            if not noun or not _is_thing(noun[0], cset, people) or _held(noun[0], inventory_rows):
+            if noun is None:
+                # Coin lying here (stage 8b, F-S): a coin holding of the place, counted or rolled, never dropped.
+                coin = coin_find(m.group("obj"), sent, cset, seed=seed, turn=turn, report=report)
+                if coin is not None:
+                    add(coin[0], coin[1], sent, i, coin=coin[2])
+                continue
+            if not _is_thing(noun[0], cset, people) or _held(noun[0], inventory_rows):
                 continue
             add(noun[0], noun[1], sent, i)
     return out
@@ -406,22 +617,24 @@ def _find_candidates(every, body, people, inventory_rows, cset, place, player_li
 
 
 def ask_text(candidate: dict[str, Any], passage: str, cset: dict[str, Any]) -> str:
+    from app.clerk_line import a as a_, the
+
     who = str((candidate.get("owner") or {}).get("name") or "").strip() or "the person"
-    item = candidate.get("item") or ""
+    item = str(candidate.get("item") or "")
     if candidate["kind"] == "offer":
         coins = currency.format_amount(int(candidate.get("unit_price") or 0) * int(candidate.get("qty") or 1), cset)
         if candidate.get("by") == "counter":
-            question = f"Does {who} ask {coins} for the {item}"
+            question = f"Does {who} ask {coins} for {the(item)}"
         elif candidate.get("offer_kind") == "sell":
-            question = f"Does {who} offer {coins} for the {item}"
+            question = f"Does {who} offer {coins} for {the(item)}"
         else:
-            question = f"Does {who} offer the {item} for {coins}"
+            question = f"Does {who} offer {the(item)} for {coins}"
     elif candidate.get("by") == "handed":
-        question = f"Does {who} hold out the {item}"
+        question = f"Does {who} hold out {the(item)}"
     elif candidate.get("coin_units"):
         question = f"Are there {currency.format_amount(int(candidate['coin_units']), cset)} here to take"
     else:
-        question = f"Is there a {item} here to take"
+        question = f"Is there {a_(item)} here to take"
     return f"Read this.\n\n{passage}\n\n{question} in this text? Answer yes or no."
 
 
@@ -446,16 +659,49 @@ def _list_answers(reply: Any) -> list[str]:
     return out
 
 
+def _sentence_naming(every: list[tuple[int, int, str]], name: str) -> int | None:
+    """The index of the first sentence that names the thing, else None."""
+    bare = clerk_read._bare(name)
+    if not bare:
+        return None
+    # The sentence with the whole name first ("rusty tools" over "food, tools, salvage"), then the first that
+    # names it by its words.
+    for i, (_s, _e, sent) in enumerate(every):
+        if re.search(r"(?<![\w'’])" + re.escape(bare) + r"(?![\w])", sent.lower()):
+            return i
+    for i, (_s, _e, sent) in enumerate(every):
+        if clerk_read._mentions(sent.lower(), bare):
+            return i
+    return None
+
+
+def wares_of(every: list[tuple[int, int, str]], body: str, index: int, people: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Does the sentence show the thing as someone's wares (stage 8b, F-V: "She sells spare parts", "has a few bits
+    of tech for sale")? {"owner": the person here it resolves to or None, "sentence"} when it does, else None."""
+    sent = every[index][2]
+    if not _WARES_RE.search(sent):
+        return None
+    return {"owner": _speaker(every, index, body, people), "sentence": _norm(sent)}
+
+
 def list_finds(reply: Any, *, cset: dict[str, Any], people: list[dict[str, Any]], inventory_rows: list[dict[str, Any]],
-               already: list[str] | None = None, report: dict[str, Any] | None = None) -> list[tuple[str, int]]:
+               already: list[str] | None = None, report: dict[str, Any] | None = None, narration: str = "",
+               seed: int = 0, turn: int = 0) -> list[tuple[str, int]]:
     """The things a list reply names that the engine keeps: (name, qty) each, the determiners stripped, at most
-    MAX_LIST_WORDS words, passing _is_thing (scenery, a person, junk, a sum) and not held or already found.
-    ``report`` (optional) gets "answers", "kept" and "dropped" (name, why)."""
+    MAX_LIST_WORDS words, passing _is_thing (scenery, a person, junk, a category word, a sum) and not held or
+    already found. A coin named is kept as the coin's holding (coin_find: the count the scene states, else
+    rolled; stage 8b F-S). With ``narration``, a thing the scene shows as someone's wares is that person's
+    (``report["wares"]``: name -> owner) or dropped when they are nobody here (F-V). ``report`` (optional) also
+    gets "answers", "kept", "dropped" (name, why) and "coins" (name -> count, units)."""
     rows = [r for r in inventory_rows or [] if isinstance(r, dict)]
     kept: list[tuple[str, int]] = []
     dropped: list[dict[str, str]] = []
+    wares: dict[str, dict[str, Any]] = {}
+    coins: dict[str, dict[str, Any]] = {}
     seen = [a.lower() for a in already or [] if a]
     answers = _list_answers(reply)
+    body = str(narration or "")
+    every = _sentences(body) if body else []
 
     def same(a: str, b: str) -> bool:
         return a == b or clerk_read._mentions(a, b) or clerk_read._mentions(b, a)
@@ -468,10 +714,32 @@ def list_finds(reply: Any, *, cset: dict[str, Any], people: list[dict[str, Any]]
         if len(text.split()) > MAX_LIST_WORDS + 1:
             dropped.append({"name": answer, "why": "too long"})
             continue
+        if _coin_name_of(text, cset):
+            at = _sentence_naming(every, text)
+            sentence = every[at][2] if at is not None else ""
+            listing: dict[str, Any] = {}
+            coin = coin_find(text, sentence, cset, seed=seed, turn=turn, report=listing)
+            if coin is None:
+                dropped.append({"name": answer, "why": "not a thing"})
+                continue
+            name, qty, units = coin
+            if any(same(name, s) for s in seen):
+                dropped.append({"name": answer, "why": "already found"})
+                continue
+            if len(kept) >= MAX_LIST:
+                dropped.append({"name": answer, "why": "list cap"})
+                continue
+            seen.append(name)
+            kept.append((name, qty))
+            coins[name] = {"count": qty, "units": units, "rolled": bool((listing.get("coins") or {}).get(name))}
+            continue
         noun = clerk_read.noun_after(f"the {text}", cset, people)
         name, qty = (noun[0], noun[1]) if noun else (text, 1)
         if len(name.split()) > MAX_LIST_WORDS:
             dropped.append({"name": answer, "why": "too long"})
+            continue
+        if is_category(name):
+            dropped.append({"name": answer, "why": "category"})
             continue
         if not noun or not _is_thing(name, cset, people):
             dropped.append({"name": answer, "why": "not a thing"})
@@ -482,54 +750,135 @@ def list_finds(reply: Any, *, cset: dict[str, Any], people: list[dict[str, Any]]
         if any(same(name, s) for s in seen):
             dropped.append({"name": answer, "why": "already found"})
             continue
+        owner = None
+        if every:
+            at = _sentence_naming(every, name)
+            shown = wares_of(every, body, at, people) if at is not None else None
+            if shown is not None:
+                owner = shown.get("owner")
+                if not owner or not owner.get("code"):
+                    dropped.append({"name": answer, "why": "someone's wares"})
+                    continue
         if len(kept) >= MAX_LIST:
             dropped.append({"name": answer, "why": "list cap"})
             continue
         seen.append(name)
         kept.append((name, qty))
+        if owner:
+            wares[name] = owner
     if report is not None:
         report["answers"] = answers
         report["kept"] = [k[0] for k in kept]
         report["dropped"] = dropped
+        report["wares"] = wares
+        report["coins"] = coins
     return kept
 
 
-def shown_before(narration: str, item_name: str, limit: int = 3) -> dict[str, Any] | None:
+_SCENE_DET_RE = re.compile(r"(?:\b(?:a|an|the|this|that|these|those|some|several|many|his|her|their|your|my|our|few|"
+                           r"a\s+few|a\s+couple\s+of|two|three|four|five|six|\d+)\s+)?$", re.I)
+_BARE_DET_WORDS = {"some", "several", "many", "few", "a few", "a couple of", "two", "three", "four", "five", "six"}
+
+
+def scene_phrase(sentence: str, item_name: str) -> str:
+    """The thing as the scene's own words name it (stage 8b, F-W): the whole name when the sentence has it, else
+    the words of the name it does have, in the name's order ("wiring" for "coil of wiring" in "circuitry, wiring,
+    some pre-war gadgets"); with an article only as the scene gives one ("a radio" / "an old radio"; "wiring",
+    "rusted pipes" bare; "the radio" -> "a radio"). "" when the sentence names none of it."""
+    from app.unnamed import is_plural
+    from app.world import _item_name_tokens, _token_forms
+
+    name = clerk_read._bare(str(item_name or ""))
+    low = str(sentence or "").lower()
+    if not name or not low:
+        return ""
+    if re.search(r"(?<![\w'’])" + re.escape(name) + r"(?![\w])", low):
+        words = name
+    else:
+        tokens = _item_name_tokens(name)
+        present = [tok for tok in tokens if any(re.search(r"(?<![\w'’])" + re.escape(f) + r"(?![\w])", low) for f in _token_forms(tok))]
+        if not present:
+            return ""
+        ordered = [w for w in name.split() if _fold(w) in {_fold(t) for t in present}]
+        words = " ".join(ordered) if ordered else " ".join(present)
+    m = re.search(r"(?<![\w'’])" + re.escape(words.split()[0]) + r"\w*", low)
+    before = low[:m.start()] if m else ""
+    found = _SCENE_DET_RE.search(before)
+    det = " ".join((found.group(0) if found else "").split())
+    if det in _BARE_DET_WORDS or not det or is_plural(words.split()[-1]):
+        # "some pre-war gadgets", "rusted pipes", "circuitry, wiring": as the scene has it, no article.
+        return words
+    return f"{'an' if words[:1] in 'aeiou' else 'a'} {words}"
+
+
+def shown_before(narration: str, item_name: str, limit: int = 3, skip_player: bool = False) -> dict[str, Any] | None:
     """Does the previous scene name this thing (stage1 F-C)? {"passage": the sentence(s) that mention it, plain;
-    "sentences": them as written} for the first ``limit`` sentences that do, else None. Pure."""
+    "sentences": them as written; "phrase": the thing in the scene's own words (scene_phrase)} for the first
+    ``limit`` sentences that do, else None. The engine's own inserted lines (clerk_line.is_engine_line: a refusal,
+    a done line, an attack line) are never evidence (stage 8b, F-Y). With ``skip_player`` the player's own
+    sentences and their quoted words ("Fifteen for a whiskey if you've got one.") are left out too: a seller's
+    stock is shown by the scene, never by the player's asking (F-AG). Pure."""
+    from app.clerk_line import is_engine_line
+    from app.interpreter import _has_quote, players_own
+
     name = clerk_read._bare(str(item_name or ""))
     if not name:
         return None
-    hits = [_norm(sent) for _s, _e, sent in _sentences(str(narration or "")) if clerk_read._mentions(sent.lower(), name)]
+    every = _sentences(str(narration or ""))
+    body = str(narration or "")
+
+    def players(i: int) -> bool:
+        sent = every[i][2]
+        if players_own(sent) or _PLAYER_SPEECH_RE.search(sent):
+            return True
+        # A bare quote follows its speech tag: the player's when the sentence before it is the player's.
+        if _has_quote(sent) and not _THIRD_PERSON_RE.search(_plain(sent)) and i > 0 \
+                and _same_paragraph(body, every[i - 1], every[i]):
+            return players(i - 1)
+        return False
+
+    hits = [_norm(sent) for i, (_s, _e, sent) in enumerate(every)
+            if clerk_read._mentions(sent.lower(), name) and not is_engine_line(sent) and not (skip_player and players(i))]
     if not hits:
         return None
     hits = hits[:limit]
-    return {"passage": _plain(" ".join(hits)), "sentences": hits}
+    phrase = next((p for p in (scene_phrase(h, name) for h in hits) if p), "")
+    return {"passage": _plain(" ".join(hits)), "sentences": hits, "phrase": phrase}
 
 
-def shown_ask_text(item_name: str, passage: str) -> str:
-    """The one yes/no of a take the previous scene showed (stage1 F-C), in the plain shape."""
+def shown_ask_text(item_name: str, passage: str, phrase: str = "") -> str:
+    """The one yes/no of a take the previous scene showed (stage1 F-C), in the plain shape; ``phrase`` is the
+    thing in the scene's own words (shown_before's), else the name with an article."""
     name = clerk_read._bare(str(item_name or ""))
-    article = "an" if name[:1] in "aeiou" else "a"
-    return f"Read this.\n\n{passage}\n\nIs there {article} {name} here the player could pick up? Answer yes or no."
+    thing = _norm(phrase) or f"{'an' if name[:1] in 'aeiou' else 'a'} {name}"
+    return f"Read this.\n\n{passage}\n\nIs there {thing} here the player could pick up? Answer yes or no."
 
 
 def is_search_line(line: str) -> bool:
     """Does the player's line search the place (the list ask's gate, stage 7 F-P)? Search, rummage, dig, sift,
     comb, forage, scavenge, scour, loot, "look around / through / for", "go / sort through", "check / examine /
-    inspect / open the <container or place thing>"; never take, pick up, grab, pull, draw, take out, reach."""
+    inspect / open the <container or place thing>"; never take, pick up, grab, pull, draw, take out, reach, and
+    never a look around *for a person* (stage 8b, F-V: "look around the square for a trader")."""
     text = _norm(line)
     if not text:
         return False
     from app.prose_state import strip_negated_clauses
 
-    return bool(_LIST_SEARCH_RE.search(strip_negated_clauses(text)))
+    kept = strip_negated_clauses(text)
+    m = _LIST_SEARCH_RE.search(kept)
+    if not m:
+        return False
+    if m.group(0).lower().startswith("look") and _LOOK_FOR_PERSON_RE.search(kept):
+        return False
+    return True
 
 
 def person_shown_before(narration: str, name: str, code: str = "", limit: int = 3) -> dict[str, Any] | None:
     """Does the previous scene mention this person (stage 7, F-O)? By the ``[[code]]`` tag or a word of the name,
     read as _named_person reads the line. {"passage": the sentence(s) as the model sees them, plain;
     "sentences": them as written} for the first ``limit`` sentences that do, else None. Pure."""
+    from app.clerk_line import is_engine_line
+
     words = [w.lower() for w in clerk_read._name_words(str(name or ""))]
     tag = f"[[{str(code or '').strip().upper()}]]" if str(code or "").strip() else ""
     if not words and not tag:
@@ -537,6 +886,9 @@ def person_shown_before(narration: str, name: str, code: str = "", limit: int = 
     hits: list[str] = []
     for _s, _e, sent in _sentences(str(narration or "")):
         low = sent.lower()
+        if is_engine_line(sent):
+            # The engine's own line of the turn before ("Maya [[A]] is not here.") is no evidence (F-Y).
+            continue
         if (tag and tag in sent) or str(name or "").lower() in low or any(
             re.search(r"(?<![\w'])" + re.escape(w) + r"(?![\w])", low) for w in words
         ):
@@ -552,9 +904,10 @@ def present_ask_text(name: str, passage: str) -> str:
     return f"Read this.\n\n{passage}\n\nIs {_norm(name)} here with the player? Answer yes or no."
 
 
-def stock_ask_text(name: str, item_name: str, passage: str) -> str:
-    """The one yes/no of a seller's stock the previous scene showed (stage 7, F-K), in the plain shape."""
-    thing = clerk_read._bare(str(item_name or ""))
+def stock_ask_text(name: str, item_name: str, passage: str, phrase: str = "") -> str:
+    """The one yes/no of a seller's stock the previous scene showed (stage 7, F-K), in the plain shape. ``phrase``
+    is the thing in the scene's own words (shown_before's; stage 8b F-W: "wiring", not "coil of wiring")."""
+    thing = _norm(phrase) or clerk_read._bare(str(item_name or ""))
     return f"Read this.\n\n{passage}\n\nDoes {_norm(name)} have {thing} to sell here? Answer yes or no."
 
 
@@ -601,12 +954,17 @@ def proposals_from_scene(
     player_line: str = "",
     player_offers: list[dict[str, Any]] | None = None,
     skip_sentences: list[str] | None = None,
+    open_offers: list[dict[str, Any]] | None = None,
+    seed: int = 0,
+    turn: int = 0,
 ) -> list[dict[str, Any]]:
     """The records the scene proposes, nothing applied: offers (a price quoted; the player's own offer with the
     other side's counter) and holdings (a thing held out by a person here; a thing lying here after the player
-    searched or looked). ``report`` gets "candidates", "asks", "dropped", "capped". ``skip_sentences`` are the
-    beats the must-show contradicted (clerk_line.contradicted_sentences): no candidate is read from them."""
-    from app.interpreter import _ask, yes_no
+    searched or looked; coin lying here as the place's coin holding). ``report`` gets "candidates", "asks",
+    "dropped", "capped". ``skip_sentences`` are the beats the must-show contradicted
+    (clerk_line.contradicted_sentences): no candidate is read from them. ``open_offers`` are the trade offers on
+    record here (a quote with no thing in it is for one of them, F-AF); ``seed`` and ``turn`` seed the coin roll."""
+    from app.interpreter import _ask, _has_quote, players_own, yes_no
 
     report.setdefault("asks", [])
     report.setdefault("dropped", [])
@@ -637,8 +995,8 @@ def proposals_from_scene(
         out.append(proposal)
         # A sum the other side names in answer is a counter candidate (one ask).
         for i, (_s, _e, sent) in enumerate(every):
-            sums = [s for s in clerk_read.amounts_in(sent, cset) if s > 0 and s != amount]
-            if not sums:
+            sums = [s for s in quoted_sums(sent, cset) if s != amount]
+            if not sums or (players_own(sent) and not _has_quote(sent)):
                 continue
             speaker = _speaker(every, i, body, people)
             if not speaker or speaker["code"] != code:
@@ -648,9 +1006,10 @@ def proposals_from_scene(
             break
 
     if every:
-        candidates.extend(_offer_candidates(every, body, people, rows, cset))
+        line_items = _line_items(player_line, player_offers, open_offers, rows, people, cset)
+        candidates.extend(_offer_candidates(every, body, people, rows, cset, line_items))
         candidates.extend(_handed_candidates(every, body, people, rows, cset))
-        candidates.extend(_find_candidates(every, body, people, rows, cset, place, player_line))
+        candidates.extend(_find_candidates(every, body, people, rows, cset, place, player_line, seed=seed, turn=turn, report=report))
     # A beat the must-show contradicted (the clerk refused it, or it says otherwise than the settled form) is
     # no evidence for a record (stage1 F-D).
     if skip:
@@ -719,16 +1078,27 @@ def proposals_from_scene(
                  "name": str((place or {}).get("name") or "")}
         listing: dict[str, Any] = {}
         reply = _ask(ask, report, f"clerk_scene_{FIND_LIST}", list_ask_text(body), LIST_ASK_TOKENS)
-        found = list_finds(reply, cset=cset, people=people, inventory_rows=rows, already=found_already, report=listing) \
-            if reply is not None else []
+        found = list_finds(reply, cset=cset, people=people, inventory_rows=rows, already=found_already, report=listing,
+                           narration=body, seed=seed, turn=turn) if reply is not None else []
         listed = [name for name, _qty in found]
+        wares = listing.get("wares") or {}
+        coins = listing.get("coins") or {}
         for name, qty in found:
-            out.append({"kind": "holding", "by": FIND_LIST, "item": name, "qty": max(1, int(qty)), "owner": owner,
-                        "evidence": _norm(body)[:300]})
+            proposal = {"kind": "holding", "by": FIND_LIST, "item": name, "qty": max(1, int(qty)), "owner": owner,
+                        "evidence": _norm(body)[:300]}
+            if name in wares:
+                # Someone's wares (F-V): that person's holding, not the ground's.
+                proposal["owner"] = {"kind": "npc", **wares[name]}
+                proposal["wares"] = True
+            if name in coins:
+                proposal["coin_units"] = int(coins[name].get("units") or 0)
+            out.append(proposal)
         report["list"] = {"asked": reply is not None, "answers": listing.get("answers") or [], "kept": listed,
-                          "dropped": listing.get("dropped") or []}
+                          "dropped": listing.get("dropped") or [], "wares": {k: v.get("code") for k, v in wares.items()},
+                          "coins": coins}
         turn_ledger.note("clerk", "clerk_scene_list", asked=reply is not None, reply=str(reply or "")[:300],
-                         answers=listing.get("answers") or [], kept=listed, dropped=listing.get("dropped") or [])
+                         answers=listing.get("answers") or [], kept=listed, dropped=listing.get("dropped") or [],
+                         wares={k: v.get("code") for k, v in wares.items()}, coins=coins)
     return out
 
 
