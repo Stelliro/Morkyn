@@ -97,7 +97,10 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 
 Newest first. One line per release; the full record is CHANGELOG.md.
 
-**Unreleased (next: 0.11.5)**
+**Unreleased (next: 0.11.6)**
+- Nothing yet.
+
+**0.11.5 (2026-11-04, work in progress)**
 - A custom coin (setup Money "A coin of my own"); bottle caps are one now, out of the built-in sets. Its rate
   is one post-start ask, the bread price (app/coin_rate.py), and only translates the engine's own scale.
   Job pay is read in the world's coins and kept exact (quests.reward_units): no more x10 in a caps world.

@@ -21,7 +21,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
-> New entries go here. The next push is `0.11.5`.
+> New entries go here. The next push is `0.11.6`.
+
+## [0.11.5] - 2026-11-04
+
+> A work-in-progress build. The Clerk: every item and coin move asks the engine first (held, present, can pay, on record), the player's line is read before the narrator writes, the engine's own done or refused line goes into the prose, prices and finds from the scene are filed as proposals, and trading, haggling and debts run through it; three live stages on Hermes 8B, the default still `shadow`. A coin of your own, job pay in the world's coins, the world map as a thread chart, Qwen3 30B-A3B in the model list with split loading, and fixes to op echoes, seed joins and a MORKYN_HOME checkout.
 
 ### Added
 - [CLAUDE] Qwen3 30B-A3B Instruct (2507) in the one-click model list (unsloth UD-Q3_K_XL, 13.8 GB): a mixture-of-experts model that works 3B of its 30B per word, no thinking mode. A model larger than the card now loads split: GPU layers at the default -1 means every layer when the file fits beside the cache, else as many as fit with the rest in system RAM (`model_limits.gpu_layers_for`), and the automatic window for a split model is the one the full contract needs rather than "no room". A set GPU layer count still wins. Measured on the RTX 4070 Ti (12 GB) over 100 turns (docs/showcase/qwen30-waste100-findings-2026-11-02.md): 22 of 48 layers on the card, window 14,336, median turn 56.8 s against Hermes 8B's 13.0 s, no fallbacks, richer prose, the same engine fault families; Hermes stays the recommended model - app/model_catalog.py, app/model_limits.py, app/mle.py.
