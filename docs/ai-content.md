@@ -98,7 +98,10 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 Newest first. One line per release; the full record is CHANGELOG.md.
 
 **Unreleased (next: 0.11.6)**
-- Nothing yet.
+- A job with no stated pay is paid from the giver's purse band (quests.default_pay_units: share per band x steps x
+  difficulty, seeded, in units), not 15 gold a step. Haggle counters close by a shrinking share of the gap each round
+  (trade.COUNTER_GAP_SHARES). Town names: 40 stems x 25 endings, a shared join letter written once, repeats redrawn
+  (world_scale._place_name); a gate square may stand up to 4 tiles from its port (town_grid.GATE_SQUARE_REACH).
 
 **0.11.5 (2026-11-04, work in progress)**
 - A custom coin (setup Money "A coin of my own"); bottle caps are one now, out of the built-in sets. Its rate
