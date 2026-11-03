@@ -383,6 +383,33 @@ def _unshown_at(every: list[tuple[int, int, str]], body: str, names_item: Any, c
 # ---------------------------------------------------------------------------
 
 
+def contradicted_sentences(text: str, pack: dict[str, Any] | None, *, records: dict[str, Any] | None = None) -> list[str]:
+    """The draft's sentences that contradict a form the clerk decided (read by grammar, no ask): the ones ``show``
+    marks ``contradicted``. The scene reader runs before ``show`` in apply_turn and skips these beats (stage1 F-D:
+    T03 filed a "sheathed knife" holding from the very sentence the must-show had refused)."""
+    if not isinstance(pack, dict) or not isinstance(pack.get("requests"), list) or str(pack.get("mode") or "") == "off":
+        return []
+    cset = pack.get("cset") if isinstance(pack.get("cset"), dict) else currency.current_set()
+    names: dict[str, str] = {}
+    for row in (records or {}).get("people") or []:
+        if isinstance(row, dict) and row.get("code"):
+            names[str(row["code"]).upper()] = str(row.get("name") or "")
+    verdicts = pack.get("verdicts") if isinstance(pack.get("verdicts"), list) else []
+    out: list[str] = []
+    for i, request in enumerate(pack["requests"]):
+        if not isinstance(request, dict):
+            continue
+        verdict = verdicts[i] if i < len(verdicts) and isinstance(verdicts[i], dict) else {}
+        ok = bool(verdict.get("ok"))
+        beat = line_for(request, verdict, cset=cset, names=names)
+        if not beat:
+            continue
+        seen = read(text, request, beat, records=records, verdict=verdict, cset=cset, refused=not ok)
+        if seen.get("state") == "contradicted":
+            out.extend(str(s) for s in seen.get("sentences") or [] if str(s).strip() and str(s) not in out)
+    return out
+
+
 def _append_end(text: str, line: str) -> str:
     from app.interpreter import _hook
 

@@ -965,7 +965,9 @@ def apply(conn: sqlite3.Connection, request: dict[str, Any], *, turn: int) -> di
                 paid = pay_debt(conn, _int(debt["id"]), price, turn)
                 if paid is not None:
                     applied["debt"] = {**paid, "creditor": str(debt.get("creditor") or other_label)}
-                    turn_ledger.note("clerk", DEBT_PAID, creditor=other_label, paid=paid["paid"], remaining=paid["after"])
+                    # paid_to is who took the coin (a go-between, stage1 T13 Tomas); creditor is the row's own.
+                    turn_ledger.note("clerk", DEBT_PAID, paid_to=other_label, creditor=str(debt.get("creditor") or ""),
+                                     paid=paid["paid"], remaining=paid["after"])
                     line = (f"Paid {currency.format_amount(price, cset)} to {other_label} against the debt; "
                             + (f"{currency.format_amount(paid['after'], cset)} still owed." if paid["after"] > 0 else "the debt is cleared."))
         else:

@@ -27450,6 +27450,16 @@ def apply_turn(
                 inv_changes = _hold_loot_from_living(conn, inv_changes, narration, player_input, killed=killed - {""})
             except Exception as exc:
                 turn_ledger.note("inventory", "loot_hold_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+        # On mode: the clerk's verdict on an item stands over the narrator's op for it, done or
+        # refused (stage1 F-A: T03 and T08 granted what the clerk refused, T04 granted the knife
+        # twice), and a gain the scene shows in someone else's hands is that person's holding.
+        clerk_forms = result.get("_clerk") if isinstance(result.get("_clerk"), dict) else {}
+        if input_kind == "player" and clerk_forms.get("mode") == "on":
+            try:
+                inv_changes = _drop_ops_the_clerk_decided(inv_changes, clerk_forms)
+                inv_changes = _hold_gains_shown_in_others_hands(conn, inv_changes, narration)
+            except Exception as exc:
+                turn_ledger.note("clerk", "clerk_op_check_failed", error=f"{type(exc).__name__}: {exc}"[:200])
         # What the scene introduced, filed as records only (docs/Clerk.md stage 3,
         # app/clerk_scene.py): a price quoted, a thing held out, a thing lying here.
         # In on mode a searched find the clerk filed is not also granted from the prose.
@@ -29508,9 +29518,18 @@ def _clerk_scene_read(conn, result: dict[str, Any], narration: str, player_input
     who = conn.execute("SELECT name, public_name FROM player WHERE id = 1").fetchone()
     player_name = str((who["public_name"] if who else "") or (who["name"] if who else "") or "you")
     report: dict[str, Any] = {"asks": []}
+    # The beats the must-show will mark contradicted (it runs later, in the interpreter; the same read by
+    # grammar, no ask): no record is filed from them (stage1 F-D).
+    try:
+        from app import clerk_line
+
+        skip = clerk_line.contradicted_sentences(narration, pack, records={"people": people})
+    except Exception as exc:
+        turn_ledger.note("clerk", "clerk_scene_contradicted_read_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+        skip = []
     proposals = clerk_scene.proposals_from_scene(
         narration, player_name=player_name, inventory_rows=rows, people_here=people, place=place, cset=cset,
-        ask=ask, report=report, player_line=_player_line(player_input), player_offers=offers,
+        ask=ask, report=report, player_line=_player_line(player_input), player_offers=offers, skip_sentences=skip,
     )
     filed = clerk_scene.file_proposals(conn, proposals, turn=_turn_value(conn), cset=cset, here_id=here) if proposals else []
     if filed:
@@ -29540,6 +29559,87 @@ def _skip_finds_the_clerk_filed(inv_changes: list[dict[str, Any]], finds: list[s
                              why="filed as the place's holding; it is taken when the player's line takes it")
             continue
         kept.append(change)
+    return kept
+
+
+def _clerk_decided_items(pack: dict[str, Any]) -> list[tuple[str, str]]:
+    """(item name, verdict reason) for every form the clerk decided this turn, done or refused."""
+    out: list[tuple[str, str]] = []
+    verdicts = pack.get("verdicts") if isinstance(pack.get("verdicts"), list) else []
+    for i, req in enumerate(pack.get("requests") or []):
+        if not isinstance(req, dict):
+            continue
+        item = req.get("item") if isinstance(req.get("item"), dict) else {}
+        name = _bare_item_name(str(item.get("name") or ""))
+        if not name:
+            continue
+        verdict = verdicts[i] if i < len(verdicts) and isinstance(verdicts[i], dict) else {}
+        reason = str(verdict.get("reason") or ("clerk_ok" if verdict.get("ok") else "")) or "undecided"
+        out.append((name, reason))
+    return out
+
+
+def _drop_ops_the_clerk_decided(inv_changes: list[dict[str, Any]], pack: dict[str, Any]) -> list[dict[str, Any]]:
+    """On mode (stage1 F-A): an inventory change, gain or loss, naming an item the clerk decided this turn (a form
+    in the pack, done or refused) is dropped; the clerk's apply already moved what moves, and a refusal moves
+    nothing. Names match through the engine's own matcher, so "knife" is "sheathed knife". Pure."""
+    decided = _clerk_decided_items(pack)
+    if not decided or not inv_changes:
+        return inv_changes
+    kept: list[dict[str, Any]] = []
+    for change in inv_changes:
+        name = _bare_item_name(str((change or {}).get("name") or ""))
+        hit = next((d for d in decided if name and (
+            _sentence_mentions_item(name, d[0], _item_name_tokens(d[0]))
+            or _sentence_mentions_item(d[0], name, _item_name_tokens(name)))), None)
+        if hit is None:
+            kept.append(change)
+            continue
+        try:
+            delta = int((change or {}).get("quantity_delta") or 0)
+        except (TypeError, ValueError):
+            delta = 0
+        turn_ledger.note("clerk", "clerk_op_dropped", item=str((change or {}).get("name") or ""), delta=delta,
+                         source=str((change or {}).get("source") or "op"),
+                         why=f"the clerk decided this item this turn: {hit[1]}")
+    return kept
+
+
+def _hold_gains_shown_in_others_hands(conn, inv_changes: list[dict[str, Any]], narration: str) -> list[dict[str, Any]]:
+    """On mode (stage1 F-A, T10): a gain the scene shows in someone else's hands ("He holds up an ancient-looking
+    device", no hand-over to you; clerk_scene.held_by_other) is not the player's. It is filed as that person's
+    holding (clerk.hold) when the sentence resolves to a person here, and dropped either way."""
+    from app import clerk, clerk_scene
+
+    gains = [c for c in inv_changes if isinstance(c, dict) and str(c.get("name") or "").strip()
+             and int(c.get("quantity_delta") or 0) > 0]
+    if not gains:
+        return inv_changes
+    here = clerk._here(conn)
+    people: list[dict[str, Any]] = []
+    for row in conn.execute("SELECT * FROM npcs WHERE location_id = ? ORDER BY id ASC", (here,)).fetchall():
+        if int(clerk._row_get(row, "dead", 0) or 0) or int(clerk._row_get(row, "died_turn", 0) or 0):
+            continue
+        people.append({"id": int(row["id"]), "code": str(row["code"] or "").upper(), "name": str(row["name"] or "")})
+    kept: list[dict[str, Any]] = []
+    for change in inv_changes:
+        if change not in gains:
+            kept.append(change)
+            continue
+        shown = clerk_scene.held_by_other(narration, str(change.get("name") or ""), people)
+        if shown is None:
+            kept.append(change)
+            continue
+        holder = shown.get("holder") if isinstance(shown.get("holder"), dict) else None
+        name = _bare_item_name(str(change.get("name") or ""))
+        qty = max(1, int(change.get("quantity_delta") or 1))
+        filed = None
+        if holder and int(holder.get("id") or 0) and clerk.holding_row(conn, "npc", int(holder["id"]), name) is None:
+            filed = clerk.hold(conn, "npc", int(holder["id"]), name, qty, _turn_value(conn))
+        turn_ledger.note("clerk", "clerk_op_held_by_other", item=name, delta=qty, subject=shown.get("subject"),
+                         verb=shown.get("verb"), holder=(holder or {}).get("code") or "", holder_name=(holder or {}).get("name") or "",
+                         filed=bool(filed), sentence=str(shown.get("sentence") or "")[:300],
+                         why="the scene shows it in someone else's hands, not handed to the player")
     return kept
 
 

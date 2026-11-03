@@ -54,6 +54,23 @@ _HANDED_RE = re.compile(
     re.I,
 )
 _HERE_TAKE_RE = re.compile(r"\b(?:here|take\s+(?:it|this|these))[,.]?\s+(?:take\s+)?(?P<obj>(?:a|an|the|this|these|some)\s+[a-z][\w'’-]*(?:\s+[a-z][\w'’-]*){0,3})", re.I)
+# A thing shown in someone else's hands, not given: "<he/she/they/the man/Name> holds up / lifts / shows you
+# <a X>" (stage1 T10, the Keeper's pre-war receiver granted to the player). Grammar by class (a third-person
+# subject, a showing verb, an object), not the one sentence; a hand-over verb aimed at you (_GIVEN_TO_YOU_RE)
+# in the same sentence makes it a gift and _HANDED_RE's business instead.
+_SHOWN_IN_HAND_RE = re.compile(
+    r"(?<![\w'’])(?P<subj>[Hh]e|[Ss]he|[Tt]hey|[Tt]he\s+[a-z][\w'’-]*|[A-Z][\w'’-]+(?:\s+[A-Z][\w'’-]+)?)\s+"
+    r"(?P<verb>holds?\s+(?:up|out|aloft)|held\s+(?:up|out|aloft)|holding\s+(?:up|out|aloft)|lifts?|lifted|raises?|raised|"
+    r"shows?\s+you|showed\s+you|showing\s+you|brandish(?:es|ed|ing)?|displays?|displayed|turns?\s+over|turned\s+over|"
+    r"cradles?|cradled|clutch(?:es|ed|ing)?|grips?|gripped|gripping)\s+"
+    r"(?P<obj>(?:a|an|the|this|that|some|two|three|four|five|six|\d+|one|another|his|her|their)\s+"
+    r"[a-z][\w'’-]*(?:\s+[a-z][\w'’-]*){0,3})",
+)
+_GIVEN_TO_YOU_RE = re.compile(
+    r"\b(?:hands?|handed|handing|gives?|gave|giving|pass(?:es|ed|ing)?|toss(?:es|ed|ing)?|slid(?:es|ing)?|press(?:es|ed|ing)?|"
+    r"offers?|offered|offering|drops?|dropped)\b[^.;!?]{0,40}\byou(?:r)?\b|\b(?:to|toward|towards|into)\s+you(?:r\s+hands?|r\s+palm)?\b",
+    re.I,
+)
 _TO_YOU_RE = re.compile(r"\b(?:you|your|yours)\b", re.I)
 _PERSON_SUBJECT_RE = re.compile(r"^\W*(?:he|she|they|the\s+\w+|[A-Z][\w'’-]+)", re.I)
 _FIND_AFTER_RE = re.compile(
@@ -329,6 +346,36 @@ def ask_text(candidate: dict[str, Any], passage: str, cset: dict[str, Any]) -> s
     return f"Read this.\n\n{passage}\n\n{question} in this text? Answer yes or no."
 
 
+def held_by_other(narration: str, item_name: str, people_here: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Does the scene show this thing in someone else's hands, not given to the player? The first sentence where
+    a third-person subject holds up / lifts / shows you the thing with no hand-over aimed at you:
+    {"sentence", "verb", "holder": the person here it resolves to (code, name, id) or None}. Pure."""
+    from app.world import _bare_item_name, _item_name_tokens, _sentence_mentions_item
+
+    want = _bare_item_name(item_name)
+    if not want:
+        return None
+    body = str(narration or "")
+    every = _sentences(body)
+    people = [p for p in people_here or [] if isinstance(p, dict) and p.get("code")]
+    tokens = _item_name_tokens(want)
+    for i, (_s, _e, sent) in enumerate(every):
+        for m in _SHOWN_IN_HAND_RE.finditer(sent):
+            obj = _norm(m.group("obj")).lower()
+            obj_bare = _bare_item_name(obj)
+            if not (_sentence_mentions_item(obj_bare, want, tokens)
+                    or _sentence_mentions_item(want, obj_bare, _item_name_tokens(obj_bare))):
+                continue
+            if _GIVEN_TO_YOU_RE.search(sent):
+                break
+            subj = _norm(m.group("subj")).lower()
+            if subj in ("you", "your"):
+                break
+            holder = _speaker(every, i, body, people)
+            return {"sentence": _norm(sent), "verb": _norm(m.group("verb")).lower(), "subject": subj, "holder": holder}
+    return None
+
+
 def proposals_from_scene(
     narration: str,
     *,
@@ -341,10 +388,12 @@ def proposals_from_scene(
     report: dict[str, Any],
     player_line: str = "",
     player_offers: list[dict[str, Any]] | None = None,
+    skip_sentences: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """The records the scene proposes, nothing applied: offers (a price quoted; the player's own offer with the
     other side's counter) and holdings (a thing held out by a person here; a thing lying here after the player
-    searched or looked). ``report`` gets "candidates", "asks", "dropped", "capped"."""
+    searched or looked). ``report`` gets "candidates", "asks", "dropped", "capped". ``skip_sentences`` are the
+    beats the must-show contradicted (clerk_line.contradicted_sentences): no candidate is read from them."""
     from app.interpreter import _ask, yes_no
 
     report.setdefault("asks", [])
@@ -355,6 +404,7 @@ def proposals_from_scene(
     rows = [r for r in inventory_rows or [] if isinstance(r, dict)]
     out: list[dict[str, Any]] = []
     candidates: list[dict[str, Any]] = []
+    skip = {_norm(s) for s in skip_sentences or [] if _norm(s)}
 
     # The player's own offer from the line (stage 2 confirmed it): filed as it stands; the answer may counter.
     for offer in player_offers or []:
@@ -389,6 +439,19 @@ def proposals_from_scene(
         candidates.extend(_offer_candidates(every, body, people, rows, cset))
         candidates.extend(_handed_candidates(every, body, people, rows, cset))
         candidates.extend(_find_candidates(every, body, people, rows, cset, place, player_line))
+    # A beat the must-show contradicted (the clerk refused it, or it says otherwise than the settled form) is
+    # no evidence for a record (stage1 F-D).
+    if skip:
+        kept: list[dict[str, Any]] = []
+        for cand in candidates:
+            if _norm(cand.get("evidence")) in skip:
+                label = {k: v for k, v in cand.items() if k not in ("counter_of", "index")}
+                report.setdefault("skipped", []).append({**label, "why": "the must-show contradicted this beat"})
+                turn_ledger.note("clerk", "clerk_scene_skipped_contradicted", kind=cand.get("kind"), by=cand.get("by"),
+                                 item=cand.get("item"), sentence=str(cand.get("evidence") or "")[:300])
+                continue
+            kept.append(cand)
+        candidates = kept
     # A price the scene quotes for the item and person of the player's own offer is that offer's answer.
     filed_pairs = {(p["owner"]["code"], p["item"].lower()) for p in out if p["kind"] == "offer"}
     deduped: list[dict[str, Any]] = []
