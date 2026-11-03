@@ -151,6 +151,28 @@ Locks and keys (`use` key on door: held? present?), crafting (held parts -> made
    (`debt_for_payment`); (d) the `trade_offer` packet line is shadow mode's only; (e) `get_state` gets
    `open_trade_offers` and a `clerk` block (debts, holdings here), and the db export lists `purse_units`,
    holdings, debts and offers. Not done: the haggle's relationship event, the `/api/trade` routes, any UI.
+5. **Stage 5** (the first live run's F-G, F-F, F-H, docs/showcase/clerk-stage1-findings-2026-11-03.md;
+   app/clerk_read.py `shown_line` / `_stray_name` / `_referent`, app/clerk.py `propose_price`, world
+   `_clerk_requests_for_line`, tests/test_clerk_stage1_offers.py). (a) The line an ask shows carries the
+   roster names in place of codes (`@B` -> `Tomas Lambert`, `!I6` -> `knife`), and a candidate built from a
+   code is not asked at all (`report["unasked"]`); a name in the object place that is nobody here builds
+   nothing (`clerk_name_unknown`), and a retraction ("no wait") cancels the clause before it. (b) The
+   design's step 3 for the player's side: a buy or sell at a stated sum with no price on record files the
+   player's offer (`trade.open_offer`, kind = the act, `asking_price` = the ledger's or the reference price,
+   `price_basis` player) and the engine answers for the other side with the haggle check
+   (`trade.resolve_haggle` on `resolve_check`'s roll; a sale is the mirror, folded about the asking price):
+   a sum that meets the asking is taken at the stated sum with no roll; accept applies the form now (on
+   mode; shadow checks it, the record goes to accepted); counter and refuse reach the narrator as `done`
+   facts ("Keeper 1 [[A]] wants 25 bottle caps for the knife, not 20 bottle caps."), with no form and no
+   must-show line, and "Deal." next turn settles the counter through stage 4's `offer_answer`. A low sum
+   against a reference price (nobody quoted one) is countered at it, never an insult; a sale above the
+   buyer's purse is countered at what they hold, an empty purse is `clerk_cannot_pay`; a buy of a thing the
+   other side holds nothing of on record is `clerk_not_held` ("Keeper 1 has no knife to sell"), and
+   `clerk_no_offer` is left to a sale or purchase with no sum at all. Noted `clerk_offer_answered`
+   (stated, asking, basis, answer, price, the check's outcome and roll). (c) "offer <sum> for it / that"
+   is a buy of the thing the line priced earlier, else of a holding of that person (or their only one),
+   else an open offer with them; with nothing to bind there is no request, and "offer" never builds a bare
+   pay (`pay` needs pay / give / hand over).
 
 ## Build order (tests from recorded turns; no 8B runs until Stell says)
 

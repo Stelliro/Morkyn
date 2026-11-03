@@ -29235,7 +29235,12 @@ def _clerk_refused_line(req: dict[str, Any], verdict: dict[str, Any], who: str, 
     reason = verdict.get("reason")
     act = req.get("act")
     if reason == clerk.NOT_HELD:
-        return f"no {name} here to take" if act == "take" else f"{who} has no {name}"
+        if act == "take":
+            return f"no {name} here to take"
+        if act == "buy":
+            # The other side has none on record to sell (stage 5): they are the one without it.
+            return f"{other} has no {name} to sell" if other else f"no {name} here to buy"
+        return f"{who} has no {name}"
     if reason == clerk.NOT_HERE:
         if not other:
             return f"nobody is named to take the {name}" if name else "nobody is named to be paid"
@@ -29287,6 +29292,7 @@ def _clerk_requests_for_line(
     refused: list[str] = []
     applied: list[dict[str, Any]] = []
     verdicts: list[dict[str, Any]] = []
+    offers: list[dict[str, Any]] = []
     answer_out: dict[str, Any] | None = None
     with connect().closing() as conn:
         from app import trade
@@ -29306,11 +29312,24 @@ def _clerk_requests_for_line(
             turn_ledger.note("clerk", "clerk_expire_failed", error=f"{type(exc).__name__}: {exc}"[:200])
         open_rows = _clerk_open_offers_here(conn, here)
         holdings_here = clerk.holdings_of(conn, "place", here) if here else []
+        # What each person here holds on record, by code: binds "offer her thirty caps for it" (stage 5).
+        npc_holdings: dict[str, list[str]] = {}
+        if here:
+            for npc in conn.execute("SELECT id, code FROM npcs WHERE location_id = ?", (here,)).fetchall():
+                code = str(npc["code"] or "").strip().upper()
+                if code:
+                    npc_holdings[code] = [str(h.get("item_name") or "") for h in clerk.holdings_of(conn, "npc", int(npc["id"]))]
         requests = clerk_read.requests_from_line(
             line, inventory_rows=rows, people_here=people, purse_units=purse, cset=cset, ask=chosen,
             report=report, addressed=addressed, open_offers=open_rows, holdings_here=holdings_here,
+            npc_holdings=npc_holdings,
         )
         labels = report.get("labels") or []
+        for entry in report.get("dropped") or []:
+            why = str((entry or {}).get("why") or "")
+            if why.startswith("clerk_name_unknown"):
+                turn_ledger.note("clerk", "clerk_name_unknown", name=why.split(":", 1)[-1].split(" is ")[0].strip(),
+                                 clause=str(entry.get("phrase") or "")[:200])
         # A decline or a haggle moves the offer's record in shadow and on modes alike (a record, not a
         # purse or inventory write); an accepted haggle becomes the form that settles it.
         answer = report.get("answer") if isinstance(report.get("answer"), dict) else None
@@ -29328,8 +29347,47 @@ def _clerk_requests_for_line(
                 labels = [{"phrase": "accept the haggled price", "other_name": "", "by": "offer"}, *labels]
             if answer_out and answer_out.get("line") and mode == "on" and not answer_out.get("request"):
                 done.append(answer_out["line"])
+        kept_requests: list[dict[str, Any]] = []
+        haggle_inputs: dict[str, Any] | None = None
         for i, req in enumerate(requests):
             label = labels[i] if i < len(labels) else {}
+            # The player's own price with nothing on record (stage 5): filed as their offer and answered by
+            # the engine's haggle check; the record moves in every mode, the purse only on an accept, on mode.
+            proposed: dict[str, Any] | None = None
+            if req.get("act") in ("buy", "sell") and req.get("amount") and not req.get("offer_id"):
+                try:
+                    if haggle_inputs is None:
+                        haggle_inputs = _clerk_haggle_inputs(context)
+                    proposed = clerk.propose_price(conn, req, turn=turn, cset=cset, line=line, **haggle_inputs)
+                    conn.commit()
+                except Exception as exc:
+                    turn_ledger.note("clerk", "clerk_propose_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+                    proposed = None
+            if proposed:
+                offers.append({
+                    "act": req.get("act"), "item": str((req.get("item") or {}).get("name") or ""),
+                    "stated": int(req.get("amount") or 0), "decision": proposed.get("decision"),
+                    "price": int(proposed.get("price") or 0), "asking": int(proposed.get("asking") or 0),
+                    "basis": proposed.get("basis"), "offer_id": int((proposed.get("offer") or {}).get("id") or 0),
+                    "outcome": str((proposed.get("haggle") or {}).get("outcome") or ""),
+                })
+                decision = str(proposed.get("decision") or "")
+                if decision == "accepted" and proposed.get("request"):
+                    req = proposed["request"]
+                    label = {**label, "by": "offer"}
+                elif decision in ("not_held", "cannot_pay") and proposed.get("verdict"):
+                    verdict = proposed["verdict"]
+                    kept_requests.append(req)
+                    verdicts.append(verdict)
+                    if mode == "on":
+                        refused.append(_clerk_refused_line(req, verdict, who, cset, str(label.get("other_name") or "")))
+                    continue
+                else:
+                    # Countered, refused or withdrawn: the fact for the narrator; no form, no must-show line.
+                    if mode == "on" and proposed.get("line"):
+                        done.append(proposed["line"])
+                    continue
+            kept_requests.append(req)
             if mode == "on":
                 out = clerk.apply(conn, req, turn=turn)
                 verdict = {"ok": out["ok"], "reason": out["reason"], "facts": out.get("facts") or {}}
@@ -29341,6 +29399,7 @@ def _clerk_requests_for_line(
             else:
                 verdict = clerk.check(conn, req)
             verdicts.append(verdict)
+        requests = kept_requests
         if applied:
             conn.commit()
         # What is here to take or buy (stage 3): the narrator is told it in on mode.
@@ -29354,6 +29413,8 @@ def _clerk_requests_for_line(
         "candidates": report.get("candidates") or [],
         "asks": report.get("asks") or [],
         "dropped": report.get("dropped") or [],
+        "unasked": report.get("unasked") or [],
+        "offers": offers,
         "cset": cset,
     }
     answer_seen = report.get("answer") if isinstance(report.get("answer"), dict) else None
@@ -29372,7 +29433,7 @@ def _clerk_requests_for_line(
             pack["holdings"] = holdings
         if debts:
             pack["debts"] = debts
-    if pack["candidates"] or requests or answer_out:
+    if pack["candidates"] or requests or answer_out or offers:
         turn_ledger.note(
             "clerk",
             "clerk_shadow" if mode == "shadow" else "clerk_on",
@@ -29380,7 +29441,9 @@ def _clerk_requests_for_line(
             verdicts=[{"ok": v.get("ok"), "reason": v.get("reason")} for v in verdicts],
             candidates=pack["candidates"],
             asks=len(pack["asks"]),
+            unasked=[u.get("phrase") for u in pack["unasked"]],
             dropped=pack["dropped"],
+            offers=offers,
             done=done,
             refused=refused,
             answer=pack.get("answer"),

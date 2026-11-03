@@ -1115,3 +1115,176 @@ def answer_offer(
     turn_ledger.note("clerk", "clerk_offer_haggled", offer_id=_int(offer["id"]), bid=bid, haggle=out["decision"],
                      price=price, outcome=str(haggle.get("outcome") or ""))
     return out
+
+
+# ---------------------------------------------------------------------------
+# The player's own price (stage 5, clerk-stage1 F-F): filed as their offer, answered by the engine
+# ---------------------------------------------------------------------------
+
+OFFER_ANSWERED = "clerk_offer_answered"
+
+
+def _asking_price(conn: sqlite3.Connection, name: str, qty: int, cset: dict[str, Any]) -> tuple[int, str]:
+    """What the other side holds the thing to be worth, in base units for ``qty``: the price ledger's last
+    price for it (the engine's own matcher picks the row), else the reference price of its key or
+    category; (0, "none") when nothing is known."""
+    known = trade.known_price(conn, name)
+    if not known:
+        rows = conn.execute("SELECT * FROM price_index ORDER BY last_turn DESC").fetchall()
+        found = _pick_match(name, rows, "item_name")
+        known = dict(found) if found is not None else None
+    if known:
+        unit = _int(known.get("last_price")) or _int(known.get("first_price"))
+        if unit > 0:
+            return unit * max(1, qty), "ledger"
+    ref = trade.reference_price(name, cset)
+    if ref:
+        return _int(ref) * max(1, qty), "reference"
+    return 0, "none"
+
+
+def propose_price(
+    conn: sqlite3.Connection,
+    request: dict[str, Any],
+    *,
+    turn: int,
+    cset: dict[str, Any],
+    line: str = "",
+    player_stats: dict[str, Any] | None = None,
+    player_skills: list[Any] | None = None,
+    check_settings: dict[str, Any] | None = None,
+    rng: Any = None,
+) -> dict[str, Any] | None:
+    """A buy or sell at a sum the player states with no price on record ("I offer @A twenty caps for the
+    knife", "I sell him the radio for fifteen caps"): the player's offer is filed (trade.open_offer, kind =
+    the act, the other side's asking price from the ledger or the reference) and the engine answers for
+    them with the haggle check (trade.resolve_haggle on the engine's roll), the mirror of answer_offer.
+
+    None when this is not that case: not a buy or sell, no sum, an ``offer_id`` already, nobody here to
+    trade with, a sale of a thing not held, or a price already on record (clerk.check decides those as
+    before). A buy of a thing the other side does not hold on record is refused ``clerk_not_held``
+    (decision "not_held", with the verdict); a sale to someone with an empty purse is ``clerk_cannot_pay``.
+
+    Returns {"decision": accepted | countered | refused | withdrawn | not_held | cannot_pay, "offer", "price",
+    "asking", "basis", "line", "request", "check", "haggle", "verdict"}: an accept's ``request`` is the
+    form that settles it (``offer_id`` set, the agreed price), ``line`` the plain fact for the narrator
+    otherwise. The record moves here in every mode; purse and inventory never do.
+    """
+    req = make_request(**request) if not _is_form(request) else request
+    act = req["act"]
+    item = req.get("item") or {}
+    stated = _int(req.get("amount"))
+    qty = max(1, _int(item.get("qty"), 1))
+    if act not in ("buy", "sell") or stated <= 0 or _int(req.get("offer_id")) or req["who"] != "player":
+        return None
+    here = _here(conn)
+    other = _resolve_other(conn, req.get("other"), here)
+    if other is None or other.get("kind") != "npc" or not other.get("present") or other.get("dead"):
+        return None
+    name = str(item.get("name") or "").strip()
+    code: str | None = None
+    if act == "sell":
+        held = _held_row(conn, item)
+        if held is None or _int(held["quantity"]) < qty:
+            return None
+        name, code = str(held["name"]), str(held["code"] or "") or None
+    if not name or _price_on_record(conn, act, name, qty, other["id"], stated=stated) is not None:
+        return None
+    facts: dict[str, Any] = {"here": here, "act": act, "who": "player", "other": other, "amount_stated": stated}
+    out: dict[str, Any] = {"decision": "", "offer": None, "price": 0, "asking": 0, "basis": "", "line": "",
+                           "request": None, "check": None, "haggle": None, "verdict": None}
+    if act == "buy":
+        stock = holding_row(conn, "npc", other["id"], name)
+        if stock is None or _int(stock["qty"]) < qty:
+            facts["item"] = {"name": name, "code": "", "held": _int(stock["qty"]) if stock else 0}
+            out.update({"decision": "not_held", "verdict": _verdict(False, NOT_HELD, facts, req)})
+            return out
+        name = str(stock["item_name"])
+        facts["stock"] = _int(stock["qty"])
+    purse = npc_purse(conn, other["id"]) if act == "sell" else 0
+    if act == "sell" and purse < 1:
+        facts["other_purse"] = purse
+        facts["price"] = stated
+        out.update({"decision": "cannot_pay", "verdict": _verdict(False, CANNOT_PAY, facts, req)})
+        return out
+    asking, basis = _asking_price(conn, name, qty, cset)
+    if asking <= 0:
+        asking, basis = stated, "stated"
+    offer = trade.make_offer(
+        kind=act, item_name=name, quantity=qty, unit_price=max(0, stated // qty), cset=cset,
+        seller_npc_id=other["id"], location_id=here, turn=turn, price_basis="player",
+        note=f"the player's price: {str(line or '')[:200]}",
+    )
+    offer["asking_price"] = asking
+    offer = trade.open_offer(conn, offer)
+    who = _offer_label(conn, offer)
+    coins = lambda units: currency.format_amount(_int(units), cset)  # noqa: E731
+    keeper_row = conn.execute("SELECT * FROM npcs WHERE id = ?", (other["id"],)).fetchone()
+    keeper = dict(keeper_row) if keeper_row else None
+    relationship = trade.get_relationship_summary(conn, other["id"]) if keeper else None
+    # The engine's haggle reads a buyer's bid under a seller's asking price; a sale by the player is its
+    # mirror (their price above what the buyer holds it worth), folded about the asking price.
+    meets = stated >= asking if act == "buy" else stated <= asking
+    frame = {**offer, "asking_price": asking, "total_price": asking, "counter_price": 0, "rounds": 0}
+    bid = stated if act == "buy" else max(1, 2 * asking - stated)
+    check = None
+    if meets:
+        haggle = {"decision": "accept", "price": stated, "outcome": "not_rolled", "round": 1}
+    else:
+        band = trade._band_from(relationship)
+        if band != "Hostile" and trade.keeper_mood(keeper) != "hostile":
+            inputs = trade.haggle_check_inputs(frame, keeper, player_line=line, cset=cset)
+            check = trade.resolve_check(
+                skill_code=inputs["skill_code"], opposition=inputs["opposition"], context_note=inputs["context_note"],
+                weapon_or_tool=inputs["weapon_or_tool"], settings=check_settings, rng=rng,
+                player_stats=player_stats or {}, player_skills=player_skills or [],
+            )
+        haggle = trade.resolve_haggle(
+            frame, bid=bid, check=check, relationship=relationship, keeper_row=keeper, cset=cset,
+            multiplier=trade._neutral_multiplier(str(offer.get("settlement_id") or ""), str(offer.get("category") or "")),
+        )
+    decision = str(haggle.get("decision") or "")
+    price = _int(haggle.get("price"))
+    softened = False
+    if decision == "insulted" and basis != "ledger":
+        # Nobody quoted a price the sum could insult: a low sum against the reference is countered at it.
+        decision, price, softened = "counter", asking, True
+    if act == "sell" and not meets:
+        price = max(1, 2 * asking - price)
+    capped = False
+    if act == "sell" and decision in ("accept", "counter") and price > purse:
+        # The buyer pays no more than the purse holds: the most they have is their last word.
+        decision, price, capped = "counter", purse, True
+    item_name = str(offer.get("item_name") or name)
+    out.update({"asking": asking, "basis": basis, "check": check, "haggle": haggle, "price": price})
+    if decision == "accept":
+        stored = trade.accept_offer(conn, _int(offer["id"]), turn=turn, price=price)
+        out["decision"] = "accepted"
+        out["request"] = make_request(
+            act=act, item={"name": item_name, "code": code, "qty": qty}, other=other["code"], amount=price,
+            source="line", evidence=line, offer_id=_int(offer["id"]),
+        )
+        out["line"] = (f"{who} takes {coins(price)} for the {item_name}." if act == "buy"
+                       else f"{who} pays {coins(price)} for the {item_name}.")
+    elif decision == "counter":
+        stored = trade.counter_offer(conn, _int(offer["id"]), price=price, turn=turn, bid=stated)
+        out["decision"] = "countered"
+        out["line"] = (f"{who} wants {coins(price)} for the {item_name}, not {coins(stated)}." if act == "buy"
+                       else f"{who} will pay {coins(price)} for the {item_name}, not {coins(stated)}.")
+    elif decision == "insulted":
+        stored = trade.withdraw_offer(conn, _int(offer["id"]), turn=turn, reason="insulted")
+        out["decision"] = "withdrawn"
+        out["line"] = (f"{who} is insulted by {coins(stated)} and will not sell the {item_name}." if act == "buy"
+                       else f"{who} is insulted by the asking price of {coins(stated)} and will not buy the {item_name}.")
+    else:
+        stored = trade._note_round(conn, _int(offer["id"]), bid=stated, turn=turn)
+        out["decision"] = "refused"
+        out["line"] = (f"{who} will not sell the {item_name} for {coins(stated)}." if act == "buy"
+                       else f"{who} will not buy the {item_name} for {coins(stated)}.")
+    out["offer"] = stored if stored is not None else trade.get_offer(conn, _int(offer["id"]))
+    roll = {k: check.get(k) for k in ("outcome", "total", "dc", "degree", "margin") if isinstance(check, dict) and k in check}
+    turn_ledger.note("clerk", OFFER_ANSWERED, offer_id=_int(offer["id"]), act=act, item=item_name, stated=stated,
+                     asking=asking, basis=basis, answer=out["decision"], price=price,
+                     outcome=str(haggle.get("outcome") or ""), roll=roll, capped_by_purse=capped,
+                     lowball_softened=softened)
+    return out

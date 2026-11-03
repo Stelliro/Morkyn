@@ -38,6 +38,16 @@ Asks: at most MAX_ASKS per line (``report["asks"]`` holds each with its timing, 
 was built from a code (``!I5``, ``@A``, ``[[J]]``) or from an open offer; a name-built one is
 dropped, and ``report["dropped"]`` says why.
 
+Stage 5 (clerk-stage1 F-G, F-H): the line an ask shows has its codes replaced by the roster names
+the engine resolved (``@B`` -> ``Tomas Lambert``, ``!I6`` -> ``knife``), so the question and the
+line agree; a candidate built from a code is not asked at all (the code is the player's own
+choice; ``report["unasked"]``). A name in the object place that is nobody here ("I pay Bisi twenty
+caps" with no Bisi on the roster) builds no candidate against the one addressed
+(``clerk_name_unknown``). "offer <sum> for it / that" is a buy of the thing the line priced earlier
+("what she wants for the device ... offer her thirty caps for it"), else of a holding of that
+person or an open offer with them; with nothing to bind there is no request, and "offer" never
+builds a bare pay. A retraction ("no wait", "scratch that") cancels the clause before it.
+
 Stage 4: an open offer at the player's place is answered first (trade.answer_from_line over the
 clauses that commit, never a question or an "I ask whether"): an accept is the offer's own form
 (``offer_id`` set, the price on the table, one ask); a decline or a haggle bid is left in
@@ -103,6 +113,20 @@ _NOUN_RE = re.compile(
     re.I,
 )
 _FOR_THING_RE = re.compile(r"\bfor\s+(?:" + _DETERMINER + r"\s+)?(?P<noun>" + _NOUN_PHRASE + r")", re.I)
+# "thirty caps for it": the thing is the one the line priced earlier, or one on record (stage 5).
+_FOR_PRONOUN_RE = re.compile(r"\bfor\s+(?:it|that|this|them|those|these|the\s+(?:one|thing|lot))\b", re.I)
+# A clause that takes the one before it back: "no wait", "scratch that" (never a bare "wait": "wait for her answer").
+_RETRACT_RE = re.compile(r"^\s*(?:no,?\s+wait|wait,?\s+no|scratch\s+that|never\s+mind|forget\s+(?:that|it)|"
+                         r"no,?\s+actually|actually,?\s+no|i\s+mean)\b[,:]?\s*", re.I)
+# A proper name in the object place of a clause: "pay Bisi twenty caps", "hand twenty caps to Bisi".
+_OBJECT_NAME_RES = (
+    re.compile(r"^\s*(?:over\s+)?(?P<name>[A-Z][\w'’-]+)"),
+    re.compile(r"\b(?:to|from|with)\s+(?P<name>[A-Z][\w'’-]+)"),
+)
+_NOT_A_NAME = {"I", "I'm", "I'll", "I'd", "I've"}
+# The codes an ask's line shows as names (shown_line): the gap before is kept or dropped with the code.
+_SHOWN_NPC_RE = re.compile(r"(?P<gap>\s*)(?:@|\[\[)(?P<code>[A-Z]{1,3})(?:\]\])?(?![\w])", re.I)
+_SHOWN_ITEM_RE = re.compile(r"(?P<gap>\s*)(?:!|\[\[)(?P<code>I\d{1,6})(?:\]\])?(?![\w])", re.I)
 # Takes that are no thing: "take a look", "take the job", "take a seat".
 _NOT_A_THING = {
     "look", "time", "care", "note", "job", "work", "step", "breath", "seat", "turn", "chance", "point", "offer",
@@ -329,9 +353,98 @@ def _clauses(text: str) -> list[tuple[int, str]]:
         start = text.find(part, pos)
         if start < 0:
             start = pos
-        out.append((start, part.strip()))
         pos = start + len(part)
+        taken_back = _RETRACT_RE.match(part)
+        if taken_back:
+            # "..., no wait, I sell him the radio": the clause before is taken back (stage 5).
+            if out:
+                out.pop()
+            part = part[taken_back.end():]
+            start += taken_back.end()
+            if not part.strip():
+                continue
+        out.append((start, part.strip()))
     return out
+
+
+def _stray_name(after: str, people_here: list[dict[str, Any]] | None, inventory_rows: list[dict[str, Any]] | None,
+                cset: dict[str, Any]) -> str | None:
+    """A proper name in the clause's object place that is nobody here, no held thing and no coin word ("pay
+    Bisi twenty caps" with no Bisi on the roster): the line names someone the engine has no row for, so the
+    clause must not bind to the one addressed. None when no such name."""
+    known: set[str] = set()
+    for p in people_here or []:
+        known.update(w.lower() for w in _name_words(str((p or {}).get("name") or "")))
+    for row in inventory_rows or []:
+        known.update(w.lower() for w in _name_words(str((row or {}).get("name") or "")))
+    known.update(w.lower() for w in currency.coin_words(cset))
+    for pattern in _OBJECT_NAME_RES:
+        for m in pattern.finditer(after):
+            word = m.group("name")
+            if word in _NOT_A_NAME or word.lower() in known or word.lower() in _NUMBER_WORDS:
+                continue
+            return word.rstrip("'’s") if word.endswith(("'s", "’s")) else word
+    return None
+
+
+def _referent(earlier: str, other: dict[str, Any] | None, npc_holdings: dict[str, list[str]] | None,
+              open_offers: list[dict[str, Any]] | None, cset: dict[str, Any]) -> str | None:
+    """What "it" stands for in "offer her thirty caps for it": the thing the line priced earlier ("what she
+    wants for the device"), else a holding of that person the line names (or their only one), else the
+    newest open offer with them. None when nothing binds."""
+    things = [_norm(m.group("noun")).lower() for m in _FOR_THING_RE.finditer(str(earlier or ""))]
+    things = [t for t in things if _is_thing(t, cset)]
+    if things:
+        return things[-1]
+    code = str((other or {}).get("code") or "").upper()
+    held = [str(h) for h in (npc_holdings or {}).get(code, []) if h]
+    low = str(earlier or "").lower()
+    named = [h for h in held if _mentions(low, h.lower())]
+    if named:
+        return max(named, key=len)
+    if len(held) == 1:
+        return held[0]
+    for offer in open_offers or []:
+        if not isinstance(offer, dict) or offer.get("status") not in ("offered", "countered"):
+            continue
+        if code and str(offer.get("seller_code") or "").upper() not in ("", code):
+            continue
+        name = str(offer.get("item_name") or "").strip().lower()
+        if name:
+            return name
+    return None
+
+
+def shown_line(line: str, people_here: list[dict[str, Any]] | None, inventory_rows: list[dict[str, Any]] | None) -> str:
+    """The line as an ask shows it: every ``@B`` / ``[[B]]`` is the roster name the engine resolved, every
+    ``!I6`` / ``[[I6]]`` the held row's name, so the question and the line agree (stage 5, F-G). A code that
+    follows its own name ("Tomas [[B]]") is dropped, not doubled; a code nobody holds is left to
+    interpreter.plain."""
+    text = str(line or "")
+    names: dict[str, str] = {}
+    for p in people_here or []:
+        code = str((p or {}).get("code") or "").strip().upper()
+        if code and str((p or {}).get("name") or "").strip():
+            names[code] = str(p["name"]).strip()
+    items: dict[str, str] = {}
+    for row in inventory_rows or []:
+        code = str((row or {}).get("code") or "").strip().upper()
+        if code and str((row or {}).get("name") or "").strip():
+            items[code] = str(row["name"]).strip()
+
+    def swap(m: re.Match[str], table: dict[str, str]) -> str:
+        name = table.get(m.group("code").upper())
+        if not name:
+            return m.group(0)
+        before = m.string[:m.start()].rstrip().lower()
+        words = [w.lower() for w in _name_words(name)]
+        if before.endswith(name.lower()) or any(before.endswith(w) for w in words):
+            return ""
+        return m.group("gap") + name
+
+    text = _SHOWN_NPC_RE.sub(lambda m: swap(m, names), text)
+    text = _SHOWN_ITEM_RE.sub(lambda m: swap(m, items), text)
+    return re.sub(r"[ \t]{2,}", " ", text).strip()
 
 
 def answer_text(line: str) -> str:
@@ -387,10 +500,15 @@ def _form(act: str, item: dict[str, Any] | None, qty: int, other: dict[str, Any]
 
 def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: list[dict[str, Any]],
                cset: dict[str, Any], addressed: str | None = None,
-               holdings_here: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+               holdings_here: list[dict[str, Any]] | None = None,
+               npc_holdings: dict[str, list[str]] | None = None,
+               open_offers: list[dict[str, Any]] | None = None,
+               report: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """The moves the line's words commit to, by keyword and record only (no model). Each:
     {act, item: {name, code, qty} | None, other: code | None, other_name, amount, by: code|name, clause}.
-    ``holdings_here`` (the place's holdings rows) lets a take of coin found name the coin holding."""
+    ``holdings_here`` (the place's holdings rows) lets a take of coin found name the coin holding;
+    ``npc_holdings`` (code -> the names a person here holds) and ``open_offers`` bind "for it" (stage 5).
+    ``report["dropped"]`` says why a clause built nothing when the engine decided it (never the model)."""
     from app.prose_state import strip_negated_clauses
 
     raw = _norm(line)
@@ -401,6 +519,7 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
     line_sum = line_amounts[0] if len(line_amounts) == 1 else None
     out: list[dict[str, Any]] = []
     seen: set[tuple[Any, ...]] = set()
+    dropped: list[dict[str, Any]] = report.setdefault("dropped", []) if isinstance(report, dict) else []
     for start, clause in _clauses(text):
         if _QUESTION_RE.search(clause):
             continue
@@ -414,17 +533,37 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
                 continue  # "in your hand", "the offer"; "offer to sell" (the inner verb is the act)
             if act in ("give", "sell", "pay") and _ME_RE.search(after[:14]):
                 continue  # "give me", "sell me": the other side's act
+            is_offer = m.group(0).lower().startswith("offer")
             clause_amounts = amounts_in(clause, cset)
             # The line's one sum stands in only when the clause names no number of its own
             # ("hand them to Bisi"; not "pay 50 of it today" after "I owe 200 caps").
             amount = clause_amounts[0] if clause_amounts else (line_sum if not re.search(r"\d", clause) else None)
             held = held_item_in(clause, inventory_rows)
             other = other_in(clause, people_here, earlier=text[:start + m.start()], addressed=addressed)
+            if other is not None and other.get("kind") == "place" and act != "take":
+                other = None
+            if other is None and act in ("give", "sell", "buy", "pay"):
+                stray = _stray_name(after, people_here, inventory_rows, cset)
+                if stray:
+                    # "I pay Bisi twenty caps" with no Bisi here: never bound to the one addressed (stage 5).
+                    dropped.append({"act": act, "phrase": clause, "why": f"clerk_name_unknown: {stray} is nobody here"})
+                    continue
+                # Coin or goods with nobody named in the clause go to the one the line is to
+                # ("I ask @J to sell me a pipe ...; I offer ten caps").
+                other = other_in("them", people_here, earlier=text[:start + m.start()], addressed=addressed)
+                if other is not None and other.get("kind") == "place":
+                    other = None
             item: dict[str, Any] | None = None
             qty = 1
             by = "name"
             if act == "give":
                 wanted = thing_for(after, cset) if clause_amounts else None
+                if not wanted and clause_amounts and _FOR_PRONOUN_RE.search(after):
+                    # "offer her thirty caps for it": the thing the line priced earlier, or one on record.
+                    wanted = _referent(text[:start + m.start()], other, npc_holdings, open_offers, cset)
+                    if not wanted:
+                        dropped.append({"act": "buy", "phrase": clause, "why": "nothing to bind 'it' to"})
+                        continue
                 if wanted:
                     # "offer her five caps for the board": a sum for a thing is a purchase of it.
                     act, item = "buy", {"name": wanted, "code": None}
@@ -433,6 +572,10 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
                     if amount:
                         act = "sell"
                 elif amount:
+                    if is_offer:
+                        # "offer thirty caps" names no thing: an offer is never a payment (stage 5, F-H).
+                        dropped.append({"act": "pay", "phrase": clause, "why": "an offer with no thing named is no payment"})
+                        continue
                     act = "pay"
                 else:
                     # "I give Rosa the rope" with no rope on record: the clerk refuses it (clerk_not_held).
@@ -579,24 +722,29 @@ def _accept_form(offer: dict[str, Any], clause: str) -> dict[str, Any]:
 def requests_from_line(line: str, *, inventory_rows: list[dict[str, Any]], people_here: list[dict[str, Any]],
                        purse_units: int, cset: dict[str, Any], ask: Ask | None, report: dict[str, Any],
                        addressed: str | None = None, open_offers: list[dict[str, Any]] | None = None,
-                       holdings_here: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+                       holdings_here: list[dict[str, Any]] | None = None,
+                       npc_holdings: dict[str, list[str]] | None = None) -> list[dict[str, Any]]:
     """The clerk's forms for the player's line: an answer to an open offer first (stage 4), then candidates
     by keyword, one yes/no each, normalised with clerk.make_request (source "line", the line as evidence).
-    ``report`` gets "candidates", "asks", "dropped", "capped", "labels" (one {phrase, other_name, by} per
-    form returned, in order) and "answer" (the typed answer to an open offer, when there is one).
+    ``report`` gets "candidates", "asks", "dropped", "capped", "unasked" (code-built forms kept without an
+    ask), "labels" (one {phrase, other_name, by} per form returned, in order) and "answer" (the typed
+    answer to an open offer, when there is one).
 
     ``open_offers`` are the open rows at the player's place with "seller_code" / "seller_name" added by
     the caller; an accept becomes that offer's form (``offer_id`` set). A decline or a haggle builds no
-    form here: the record moves in clerk.answer_offer, called by the wiring."""
+    form here: the record moves in clerk.answer_offer, called by the wiring. ``npc_holdings`` is
+    code -> the names each person here holds (binds "for it", stage 5)."""
     from app.interpreter import _ask, plain, yes_no
 
     report.setdefault("asks", [])
     report.setdefault("dropped", [])
+    report.setdefault("unasked", [])
     report["labels"] = []
     answer = offer_answer(line, open_offers, cset)
     found: list[dict[str, Any]] = []
     own = candidates(line, inventory_rows=inventory_rows, people_here=people_here, cset=cset, addressed=addressed,
-                     holdings_here=holdings_here)
+                     holdings_here=holdings_here, npc_holdings=npc_holdings, open_offers=open_offers, report=report)
+    shown = plain(shown_line(line, people_here, inventory_rows))
     if answer is not None:
         offer = answer["offer"]
         report["answer"] = {k: v for k, v in answer.items() if k != "offer"}
@@ -622,14 +770,17 @@ def requests_from_line(line: str, *, inventory_rows: list[dict[str, Any]], peopl
         phrase = act_phrase(form, cset)
         answer: bool | None = None
         why = ""
-        if ask is None:
+        if form.get("by") == "code":
+            # The code is the player's own choice and the verb and sum are the engine's find: nothing to confirm.
+            report["unasked"].append({"act": form["act"], "phrase": phrase, "asked": False})
+        elif ask is None:
             why = "no model"
         elif asked >= MAX_ASKS:
             why = "ask cap"
             report["capped"] = int(report.get("capped") or 0) + 1
         else:
             asked += 1
-            reply = _ask(ask, report, f"clerk_{form['act']}", ask_commits(plain(line), phrase))
+            reply = _ask(ask, report, f"clerk_{form['act']}", ask_commits(shown, phrase))
             answer = yes_no(reply)
             if answer is None:
                 why = "no answer"

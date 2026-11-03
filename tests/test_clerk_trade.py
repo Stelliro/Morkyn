@@ -245,7 +245,8 @@ class BoardSale(_Case):
         before = (self._purse(), self._inventory(), self._npc_purse("J"))
         pack = self._read(_line(40))
         self.assertEqual([(r["act"], r["amount"]) for r in pack["requests"]], [("take", None), ("buy", 5)])
-        self.assertEqual([v["reason"] for v in pack["verdicts"]], ["clerk_not_held", "clerk_no_offer"])
+        # Stage 5: a buy of a thing the other side does not hold on record is clerk_not_held (was clerk_no_offer).
+        self.assertEqual([v["reason"] for v in pack["verdicts"]], ["clerk_not_held", "clerk_not_held"])
         self.assertEqual(pack["done"], [])
         self._scene(pack, _narration(40), _line(40))
         offers = self._offers()
