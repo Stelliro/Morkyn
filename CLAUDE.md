@@ -300,6 +300,10 @@ belong to, with the date).
   panels narrow by its width; when full, the Bookmark button says so and the player removes one
   first (long-press a handle); every pop-out gets it on phones (the Character sheet's Pop out
   and the play-panel tabs' pop-out marks).
+- **Dice are shown, with the odds and soft or hard outcomes** (2026-11-04): "visual dice rolls, success chance, soft and
+  hard failure/success values". Every check shows its roll and the chance of success in the game, and resolves on a
+  four-step scale (hard / soft failure, soft / hard success) the engine decides and hands to the narrator. On the list as
+  docs/TODO_NEXT.md g22.
 - **The Settlement map view is for the settlement you are in** (2026-10-23): "when the player is
   not in a town or settlemnet the player can still view the settlement tab". It was built for
   #19 as "the settlement you are in, or one you know"; outside a settlement it is not offered.

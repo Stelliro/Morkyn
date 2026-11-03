@@ -311,6 +311,7 @@ Go top-down after c1. Each row is one job; the order is the recommended one.
 | g19 | Tell players the codes exist | One line under the input about @A / #L1 until g4's chips make them visible. |
 | g20 | Hardware expectations on first run | Before the 5 GB model download: the download size, 10-40 s turns on a 4070 Ti, minutes on CPU. |
 | g21 | Ledger noise: secrets.bin | Every turn swallows the same missing-file error 26 times (user_store._read_secrets). One exists() check; keeps the swallowed list readable for real failures. |
+| g22 | Visible dice, odds and soft/hard outcomes (Stell, 2026-11-04) | Every check shows its roll in the game (the die, the modifier, the target) and the chance of success before the player commits, and each check resolves on a four-step scale instead of pass/fail: hard failure, soft failure, soft success, hard success, with the two margins as engine values the narrator is handed as a done fact (the attack line's pattern). Stell: "visual dice rolls, success chance, soft and hard failure/success values". The skill-check outcomes (critical_failure / failure / partial / success / critical_success) are the starting point; the UI piece follows docs/UI_RULEBOOK.md. |
 
 ## Planned (Stell, 2026-10-24, future change)
 
