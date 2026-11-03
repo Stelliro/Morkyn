@@ -17732,6 +17732,13 @@ def _hold_loot_from_living(
     return out
 
 
+_SUM_WORDS = frozenset({
+    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen",
+    "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty",
+    "sixty", "seventy", "eighty", "ninety", "hundred", "thousand", "dozen", "and", "a", "an",
+})
+
+
 def _not_a_thing_name(name: str, conn=None) -> dict[str, Any] | None:
     """Why a GRANT/TAKE name is no thing to file, or None when it is one (F194).
 
@@ -17764,6 +17771,10 @@ def _not_a_thing_name(name: str, conn=None) -> dict[str, Any] | None:
 
     if len(words) == 1 and (words[0] in BAND_INDEX or words[0] in BAND_ALIASES or words[0] == "band"):
         return {"decision": "band_label_not_an_item", "label": raw}
+    if all(re.fullmatch(r"\d[\d,.]*", w) or w in _SUM_WORDS for w in words):
+        # A name that is only a number ("20" from TAKE "20 bottle caps") is a sum, never a thing: coin is
+        # the clerk's or the purse's (clerk-stage3 F-AC).
+        return {"decision": "inventory_name_is_a_sum", "sum": raw}
     if _coin_name_match(raw):
         return None
     coin = _coin_phrase_head(words, _coin_heads(conn))
@@ -27126,9 +27137,11 @@ def apply_turn(
         # A price or payment the prose names is the gold that moves; it is
         # marked server-authored so the band roller below leaves it (#69).
         try:
-            if clerk_done.get("units"):
+            if clerk_done.get("coin_acts"):
+                # Keyed on the clerk having moved coin at all, not on the net sum: a sale and a purchase at
+                # one price net 0 and woke the prose reader (clerk-stage3 F-AD, T10's "You hand over 20").
                 turn_ledger.note("clerk", "clerk_already_applied", reader="_settle_stated_gold",
-                                 units=clerk_done.get("units"))
+                                 units=clerk_done.get("units"), acts=clerk_done.get("acts"))
                 if isinstance(result.get("player"), dict):
                     # The model's own proposal for the same coin is not applied twice.
                     for key in ("gold_delta", "money_delta", "gold_band"):
@@ -29878,17 +29891,24 @@ def _clerk_applied_summary(pack: dict[str, Any]) -> dict[str, Any]:
     items: list[str] = []
     units = 0
     acts: list[str] = []
+    coin_acts = False
     for entry in pack.get("applied") or []:
-        acts.append(str(entry.get("act") or ""))
+        act = str(entry.get("act") or "")
+        acts.append(act)
         for change in entry.get("inventory") or []:
             name = str((change or {}).get("name") or "")
             if name and name not in items:
                 items.append(name)
         try:
-            units += int(entry.get("purse_delta") or 0)
+            delta = int(entry.get("purse_delta") or 0)
         except (TypeError, ValueError):
-            pass
-    return {"items": items, "units": units, "acts": acts}
+            delta = 0
+        units += delta
+        if delta or act in ("buy", "sell", "pay"):
+            coin_acts = True
+    # ``coin_acts``: the clerk moved coin this turn, whatever the net (a sale and a purchase at one price
+    # net 0; the prose coin reader must still stay off: clerk-stage3 F-AD).
+    return {"items": items, "units": units, "acts": acts, "coin_acts": coin_acts}
 
 
 def _attack_check_for_line(

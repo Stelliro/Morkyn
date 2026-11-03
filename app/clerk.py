@@ -34,7 +34,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from typing import Any
+from typing import Any, Callable
 
 from app import currency, rng, turn_ledger
 from app import purse as _purse
@@ -241,9 +241,46 @@ def _name_matches(wanted: str, candidate: str) -> bool:
     return _sentence_mentions_item(want, have, _item_tokens(have))
 
 
+def _word_present(tok: str, text_l: str) -> bool:
+    from app.world import _token_forms
+
+    return any(re.search(r"(?<![\w'])" + re.escape(form), text_l) for form in _token_forms(tok))
+
+
+def name_match_rank(text: str, name: str) -> tuple[bool, int, bool]:
+    """How well a text (a line, or a wanted name) names this row (stage 8, F-Z): (every word of the row's
+    name is in the text, how many of them are, the bare name stands in the text as a phrase). "rusty
+    multimeter" against "I offer to sell my rusty multimeter" is (True, 2, True); "father's pre-war
+    multimeter" against the same line is (False, 1, False): the line lacks the words that tell it apart."""
+    from app.world import _bare_item_name
+
+    text_l = re.sub(r"[’‘]", "'", str(text or "").lower())
+    bare = re.sub(r"[’‘]", "'", _bare_item_name(name))
+    words = _item_tokens(bare) or ([bare] if bare else [])
+    if not words:
+        return (False, 0, False)
+    shared = sum(1 for w in words if _word_present(w, text_l))
+    phrase = re.search(r"(?<![\w'])" + re.escape(bare) + r"(?![\w])", text_l) is not None
+    return (shared == len(words), shared, phrase)
+
+
+def best_named(text: str, rows: list[Any], name_of: Callable[[Any], str]) -> tuple[Any, list[Any]]:
+    """The one row the text names best, by name_match_rank, and the rows tied at the top: a row whose words
+    are all in the text beats one with words the text lacks; among those, the most shared words; then the
+    bare name standing as a phrase. (None, tied) when two or more rows tie: the head noun alone tells
+    nothing apart, so it matches only when a single row has it."""
+    if not rows:
+        return None, []
+    ranked = [(name_match_rank(text, name_of(row)), row) for row in rows]
+    top = max(rank for rank, _row in ranked)
+    tied = [row for rank, row in ranked if rank == top]
+    return (tied[0] if len(tied) == 1 else None), tied
+
+
 def _pick_match(wanted: str, rows: list[Any], name_key: str) -> Any:
-    """One row for a name, or None when none or several match. Among several, the one whose head noun is the
-    name's own head wins; an exact bare name wins over everything."""
+    """One row for a name, or None when none or several match. An exact bare name wins over everything;
+    among several, the row whose own words the name has (best_named, F-Z); among rows still tied, the one
+    whose head noun is the name's own head."""
     from app.world import _bare_item_name
 
     want = _bare_item_name(wanted)
@@ -255,9 +292,12 @@ def _pick_match(wanted: str, rows: list[Any], name_key: str) -> Any:
         return hits[0]
     if not hits:
         return None
+    best, tied = best_named(want, hits, lambda row: str(row[name_key] or ""))
+    if best is not None:
+        return best
     want_tokens = _item_tokens(want)
     head = want_tokens[-1] if want_tokens else ""
-    by_head = [row for row in hits if head and (_item_tokens(str(row[name_key] or "")) or [""])[-1] == head]
+    by_head = [row for row in tied if head and (_item_tokens(str(row[name_key] or "")) or [""])[-1] == head]
     return by_head[0] if len(by_head) == 1 else None
 
 
@@ -767,6 +807,12 @@ def check(conn: sqlite3.Connection, request: dict[str, Any]) -> dict[str, Any]:
             facts["price"] = record["price"]
             facts["basis"] = record["basis"]
             facts["offer_id"] = record["offer_id"]
+            if record["basis"] == "ledger" and _int(req.get("amount")) > 0:
+                # A stated sum is the price the player commits to; the ledger's is only what the other side
+                # holds the thing to be worth (the asking propose_price answers with), never the deal's
+                # price (stage 8, F-AI: "one hundred caps for my father's multimeter" bought it at 30).
+                facts["asking"] = record["price"]
+                facts["price"] = _int(req["amount"])
         if req.get("amount") is not None:
             facts["amount_stated"] = req["amount"]
         if other is not None and other["kind"] == "npc":
@@ -788,7 +834,7 @@ def check(conn: sqlite3.Connection, request: dict[str, Any]) -> dict[str, Any]:
                     facts["debt"] = {"id": _int(debt["id"]), "owed": _int(debt["amount_units"]),
                                      "creditor": str(debt.get("creditor_name") or other.get("name") or "")}
         else:
-            price = record["price"] if record is not None else req.get("amount")
+            price = facts.get("price") if record is not None else req.get("amount")
         payer_is_player = (act in ("buy", "pay") and mover_is_player) or (act == "sell" and not mover_is_player)
         if price is not None and price > 0:
             if payer_is_player:
@@ -1188,7 +1234,12 @@ def propose_price(
         if held is None or _int(held["quantity"]) < qty:
             return None
         name, code = str(held["name"]), str(held["code"] or "") or None
-    if not name or _price_on_record(conn, act, name, qty, other["id"], stated=stated) is not None:
+    if not name:
+        return None
+    on_record = _price_on_record(conn, act, name, qty, other["id"], stated=stated)
+    if on_record is not None and on_record.get("basis") != "ledger":
+        # An offer on the table is answered by clerk.check at its price; the ledger's price is only the
+        # asking the player's sum is weighed against (stage 8, F-AI), so a stated sum goes on from here.
         return None
     facts: dict[str, Any] = {"here": here, "act": act, "who": "player", "other": other, "amount_stated": stated}
     out: dict[str, Any] = {"decision": "", "offer": None, "price": 0, "asking": 0, "basis": "", "line": "",

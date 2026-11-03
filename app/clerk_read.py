@@ -85,7 +85,9 @@ _VERBS: tuple[tuple[str, str], ...] = (
     ("buy", r"buy|buying|purchase|purchasing"),
     ("pay", r"pay|paying|settle|settling"),
     ("take", r"take|taking|grab|grabbing|pick\s+up|picking\s+up|pick|picking"),
-    ("use", r"use|using|draw|drawing|wield|wielding|equip|equipping|brandish|brandishing|pull\s+out|pulling\s+out"),
+    ("use", r"use|using|draw|drawing|wield|wielding|equip|equipping|brandish|brandishing|pull\s+out|pulling\s+out|"
+            r"switch\s+on|switching\s+on|turn\s+on|turning\s+on|power\s+up|powering\s+up|fire\s+up|firing\s+up|"
+            r"activate|activating"),
     ("drop", r"drop|dropping|discard|discarding|set\s+down|setting\s+down|put\s+down|putting\s+down|"
              r"toss\s+away|leave\s+behind"),
 )
@@ -96,6 +98,12 @@ _NOUN_USE_RE = re.compile(r"\b(?:the|a|an|my|your|his|her|their|its|our|in|on|of
                           r"upper|lower|good|bad|first|last)\s*$", re.I)
 # "offer to sell", "offer to pay": the inner verb is the act.
 _TO_VERB_RE = re.compile(r"^\s+to\s+" + _ANY_VERB + r"\b", re.I)
+# "offer @A ten caps to buy back my multimeter": a sum offered to buy is the one buy (stage 8, F-AB).
+_TO_BUY_RE = re.compile(r"\bto\s+(?:buy|purchase)\b", re.I)
+# "Deal. Here are twenty caps for X" / "take these twenty caps for X": a sum handed over for a thing (F-AE).
+_HANDED_RE = re.compile(r"^\s*(?:here(?:'s|’s|\s+is|\s+are)(?:\s+(?:your|the))?|take\s+(?:these|this|the|your)|"
+                        r"that's|that\s+is)\s+", re.I)
+_ACCEPT_LEAD_RE = re.compile(r"^\s*(?:deal|done|fine|agreed|alright|all\s+right|ok|okay|very\s+well|sure|yes)\b", re.I)
 # "!" splits only as a mark, never the "!I5" item prefix.
 _CLAUSE_SPLIT_RE = re.compile(r"[,;.?\n]+|!(?=\s|$)|\s+(?:and|then|but)\s+(?=\w)", re.I)
 _ASKED_RE = re.compile(r"\b(?:ask|asks|asking|asked|whether|wonder|wondering)\b", re.I)
@@ -109,7 +117,7 @@ _ME_RE = re.compile(r"\b(?:me|us|myself|ourselves)\b", re.I)
 _DETERMINER = r"(?:the|a|an|some|this|that|these|those|my|her|his|their|its|one\s+of\s+the|whatever|any|another)"
 _STOP = (r"(?:from|to|for|off|out|into|onto|and|with|at|in|on|back|down|up|over|toward|towards|as|so|then|but|"
          r"if|now|please|again|while|before|after|until|she|he|they|it|that|which|who|around|about|away|aside|"
-         r"along|through|across)")
+         r"along|through|across|you|we|i)")
 _WORD = r"[a-z][\w'’-]*"
 _NOUN_PHRASE = r"(?!" + _STOP + r"\b)" + _WORD + r"(?:\s+(?!" + _STOP + r"\b)" + _WORD + r"){0,3}"
 _NOUN_RE = re.compile(
@@ -210,8 +218,10 @@ def amounts_in(text: str, cset: dict[str, Any]) -> list[int]:
 
 
 def held_item_in(text: str, inventory_rows: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """The one held row the text names: a code first (``!I5`` / ``[[I5]]``), then the longest name the
-    engine's matcher finds; None when none."""
+    """The one held row the text names: a code first (``!I5`` / ``[[I5]]``), then, of the rows the engine's
+    matcher finds, the one whose own words the text has (clerk.best_named, stage 8, F-Z): "my rusty
+    multimeter" is the rusty one, not the father's pre-war multimeter that shares its head noun. The head
+    noun alone matches only when a single held row has it; None when none, or when several rows tie."""
     rows = [r for r in inventory_rows or [] if isinstance(r, dict) and int(r.get("quantity") or 1) > 0]
     for m in _ITEM_CODE_RE.finditer(text):
         code = m.group(1).upper()
@@ -228,7 +238,9 @@ def held_item_in(text: str, inventory_rows: list[dict[str, Any]]) -> dict[str, A
             hits.append(row)
     if not hits:
         return None
-    best = max(hits, key=lambda r: len(_bare(str(r.get("name") or ""))))
+    best, _tied = clerk.best_named(text_l, hits, lambda r: str(r.get("name") or ""))
+    if best is None:
+        return None
     return {"name": str(best.get("name") or ""), "code": str(best.get("code") or "") or None, "by": "name"}
 
 
@@ -255,7 +267,8 @@ def _strip_person(text: str, people_here: list[dict[str, Any]] | None) -> str:
 def noun_after(text: str, cset: dict[str, Any], people_here: list[dict[str, Any]] | None = None) -> tuple[str, int] | None:
     """The plain thing a clause names right after its verb ("take the circuit board" -> ("circuit board", 1);
     "buy two ration bars" -> ("ration bars", 2)); None for a pronoun, a sum or a non-thing."""
-    m = _NOUN_RE.match(_strip_person(text, people_here))
+    # "buy back my multimeter", "take back the knife": "back" is the direction, not the thing (F-AB).
+    m = _NOUN_RE.match(re.sub(r"^\s*back\s+", " ", _strip_person(text, people_here), flags=re.I))
     if not m:
         return None
     noun = _norm(m.group("noun")).lower()
@@ -559,8 +572,43 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
     out: list[dict[str, Any]] = []
     seen: set[tuple[Any, ...]] = set()
     dropped: list[dict[str, Any]] = report.setdefault("dropped", []) if isinstance(report, dict) else []
+    previous = ""
     for start, clause in _clauses(text):
         if _QUESTION_RE.search(clause):
+            previous = clause
+            continue
+        first_of_clause = len(out)
+        # A clause with no verb of its own, or led by "here are / take these": the sum is handed over.
+        handed = _handed_sum(clause, previous, cset) if (_HANDED_RE.match(clause) or not _VERB_RE.search(clause)) else None
+        previous = clause
+        if handed:
+            # "Deal. Here are twenty caps for my father's multimeter, @A": a sum handed over for a thing is
+            # a buy of it at that sum from the one named in the line, else who holds it (stage 8, F-AE).
+            amount = amounts_in(clause, cset)[0]
+            named = other_in(clause, people_here, earlier=text[:start], addressed=addressed)
+            if named is None or named.get("kind") == "place":
+                named = other_in(text, people_here, earlier="", addressed=addressed)
+            if named is not None and named.get("kind") == "place":
+                named = None
+            spoken_to = other_in("them", people_here, earlier=text[:start], addressed=addressed)
+            if spoken_to is not None and spoken_to.get("kind") == "place":
+                spoken_to = None
+            wanted = thing_for(handed, cset)
+            if not wanted and _FOR_PRONOUN_RE.search(handed):
+                wanted = _referent(text[:start], named or spoken_to, npc_holdings, open_offers, cset)
+            if not wanted:
+                dropped.append({"act": "buy", "phrase": clause, "why": "a sum handed over for nothing named"})
+                continue
+            # The one the line names, else the one on record as holding the thing, else the one spoken to.
+            other = named or _holder_of(wanted, people_here, npc_holdings) or spoken_to
+            form = _form("buy", {"name": wanted, "code": None}, 1, other, amount,
+                         "code" if (other or {}).get("by") == "code" else "name", clause)
+            key = (form["act"], (form["item"] or {}).get("name"), form["other"], form["amount"])
+            if key not in seen:
+                seen.add(key)
+                out.append(form)
+                if len(out) >= MAX_CANDIDATES:
+                    return out
             continue
         for m in _VERB_RE.finditer(clause):
             act = next(k for k, v in m.groupdict().items() if v)
@@ -574,6 +622,9 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
                 continue  # "give me", "sell me": the other side's act
             is_offer = m.group(0).lower().startswith("offer")
             clause_amounts = amounts_in(clause, cset)
+            if act == "give" and clause_amounts and _TO_BUY_RE.search(after):
+                # "offer @A ten caps to buy back my multimeter": the one buy is the inner verb's (F-AB).
+                continue
             # The line's one sum stands in only when the clause names no number of its own
             # ("hand them to Bisi"; not "pay 50 of it today" after "I owe 200 caps").
             amount = clause_amounts[0] if clause_amounts else (line_sum if not re.search(r"\d", clause) else None)
@@ -689,7 +740,50 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
             out.append(form)
             if len(out) >= MAX_CANDIDATES:
                 return out
+        # A clause moves a thing one way: a sell and a buy of the same thing from one clause is the
+        # verb read twice ("offer ... to buy back"), and the first stands (F-AB).
+        for later in list(out[first_of_clause + 1:]):
+            twin = next((f for f in out[first_of_clause:out.index(later)]
+                         if {f["act"], later["act"]} == {"buy", "sell"} and f.get("item") and later.get("item")
+                         and _same_thing(str(f["item"]["name"]), str(later["item"]["name"]))), None)
+            if twin is not None:
+                dropped.append({"act": later["act"], "phrase": clause,
+                                "why": f"one clause moves the {later['item']['name']} one way: the {twin['act']} stands"})
+                out.remove(later)
     return out
+
+
+def _handed_sum(clause: str, previous: str, cset: dict[str, Any]) -> str | None:
+    """The body of a clause that hands a sum over for a thing with no verb of its own ("Here are twenty caps
+    for the multimeter", "take these ten caps for it", or "twenty caps for the knife" right after "Deal" /
+    "Done" / "Fine"): the text from the sum on, or None (stage 8, F-AE)."""
+    led = _HANDED_RE.match(clause)
+    if not led and not (previous and _ACCEPT_LEAD_RE.match(previous)):
+        return None
+    body = clause[led.end():] if led else clause
+    # The body begins with the sum itself ("twenty caps for ...", "$20 for ..."): "take the board for five caps"
+    # is a take, left to the verb loop.
+    lead = len(body) - len(body.lstrip())
+    if _MONEY_CMD_RE.match(body.lstrip()) is None:
+        try:
+            found = currency.parse_all_amounts(body, cset)
+        except Exception:
+            found = []
+        if not found or int((found[0].get("span") or [-1])[0]) != lead:
+            return None
+    if not _FOR_THING_RE.search(body) and not _FOR_PRONOUN_RE.search(body):
+        return None
+    return body
+
+
+def _holder_of(wanted: str, people_here: list[dict[str, Any]], npc_holdings: dict[str, list[str]] | None) -> dict[str, Any] | None:
+    """The one person here on record as holding the thing, or None (nobody, or more than one)."""
+    found: list[dict[str, Any]] = []
+    for code, names in (npc_holdings or {}).items():
+        if any(_same_thing(wanted, str(n)) for n in names or []):
+            row = next((p for p in people_here or [] if str((p or {}).get("code") or "").upper() == str(code).upper()), {})
+            found.append({"code": str(code).upper(), "name": str(row.get("name") or ""), "kind": "npc", "by": "holding"})
+    return found[0] if len(found) == 1 else None
 
 
 # ---------------------------------------------------------------------------

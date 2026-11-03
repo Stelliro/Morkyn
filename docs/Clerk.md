@@ -215,6 +215,25 @@ Locks and keys (`use` key on door: held? present?), crafting (held parts -> made
    the shown line unchanged. (i) F-R: "seven more caps" / "ten extra caps" read as the plain sum (app.currency's
    filler word). Not touched: the unasked drift move of T07 (the narrator's MOVE applied because the prose showed
    it; `_unasked_unshown_move` drops a move only when it is both unasked and unshown).
+8. **Stage 8a** (the third live run's line-side classes F-Z, F-AB, F-AI, F-AE, F-X, F-AC, F-AD, F-P2;
+   tests/test_clerk_stage3_line.py). (a) F-Z: a held row (and a holding, a ledger row) is matched by its own words,
+   not the longest name sharing a head noun: `clerk.name_match_rank` scores a row against the text (every word of
+   the row present, how many, the bare name as a phrase) and `clerk.best_named` takes the one top row; the head noun
+   alone matches only when a single row has it, a tie is nothing (`clerk_read.held_item_in`, `clerk._pick_match`,
+   the head-noun tiebreak kept last). T08 "sell my rusty multimeter" sells the rusty one, not the father's. (b) F-AB:
+   "offer <sum> to buy (back) X" is the inner verb's one buy of X (`_TO_BUY_RE`; a leading "back" is stripped before
+   the noun), and one clause never yields a sell and a buy of the same thing (the first stands, `dropped` says so).
+   (c) F-AI: a stated sum is the deal's price; the ledger's price is only the asking `propose_price` weighs it
+   against (its gate now stops only on an offer on record), and `clerk.check` takes the stated sum over a ledger
+   basis (`facts["asking"]` keeps the ledger's). T15's hundred caps pay a hundred. (d) F-AE: a sum handed over for a
+   thing with no verb of its own ("Deal. Here are twenty caps for X", "take these ten caps for it", or "<sum> for X"
+   right after deal / done / fine) is a buy of X at that sum (`clerk_read._handed_sum`) from the one the line names,
+   else the one on record as holding it (`_holder_of`), else the one spoken to; with an offer or counter on record it
+   is stage 4's accept. (e) F-X: the noun phrase stops before you / we / I ("the wiring you mentioned" is the wiring).
+   (f) F-AC: a draft op whose name is only a number ("20") is a sum, never a thing (`world._not_a_thing_name`,
+   `inventory_name_is_a_sum`). (g) F-AD: the prose coin reader's guard keys on the clerk having moved coin at all
+   (`_clerk_applied_summary` `coin_acts`), not on the net sum. (h) F-P2: switch on / turn on / power up / fire up /
+   activate are use verbs. 8b (the scene, stock and pricing side) is the other half of the same run.
 
 ## Build order (tests from recorded turns; no 8B runs until Stell says)
 
