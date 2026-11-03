@@ -29362,6 +29362,16 @@ def _clerk_requests_for_line(
         haggle_inputs: dict[str, Any] | None = None
         for i, req in enumerate(requests):
             label = labels[i] if i < len(labels) else {}
+            # The other side on record elsewhere whom the previous scene had with the player (stage 7, F-O),
+            # and a buy of a thing the seller has no holding for that the previous scene showed as their stock
+            # (F-K): one yes/no each over that scene, the record filed on a yes, before any price is answered.
+            if req.get("act") in ("give", "sell", "buy", "pay") and req.get("other") and here:
+                try:
+                    _clerk_reconcile_presence(conn, req, context, chosen, report, here=here, turn=turn)
+                    if req.get("act") == "buy":
+                        _clerk_reconcile_stock(conn, req, context, chosen, report, here=here, turn=turn)
+                except Exception as exc:
+                    turn_ledger.note("clerk", "clerk_reconcile_failed", error=f"{type(exc).__name__}: {exc}"[:200])
             # The player's own price with nothing on record (stage 5): filed as their offer and answered by
             # the engine's haggle check; the record moves in every mode, the purse only on an accept, on mode.
             proposed: dict[str, Any] | None = None
@@ -29499,6 +29509,91 @@ def _clerk_reconcile_take(conn, req: dict[str, Any], context: dict[str, Any], as
     conn.commit()
     turn_ledger.note("clerk", "clerk_take_reconciled", item=name, qty=qty, sentence=shown["sentences"][0][:300],
                      why="the previous scene showed it; filed as the place's holding so the take goes through")
+    return {"item": name, "qty": qty, "sentence": shown["sentences"][0]}
+
+
+def _clerk_reconcile_presence(conn, req: dict[str, Any], context: dict[str, Any], ask: Any, report: dict[str, Any],
+                              *, here: int, turn: int) -> dict[str, Any] | None:
+    """The other side of a pay, give, sell or buy is on record at another place (clerk.check would say
+    clerk_not_here), pre-draft (stage 7, F-O; the mirror of _clerk_reconcile_take): when the previous scene
+    mentions them (clerk_scene.person_shown_before, by name or ``[[code]]``), one yes/no over the sentence(s)
+    that do ("Is Maya here with the player?"); yes files them at the player's place (the same write as
+    "where the player is, the people met are", _place_talked_to_in_scene's talked_to_and_shown_here, done
+    here before the draft) and returns {"code", "name", "from", "sentence"}, noted ``clerk_present_reconciled``.
+    Never mentioned, no, or no answer: None, and the refusal stands."""
+    from app import clerk, clerk_scene
+    from app.interpreter import _ask, yes_no
+
+    code = str(req.get("other") or "").strip().upper()
+    if not code or ask is None or not here or str(req.get("who") or "player") != "player":
+        return None
+    npc = clerk._npc_by_code(conn, code)
+    if npc is None:
+        return None
+    where = int(npc["location_id"] or 0)
+    if where == here:
+        return None
+    if int(clerk._row_get(npc, "dead", 0) or 0) or int(clerk._row_get(npc, "died_turn", 0) or 0):
+        return None
+    name = str(npc["name"] or "").strip() or code
+    shown = clerk_scene.person_shown_before(_clerk_last_narration(context), name, code)
+    if not shown:
+        return None
+    reply = _ask(ask, report, "clerk_present_shown", clerk_scene.present_ask_text(name, shown["passage"]))
+    answer = yes_no(reply)
+    if answer is not True:
+        turn_ledger.note("clerk", "clerk_present_not_shown", name=name, code=code, answer=answer,
+                         sentence=shown["sentences"][0][:300])
+        return None
+    conn.execute("UPDATE npcs SET location_id = ? WHERE id = ?", (int(here), int(npc["id"])))
+    conn.commit()
+    turn_ledger.note("clerk", "clerk_present_reconciled", name=name, code=code, from_place=where, place=int(here),
+                     sentence=shown["sentences"][0][:300],
+                     why="the previous scene had them with the player; filed at the player's place so the move goes through")
+    return {"code": code, "name": name, "from": where, "sentence": shown["sentences"][0]}
+
+
+def _clerk_reconcile_stock(conn, req: dict[str, Any], context: dict[str, Any], ask: Any, report: dict[str, Any],
+                           *, here: int, turn: int) -> dict[str, Any] | None:
+    """A buy of a thing the seller has no holding for (clerk.propose_price / check would say clerk_not_held),
+    pre-draft (stage 7, F-K; the buy-side mirror of _clerk_reconcile_take): when the previous scene names the
+    thing (clerk_scene.shown_before), one yes/no over the sentence(s) that do ("Does Maya have rusted pipes to
+    sell here?"); yes files it as the seller's holding (clerk.hold, a record in every mode) and returns
+    {"item", "qty", "sentence"}, noted ``clerk_stock_reconciled``, and the request goes on into the price
+    answer. Never mentioned, no, or no answer: None, and the refusal stands."""
+    from app import clerk, clerk_scene
+    from app.interpreter import _ask, yes_no
+
+    if str(req.get("act") or "") != "buy":
+        return None
+    code = str(req.get("other") or "").strip().upper()
+    item = req.get("item") if isinstance(req.get("item"), dict) else None
+    name = str((item or {}).get("name") or "").strip()
+    if not code or not name or ask is None or not here:
+        return None
+    npc = clerk._npc_by_code(conn, code)
+    if npc is None or int(npc["location_id"] or 0) != here:
+        return None
+    if int(clerk._row_get(npc, "dead", 0) or 0) or int(clerk._row_get(npc, "died_turn", 0) or 0):
+        return None
+    if clerk.holding_row(conn, "npc", int(npc["id"]), name) is not None:
+        return None
+    shown = clerk_scene.shown_before(_clerk_last_narration(context), name)
+    if not shown:
+        return None
+    seller = str(npc["name"] or "").strip() or code
+    reply = _ask(ask, report, "clerk_stock_shown", clerk_scene.stock_ask_text(seller, name, shown["passage"]))
+    answer = yes_no(reply)
+    if answer is not True:
+        turn_ledger.note("clerk", "clerk_stock_not_shown", item=name, seller=seller, answer=answer,
+                         sentence=shown["sentences"][0][:300])
+        return None
+    qty = max(1, int((item or {}).get("qty") or 1))
+    clerk.hold(conn, "npc", int(npc["id"]), name, qty, turn)
+    conn.commit()
+    turn_ledger.note("clerk", "clerk_stock_reconciled", item=name, qty=qty, seller=seller, code=code,
+                     sentence=shown["sentences"][0][:300],
+                     why="the previous scene showed it as their stock; filed as their holding so the buy is answered")
     return {"item": name, "qty": qty, "sentence": shown["sentences"][0]}
 
 
@@ -29664,24 +29759,33 @@ def _clerk_scene_read(conn, result: dict[str, Any], narration: str, player_input
     else:
         turn_ledger.note("clerk", "clerk_scene_none", mode=mode, candidates=report.get("candidates") or [],
                          asks=len(report.get("asks") or []), dropped=report.get("dropped") or [])
+    # The regex cues' finds and the list ask's alike (stage 7, F-J: T01's multi-tool was filed by the list and
+    # granted by the draft's own op, on the ground and in the pack at once).
     finds = [str(f.get("item") or "") for f in filed
-             if f.get("what") == "holding" and str(f.get("owner") or "").startswith("place:") and f.get("by") == "find"]
+             if f.get("what") == "holding" and str(f.get("owner") or "").startswith("place:")
+             and f.get("by") in ("find", clerk_scene.FIND_LIST)]
     return {"mode": mode, "proposals": proposals, "filed": filed, "place_finds": finds, "asks": report.get("asks") or []}
 
 
 def _skip_finds_the_clerk_filed(inv_changes: list[dict[str, Any]], finds: list[str]) -> list[dict[str, Any]]:
     """On mode, stage 3: a searched find the clerk filed as the place's holding is not also granted from the
-    prose (_grant_shown_takes' shown_freed gains); it is taken when the player's line takes it."""
+    prose; it is taken when the player's line takes it. Every draft gain of that name goes, whatever wrote it
+    (the draft's own op as much as _grant_shown_takes' shown_freed: stage 7, F-J)."""
     if not finds:
         return inv_changes
     kept: list[dict[str, Any]] = []
     for change in inv_changes:
         name = str((change or {}).get("name") or "").lower()
-        if (change or {}).get("source") == "shown_freed" and name and any(
+        try:
+            delta = int(_float((change or {}).get("quantity_delta"), 0))
+        except (TypeError, ValueError):
+            delta = 0
+        gain = delta > 0 or (delta == 0 and str((change or {}).get("quantity_band") or "").strip() != "")
+        if gain and name and any(
             _sentence_mentions_item(name, f.lower(), _item_name_tokens(f.lower()))
             or _sentence_mentions_item(f.lower(), name, _item_name_tokens(name)) for f in finds if f
         ):
-            turn_ledger.note("clerk", "clerk_find_filed", item=name,
+            turn_ledger.note("clerk", "clerk_find_filed", item=name, source=str((change or {}).get("source") or "op"),
                              why="filed as the place's holding; it is taken when the player's line takes it")
             continue
         kept.append(change)

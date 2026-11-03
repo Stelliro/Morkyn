@@ -47,7 +47,7 @@ _USE = (r"draw(?:s|ing|n)?|drew|rais(?:e|es|ed|ing)|level(?:s|led|ed|ling|ing)?|
         r"pull(?:s|ed|ing)?|tak(?:e|es|ing)|took|h(?:o|e)ld(?:s|ing)?|clutch(?:es|ed|ing)?|brandish(?:es|ed|ing)?|"
         r"in\s+(?:your|one|each)\s+hand|unsheath(?:e|es|ed|ing)|unsling(?:s|ing)?|unslung|cock(?:s|ed|ing)?|"
         r"light(?:s|ed|ing)?|lit|us(?:e|es|ed|ing)|fir(?:e|es|ed|ing)|shoot(?:s|ing)?|shot|stab(?:s|bed|bing)?|"
-        r"strik(?:e|es|ing)|struck|thrust(?:s|ing)?")
+        r"strik(?:e|es|ing)|struck|thrust(?:s|ing)?|sweep(?:s|ing)?|swept")
 _DROP = (r"drop(?:s|ped|ping)?|set(?:s|ting)?\s+(?:it\s+|them\s+)?down|put(?:s|ting)?\s+(?:it\s+|them\s+)?down|"
          r"leav(?:e|es|ing)|left|discard(?:s|ed|ing)?|toss(?:es|ed|ing)?|let(?:s|ting)?\s+(?:it|them)?\s*go|"
          r"abandon(?:s|ed|ing)?|lay(?:s|ing)?\s+(?:it\s+|them\s+)?(?:down|aside)|laid|cast(?:s|ing)?\s+aside")
@@ -71,14 +71,23 @@ _REFUSES_RE = re.compile(
     r"wants?\s+nothing|not\s+for\s+sale|can['’]t\s+(?:take|accept)|cannot\s+(?:take|accept))",
     re.I,
 )
-# The draft showing the lack the engine refused on ("no rope", "empty hands", "nothing to give").
+# The draft showing the lack the engine refused on ("no rope", "empty hands", "nothing to give"). "empty"
+# counts only as empty hands, pockets, purse or pouch (stage 7, F-Q: "The street is empty" showed a refused pay).
 _LACK_RE = re.compile(
-    r"\b(?:no|without|lack\w*|nothing|empty|don['’]t\s+have|do\s+not\s+have|haven['’]t|have\s+not|not\s+(?:got|have|carrying)|"
+    r"\b(?:no|without|lack\w*|nothing|empty(?:-|\s+)(?:hand(?:s|ed)?|pockets?|purse|pouch|pack|wallet|bag)|"
+    r"(?:hands?|pockets?|purse|pouch|pack|wallet|bag)\s+(?:is|are|was|were)\s+empty|"
+    r"don['’]t\s+have|do\s+not\s+have|haven['’]t|have\s+not|not\s+(?:got|have|carrying)|"
     r"isn['’]t|aren['’]t|nowhere|none|short\s+of|can['’]t\s+(?:pay|afford)|cannot\s+(?:pay|afford)|not\s+enough|"
     r"too\s+(?:few|little)|come\s+up\s+short|not\s+here|gone|missing)\b",
     re.I,
 )
-_EMPTY_HANDS_RE = re.compile(r"\b(?:empty(?:-|\s+)hand(?:s|ed)?|nothing\s+to\s+(?:give|hand|sell|offer|pay|take)|have\s+nothing)\b", re.I)
+_EMPTY_HANDS_RE = re.compile(
+    r"\b(?:empty(?:-|\s+)(?:hand(?:s|ed)?|pockets?|purse|pouch)|(?:hands?|pockets?|purse|pouch)\s+(?:is|are|was|were)\s+empty|"
+    r"nothing\s+to\s+(?:give|hand|sell|offer|pay|take)|have\s+nothing)\b",
+    re.I,
+)
+# A coin named without a sum ("no caps on you", "your purse is empty"): the lack of a pure payment.
+_COIN_GENERIC_RE = re.compile(r"\b(?:coins?|coinage|money|cash|purse|pouch|funds|payment|change)\b", re.I)
 _PRONOUN_OTHER_RE = re.compile(r"\b(?:he|she|they|him|her|them|his|their)\b", re.I)
 _CODE_RE = re.compile(r"\[\[([A-Z]{1,3}|L\d{1,6})\]\]")
 
@@ -135,6 +144,9 @@ _REFUSALS: dict[str, tuple[str, ...]] = {
     "not_held_drop": ("You have no {I} to set down.", "You carry no {I}."),
     "not_held_use": ("You have no {I} to hand.", "There is no {I} on you.", "You carry no {I}."),
     "not_held_take": ("There is no {I} here to take.", "No {I} is here for the taking.", "Nothing here is a {I}."),
+    # A buy refused for the seller's want of it (stage 7, F-L): the other side is the one without it.
+    "not_held_buy": ("{O} has no {I} to sell.", "{O} has no {I} on offer.", "There are no {I} here to buy from {O}."),
+    "not_held_buy_nobody": ("There are no {I} here to buy.", "No {I} is on offer here."),
     "not_here_other": ("{O} is not here.", "{O} is nowhere in reach.", "There is no {O} here to deal with."),
     "not_here_nobody": ("There is no one here to hand it to.", "Nobody is here to take it.", "No one is here for that."),
     "cannot_pay": ("You do not have {C} to pay.", "Your purse falls short of {C}.", "{C} is more than you carry."),
@@ -209,8 +221,11 @@ def line_for(request: dict[str, Any], verdict_or_applied: dict[str, Any] | None,
         return _pick(_POOLS[act], seed).format(O=other, I=item, C=coins)
     reason = str(verdict.get("reason") or "")
     if reason == clerk.NOT_HELD:
-        key = "not_held_take" if act == "take" else "not_held_sell" if act == "sell" else "not_held_drop" if act == "drop" \
-            else "not_held_use" if act == "use" else "not_held_give"
+        if act == "buy":
+            key = "not_held_buy" if other else "not_held_buy_nobody"
+        else:
+            key = "not_held_take" if act == "take" else "not_held_sell" if act == "sell" else "not_held_drop" if act == "drop" \
+                else "not_held_use" if act == "use" else "not_held_give"
         return _pick(_REFUSALS[key], seed).format(I=item or "such thing", O=other, C=coins) if (item or act != "take") else ""
     if reason == clerk.NOT_HERE:
         if other:
@@ -310,6 +325,29 @@ def read(text: str, request: dict[str, Any], line: str, *, records: dict[str, An
     def names_item(s: str) -> bool:
         return bool(item_l) and _mentions(s.lower(), item_l)
 
+    coin_words = [w for w in currency.coin_words(money) if w]
+
+    def names_coin(s: str) -> bool:
+        low = s.lower()
+        return bool(_COIN_GENERIC_RE.search(low)) or any(
+            re.search(r"(?<![\w'])" + re.escape(w.lower()) + r"(?![\w])", low) for w in coin_words)
+
+    def carries(s: str) -> bool:
+        # A sentence still about the deal: the item, the other side, a sum, or the other side's answer.
+        return names_item(s) or bool((code or words) and _names_other(s, code, words)) or bool(_sums_in(s, money)) \
+            or bool(_REFUSES_RE.search(s))
+
+    def shows_lack(s: str) -> bool:
+        # The lack the engine refused on: for a thing, the sentence names it; for a pure payment (no item,
+        # stage 7 F-Q), it names the other side or a coin; "empty hands" says it on its own.
+        if _EMPTY_HANDS_RE.search(s):
+            return True
+        if not _LACK_RE.search(s):
+            return False
+        if item_l:
+            return names_item(s)
+        return bool((code or words) and _names_other(s, code, words)) or names_coin(s)
+
     def names_other(i: int) -> bool:
         s = every[i][2]
         if not needs_other:
@@ -338,10 +376,10 @@ def read(text: str, request: dict[str, Any], line: str, *, records: dict[str, An
             i = shows[0]
             return {"state": "contradicted", "action": "inserted", "after": every[i][1], "where": "passage",
                     "sentences": [every[i][2]]}
-        lack = next((u for u in every if (_LACK_RE.search(u[2]) and (names_item(u[2]) or not item_l)) or _EMPTY_HANDS_RE.search(u[2])), None)
+        lack = next((u for u in every if shows_lack(u[2])), None)
         if lack is not None:
             return {"state": "shown", "action": None, "where": "lack", "sentence": lack[2]}
-        return _unshown_at(every, body, names_item, code, words)
+        return _unshown_at(every, body, names_item, code, words, carries)
     if shows:
         # The last showing sentence decides; what sits beside it may contradict.
         i = shows[-1]
@@ -363,15 +401,25 @@ def read(text: str, request: dict[str, Any], line: str, *, records: dict[str, An
             return {"state": "contradicted", "action": "inserted", "after": span_end, "where": "passage",
                     "why": contradiction, "sentences": [sent] + ([following] if span_end != every[i][1] else [])}
         return {"state": "shown", "action": None, "where": "shown", "sentence": sent}
-    return _unshown_at(every, body, names_item, code, words)
+    return _unshown_at(every, body, names_item, code, words, carries)
 
 
-def _unshown_at(every: list[tuple[int, int, str]], body: str, names_item: Any, code: str, words: list[str]) -> dict[str, Any]:
+def _unshown_at(every: list[tuple[int, int, str]], body: str, names_item: Any, code: str, words: list[str],
+                carries: Any = None) -> dict[str, Any]:
     from app.interpreter import _hook
 
-    named = next((u for u in every if (names_item(u[2]) or (code or words) and _names_other(u[2], code, words)) and not _hook(u[2])), None)
+    named = next((i for i, u in enumerate(every) if (names_item(u[2]) or (code or words) and _names_other(u[2], code, words))
+                  and not _hook(u[2])), None)
     if named is not None:
-        return {"state": "unshown", "action": "inserted", "after": named[1], "where": "target"}
+        # The line lands at the end of the deal's passage, not after its first mention (stage 7, F-N: T07's
+        # "has the multi-tool now" went in before the player's own asking and the seller's weighing of it):
+        # the sentences after the target in the same paragraph that still carry the deal are kept before it.
+        end = named
+        while carries is not None and end + 1 < len(every) and "\n\n" not in body[every[end][1]:every[end + 1][0]] \
+                and carries(every[end + 1][2]) and not _hook(every[end + 1][2]):
+            end += 1
+        return {"state": "unshown", "action": "inserted", "after": every[end][1],
+                "where": "target" if end == named else "passage"}
     at = _player_act_at(every)
     if at is not None:
         return {"state": "unshown", "action": "inserted", "after": at, "where": "act"}

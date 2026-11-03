@@ -207,7 +207,10 @@ _ACCEPT_PHRASES_RE = re.compile(r"\b(?:i(?:'| wi)ll take it|i(?:'| wi)ll pay|i a
 _ACCEPT_BARE_RE = re.compile(r"\b(?:deal|done|agreed)\b", re.I)
 ACCEPT_BARE_MAX_WORDS = 6
 _DECLINE_WORDS_RE = re.compile(
-    r"\b(?:no deal|too much|too dear|i(?:'| wi)ll pass|not today|keep it|no thanks|no thank you|forget it)\b", re.I
+    r"\b(?:no deal|too much|too dear|too steep|too high|i(?:'| wi)ll pass|not today|keep it|no thanks|no thank you|forget it|"
+    r"not interested|don['’]t want (?:it|that|them|one|any)|do not want (?:it|that|them|one|any)|"
+    r"won['’]t (?:take|buy|pay) (?:it|that|them))\b|^\s*no\b\s*[,.!;:]",
+    re.I,
 )
 _APPRAISE_RE = re.compile(r"\b(?:apprais\w*|inspect\w*|worth|examine\w*|look\w* (?:it )?over)\b", re.I)
 
@@ -1427,10 +1430,12 @@ def answer_from_line(open_rows: list[dict], line: str, *, cset: dict) -> dict[st
     """{"offer_id", "action": accept | decline | haggle, "bid"} for a typed answer, or None.
 
     The row is the one local_intel.typed_offer_choice picks (the line names its item, or it is the only
-    open offer). Decline words are read first, then an amount under the price on the table is a haggle
-    bid, then accept words; an amount at or above the price is an accept. A bare "deal", "done" or
-    "agreed" only accepts when the line is not a question and is short (ACCEPT_BARE_MAX_WORDS words at
-    most), names the item or names a coin; the longer accept phrases accept wherever they stand.
+    open offer). A sum under the price on the table is a haggle bid, refusal words beside it or not
+    ("Twenty is too much. I offer ten caps for the steel" bids ten: clerk-stage2 F-M); a decline is
+    refusal words with no new sum; then accept words; an amount at or above the price is an accept. A
+    bare "deal", "done" or "agreed" only accepts when the line is not a question and is short
+    (ACCEPT_BARE_MAX_WORDS words at most), names the item or names a coin; the longer accept phrases
+    accept wherever they stand.
     """
     text = strip_negated_clauses(str(line or ""))
     if not text.strip():
@@ -1439,13 +1444,13 @@ def answer_from_line(open_rows: list[dict], line: str, *, cset: dict) -> dict[st
     if row is None:
         return None
     on_table = _int(row.get("counter_price")) or _int(row.get("total_price"))
+    found = currency.parse_amount(text, cset)
+    units = _int(found.get("units")) if found else 0
+    if units > 0 and units < on_table:
+        return {"offer_id": _int(row.get("id")), "action": "haggle", "bid": units}
     if _DECLINE_WORDS_RE.search(text):
         return {"offer_id": _int(row.get("id")), "action": "decline", "bid": None}
-    found = currency.parse_amount(text, cset)
-    if found and _int(found.get("units")) > 0:
-        units = _int(found.get("units"))
-        if units < on_table:
-            return {"offer_id": _int(row.get("id")), "action": "haggle", "bid": units}
+    if units > 0:
         return {"offer_id": _int(row.get("id")), "action": "accept", "bid": None}
     if _ACCEPT_PHRASES_RE.search(text):
         return {"offer_id": _int(row.get("id")), "action": "accept", "bid": None}

@@ -191,6 +191,30 @@ Locks and keys (`use` key on door: held? present?), crafting (held parts -> made
    / `check` as normal, noted `clerk_take_reconciled` (item, qty, sentence); no is noted `clerk_take_not_shown`
    and never mentioned is silent, and in both the refusal stands as before. The line's own "from the blanket" is
    a source, not the thing: the previous scene decides.
+7. **Stage 7** (the second live run's F-J to F-R, docs/showcase/clerk-stage2-findings-2026-11-03.md;
+   tests/test_clerk_stage2.py). (a) F-J: every draft gain of a find the clerk filed this turn, by the cues or the
+   list, is dropped (`_skip_finds_the_clerk_filed`, `clerk_find_filed`), whatever wrote it; the holding stays for
+   the next line's take. (b) F-O / F-K, the mirrors of stage 6's reconcile, pre-draft and before any price is
+   answered: the other side of a pay / give / sell / buy on record at another place whom the previous scene
+   mentions gets one yes/no over its last sentences naming them ("Is Maya here with the player?",
+   `clerk_scene.person_shown_before` / `present_ask_text`); yes files them at the player's place
+   (`_clerk_reconcile_presence`, `clerk_present_reconciled`); a buy of a thing the seller has no holding for that
+   the previous scene names gets one ("Does Maya have rusted pipes to sell here?", `stock_ask_text`); yes files
+   `clerk.hold(npc, ...)` and the request goes on into stage 5's price answer (`_clerk_reconcile_stock`,
+   `clerk_stock_reconciled`); no or never mentioned leaves the refusal as it was. (c) F-M: a sum under the price
+   on the table is a haggle bid with or without refusal words; a decline is refusal words (now including a leading
+   "No," and "not interested") with no new sum (`trade.answer_from_line`). (d) F-L: a refused buy's line names the
+   seller (`not_held_buy`: "Maya [[A]] has no pieces of junk metal to sell."). (e) F-N: an unshown line lands at the
+   end of the deal's passage in the paragraph of its first mention (the sentences after it that still name the
+   item, the other side, a sum or an answer), `where: passage`. (f) F-Q: a refused form with no item is shown
+   only by a lack naming the other side or a coin; "empty" is a lack only of hands, pockets, purse or pouch.
+   (g) F-P: the list ask runs only on a search-class line (`clerk_scene.is_search_line`: search, rummage, look
+   around / through, go through, check / open the drawer...), the regex cues keep their gate; "take out / pull
+   out / draw <held>" is a `use`. (h) F-G2: a person bound by a kind word to a row the line never named is asked
+   about in the line's own words ("buy a cigarette from the man in the doorway", `clerk_read.described_person`),
+   the shown line unchanged. (i) F-R: "seven more caps" / "ten extra caps" read as the plain sum (app.currency's
+   filler word). Not touched: the unasked drift move of T07 (the narrator's MOVE applied because the prose showed
+   it; `_unasked_unshown_move` drops a move only when it is both unasked and unshown).
 
 ## Build order (tests from recorded turns; no 8B runs until Stell says)
 

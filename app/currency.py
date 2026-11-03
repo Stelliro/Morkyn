@@ -763,6 +763,8 @@ _AMOUNT_RE = r"(?:\d{1,3}(?:,\d{3})+|\d{1,7}(?:\.\d{1,2})?|" + _COMPOUND_AMOUNT 
 # ("1,234,567 credits" is never read from its second group).
 _START_RE = r"(?<![\w$-])(?<!\d,)"
 _JOIN_RE = r"(?:\s*,\s*and\s+|\s*,\s*|\s+and\s+)"
+# A word that may sit between the number and the coin word without changing the sum.
+_FILLER_RE = r"(?:(?:more|extra|further|additional|whole|full)\s+)?"
 
 
 def _amount_value(text: str) -> Decimal | None:
@@ -781,8 +783,10 @@ def _amount_value(text: str) -> Decimal | None:
 
 def _compiled(cset: dict[str, Any]) -> tuple[re.Pattern[str], re.Pattern[str], re.Pattern[str] | None]:
     words = coin_pattern(cset)
-    first = re.compile(_START_RE + r"(?P<n>" + _AMOUNT_RE + r")\s+(?P<w>" + words + r")", re.I)
-    more = re.compile(_JOIN_RE + r"(?P<n>" + _AMOUNT_RE + r")\s+(?P<w>" + words + r")", re.I)
+    # "seven more caps", "ten extra caps" are the plain sum (clerk-stage2 F-R: T11's payment built nothing);
+    # "another five caps" already reads from "five".
+    first = re.compile(_START_RE + r"(?P<n>" + _AMOUNT_RE + r")\s+" + _FILLER_RE + r"(?P<w>" + words + r")", re.I)
+    more = re.compile(_JOIN_RE + r"(?P<n>" + _AMOUNT_RE + r")\s+" + _FILLER_RE + r"(?P<w>" + words + r")", re.I)
     symbol = None
     if cset.get("decimal") and cset.get("symbol"):
         symbol = re.compile(

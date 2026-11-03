@@ -28,6 +28,12 @@ determiner, is never a thing.
 ``shown_before`` (stage1 F-C) is the pre-draft side: the sentences of the previous scene that name
 a thing the player's line takes, and the one yes/no over them (``shown_ask_text``); world's
 ``_clerk_reconcile_take`` files the holding on a yes so the take goes through instead of refused.
+Stage 7 (clerk-stage2) adds its two mirrors: ``person_shown_before`` / ``present_ask_text`` (F-O: the other
+side of a pay or trade is on record elsewhere; the previous scene has them with the player) and
+``stock_ask_text`` (F-K: a buy of a thing the seller has no holding for; the previous scene showed their
+stock). The list ask runs only on a search-class line (``_LIST_SEARCH_RE``: search, rummage, look around,
+go through, check the drawer), never on a handling line ("take out", "pull", "reach": F-P filed a
+bystander's cigarette as a holding of the street); the regex cues keep ``_SEARCHED_RE``.
 
 ``proposals_from_scene`` is pure (no database); ``file_proposals`` writes the records. Tests set
 ASK_OVERRIDE[0]; the game leaves it None.
@@ -121,6 +127,22 @@ _SEARCHED_RE = re.compile(
     r"pick\w*|grab\w*|find|finds|pull\w*|tug\w*|pry\w*|gather\w*|collect\w*|loot\w*|scoop\w*|reach\w*|feel\w*|prob\w*|"
     r"root\w*|hunt\w*|scour\w*|inspect\w*|peer\w*|pok\w*|lift\w*|turn\w*\s+over|open\w*|sweep\w*|salvag\w*|retriev\w*|"
     r"snatch\w*|pocket\w*|recover\w*)\b",
+    re.I,
+)
+# The search-class line the list ask runs on (stage 7, F-P): a search of the place, never a handling of a thing.
+_CONTAINER = (r"(?:drawer|crate|box|chest|cupboard|cabinet|shelf|shelves|pile|heap|rubble|debris|wreck|wreckage|corner|"
+              r"room|floor|ground|counter|table|bench|stall|bag|pack|sack|pouch|locker|trunk|desk|bin|barrel|cask|body|"
+              r"corpse|pocket|pockets|car|truck|vehicle|ruin|ruins|shed|hut|tent|cart|wagon|nook|alcove|vault|safe|"
+              r"cache|stash|bundle|bag|basket|bucket|jar|tin|can|case|footlocker|cupboards|drawers|boxes|crates|"
+              r"shelving|rack|racks|remains|wreck|hold|cargo|area|place|site|stalls|market|lot|yard|floorboards|"
+              r"glovebox|dashboard|backpack|satchel|clothes|coat|jacket|belongings|supplies|stock|wares|goods|"
+              r"inventory|tunnel|cellar|basement|attic|loft|ditch|gutter|grave|mound|nest|den|lair|camp|campsite)s?")
+_LIST_SEARCH_RE = re.compile(
+    r"\b(?:search\w*|rummag\w*|dig\w*|sift\w*|comb\w*|forag\w*|scaveng\w*|scour\w*|loot\w*|ransack\w*|"
+    r"look\w*\s+(?:around|about|through|for|over|under|behind|inside|in)\b|"
+    r"(?:go|goes|going|went|sort\w*|root\w*|rifl\w*|pick\w*|hunt\w*)\s+through\b|"
+    r"(?:check\w*|examin\w*|inspect\w*|open\w*|empty\w*|turn\w*\s+out|turn\w*\s+over)\s+"
+    r"(?:the|a|an|its|his|her|their|this|that|each|every|those|these|my|our|some|any)?\s*(?:[\w'’-]+\s+){0,2}?" + _CONTAINER + r"\b)",
     re.I,
 )
 # Scenery the find patterns may land on: never a thing to carry.
@@ -492,6 +514,50 @@ def shown_ask_text(item_name: str, passage: str) -> str:
     return f"Read this.\n\n{passage}\n\nIs there {article} {name} here the player could pick up? Answer yes or no."
 
 
+def is_search_line(line: str) -> bool:
+    """Does the player's line search the place (the list ask's gate, stage 7 F-P)? Search, rummage, dig, sift,
+    comb, forage, scavenge, scour, loot, "look around / through / for", "go / sort through", "check / examine /
+    inspect / open the <container or place thing>"; never take, pick up, grab, pull, draw, take out, reach."""
+    text = _norm(line)
+    if not text:
+        return False
+    from app.prose_state import strip_negated_clauses
+
+    return bool(_LIST_SEARCH_RE.search(strip_negated_clauses(text)))
+
+
+def person_shown_before(narration: str, name: str, code: str = "", limit: int = 3) -> dict[str, Any] | None:
+    """Does the previous scene mention this person (stage 7, F-O)? By the ``[[code]]`` tag or a word of the name,
+    read as _named_person reads the line. {"passage": the sentence(s) as the model sees them, plain;
+    "sentences": them as written} for the first ``limit`` sentences that do, else None. Pure."""
+    words = [w.lower() for w in clerk_read._name_words(str(name or ""))]
+    tag = f"[[{str(code or '').strip().upper()}]]" if str(code or "").strip() else ""
+    if not words and not tag:
+        return None
+    hits: list[str] = []
+    for _s, _e, sent in _sentences(str(narration or "")):
+        low = sent.lower()
+        if (tag and tag in sent) or str(name or "").lower() in low or any(
+            re.search(r"(?<![\w'])" + re.escape(w) + r"(?![\w])", low) for w in words
+        ):
+            hits.append(_norm(sent))
+    if not hits:
+        return None
+    hits = hits[-limit:]  # the scene's end decides where they stand
+    return {"passage": _plain(" ".join(hits)), "sentences": hits}
+
+
+def present_ask_text(name: str, passage: str) -> str:
+    """The one yes/no of a person the previous scene had with the player (stage 7, F-O), in the plain shape."""
+    return f"Read this.\n\n{passage}\n\nIs {_norm(name)} here with the player? Answer yes or no."
+
+
+def stock_ask_text(name: str, item_name: str, passage: str) -> str:
+    """The one yes/no of a seller's stock the previous scene showed (stage 7, F-K), in the plain shape."""
+    thing = clerk_read._bare(str(item_name or ""))
+    return f"Read this.\n\n{passage}\n\nDoes {_norm(name)} have {thing} to sell here? Answer yes or no."
+
+
 def held_by_other(narration: str, item_name: str, people_here: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Does the scene show this thing in someone else's hands, not given to the player? The first sentence where
     a third-person subject holds up / lifts / shows you the thing with no hand-over aimed at you:
@@ -642,7 +708,7 @@ def proposals_from_scene(
     # that the regex path did not find are filed as the place's holdings with no further ask. It counts
     # toward the ask cap like any other.
     line = _norm(player_line)
-    if every and ask is not None and line and _SEARCHED_RE.search(line):
+    if every and ask is not None and line and is_search_line(line):
         found_already = [str(c.get("item") or "") for c in candidates if c.get("kind") == "holding" and c.get("by") == "find"]
         if asked >= MAX_ASKS:
             report["list"] = {"asked": False, "why": "ask cap", "answers": [], "kept": [], "dropped": []}

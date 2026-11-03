@@ -48,6 +48,12 @@ caps" with no Bisi on the roster) builds no candidate against the one addressed
 person or an open offer with them; with nothing to bind there is no request, and "offer" never
 builds a bare pay. A retraction ("no wait", "scratch that") cancels the clause before it.
 
+Stage 7 (clerk-stage2 F-G2, F-P, F-R): a person the line describes rather than names ("the man in the
+doorway" bound to the unnamed row ``Man 1`` by its kind word) is asked about in the line's own words
+("buy a cigarette from the man in the doorway"), never by the row's name; the shown line is left as it
+is. "take out / pull out / draw <held thing>" is a ``use`` of it, not a take. "seven more caps" is the
+plain sum (app.currency reads the filler word).
+
 Stage 4: an open offer at the player's place is answered first (trade.answer_from_line over the
 clauses that commit, never a question or an "I ask whether"): an accept is the offer's own form
 (``offer_id`` set, the price on the table, one ask); a decline or a haggle bid is left in
@@ -79,7 +85,7 @@ _VERBS: tuple[tuple[str, str], ...] = (
     ("buy", r"buy|buying|purchase|purchasing"),
     ("pay", r"pay|paying|settle|settling"),
     ("take", r"take|taking|grab|grabbing|pick\s+up|picking\s+up|pick|picking"),
-    ("use", r"use|using|draw|drawing|wield|wielding|equip|equipping|brandish|brandishing"),
+    ("use", r"use|using|draw|drawing|wield|wielding|equip|equipping|brandish|brandishing|pull\s+out|pulling\s+out"),
     ("drop", r"drop|dropping|discard|discarding|set\s+down|setting\s+down|put\s+down|putting\s+down|"
              r"toss\s+away|leave\s+behind"),
 )
@@ -124,6 +130,12 @@ _OBJECT_NAME_RES = (
     re.compile(r"\b(?:to|from|with)\s+(?P<name>[A-Z][\w'’-]+)"),
 )
 _NOT_A_NAME = {"I", "I'm", "I'll", "I'd", "I've"}
+# "take out my multimeter": a held thing brought out is in hand (use), not taken from the place (stage 7, F-P).
+_TAKE_OUT_RE = re.compile(r"^\s+out\b", re.I)
+# The line's own words for a person it describes (stage 7, F-G2): a determiner, up to two describing words,
+# the kind word the row matched on, and one "in / at / by the <place>" phrase after it.
+_DESCRIBED_DET = r"(?:the|a|an|this|that|some|one|my|his|her|their|our|your)"
+_DESCRIBED_PREP = r"(?:in|at|by|on|near|behind|beside|under|outside|inside|across|from|of|with|over|against|beyond)"
 # The codes an ask's line shows as names (shown_line): the gap before is kept or dropped with the code.
 _SHOWN_NPC_RE = re.compile(r"(?P<gap>\s*)(?:@|\[\[)(?P<code>[A-Z]{1,3})(?:\]\])?(?![\w])", re.I)
 _SHOWN_ITEM_RE = re.compile(r"(?P<gap>\s*)(?:!|\[\[)(?P<code>I\d{1,6})(?:\]\])?(?![\w])", re.I)
@@ -270,24 +282,48 @@ def _name_words(name: str) -> list[str]:
 
 
 def _named_person(text_l: str, people: list[dict[str, Any]]) -> dict[str, Any] | None:
-    hits: list[tuple[int, dict[str, Any]]] = []
+    hits: list[tuple[int, dict[str, Any], str]] = []
     for p in people:
         name = str(p.get("name") or "")
         words = _name_words(name)
         if not words:
             continue
         if name.lower() in text_l:
-            hits.append((len(name), p))
+            hits.append((len(name), p, ""))
             continue
         for w in words:
             if re.search(r"(?<![\w'])" + re.escape(w.lower()) + r"(?![\w])", text_l):
-                hits.append((len(w), p))
+                hits.append((len(w), p, w))
                 break
     if not hits:
         return None
     hits.sort(key=lambda h: -h[0])
-    best = hits[0][1]
-    return {"code": str(best.get("code") or "").upper(), "name": str(best.get("name") or ""), "kind": "npc"}
+    best, word = hits[0][1], hits[0][2]
+    out = {"code": str(best.get("code") or "").upper(), "name": str(best.get("name") or ""), "kind": "npc"}
+    if word:
+        # Matched on one word of the name ("man" of "Man 1", "Tomas" of "Tomas Lambert"), not the whole name.
+        out["matched_word"] = word
+    return out
+
+
+def described_person(text: str, word: str, cset: dict[str, Any]) -> str | None:
+    """The line's own words for a person it describes by a kind word (stage 7, F-G2): "the man in the doorway"
+    from "offer the man in the doorway three caps"; "the old woman at the stall". None when the word is not led
+    by a determiner (a proper name: "pay Tomas twenty caps" keeps the roster name)."""
+    if not word:
+        return None
+    stop = (r"(?:\d|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|forty|fifty|hundred|for|to|from|with|and|"
+            r"then|but|or|if|so|as|my|your|his|her|their|our|its|" + _ANY_VERB + r"|" + currency.coin_pattern(cset) + r")\b")
+    pattern = re.compile(
+        r"\b(?P<phrase>" + _DESCRIBED_DET + r"\s+(?:(?!" + stop + r")[a-z][\w'’-]*\s+){0,2}" + re.escape(word.lower()) +
+        r"(?:\s+" + _DESCRIBED_PREP + r"\s+(?:" + _DESCRIBED_DET + r"\s+)?(?!" + stop + r")[a-z][\w'’-]*"
+        r"(?:\s+(?!" + stop + r")[a-z][\w'’-]*)?)?)(?![\w'’-])",
+        re.I,
+    )
+    m = pattern.search(str(text or ""))
+    if not m:
+        return None
+    return _norm(m.group("phrase")).lower()
 
 
 def other_in(text: str, people_here: list[dict[str, Any]], *, earlier: str = "",
@@ -486,8 +522,8 @@ def _coin_take(after: str, cset: dict[str, Any], holdings_here: list[dict[str, A
 
 
 def _form(act: str, item: dict[str, Any] | None, qty: int, other: dict[str, Any] | None, amount: int | None,
-          by: str, clause: str) -> dict[str, Any]:
-    return {
+          by: str, clause: str, other_words: str | None = None) -> dict[str, Any]:
+    out = {
         "act": act,
         "item": {"name": item["name"], "code": item.get("code"), "qty": max(1, int(qty))} if item else None,
         "other": (other or {}).get("code"),
@@ -496,6 +532,9 @@ def _form(act: str, item: dict[str, Any] | None, qty: int, other: dict[str, Any]
         "by": by,
         "clause": clause,
     }
+    if other_words:
+        out["other_words"] = other_words
+    return out
 
 
 def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: list[dict[str, Any]],
@@ -556,6 +595,9 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
             item: dict[str, Any] | None = None
             qty = 1
             by = "name"
+            if act == "take" and held and _TAKE_OUT_RE.match(after):
+                # "take out my multimeter": a held thing brought out is in hand (stage 7, F-P).
+                act = "use"
             if act == "give":
                 wanted = thing_for(after, cset) if clause_amounts else None
                 if not wanted and clause_amounts and _FOR_PRONOUN_RE.search(after):
@@ -634,7 +676,12 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
                     other = None
             if other is not None and other.get("by") == "code":
                 by = "code"
-            form = _form(act, item, qty, other, amount, by, clause)
+            other_words = None
+            if other is not None and other.get("by") == "name" and other.get("matched_word"):
+                # Bound by a kind word to a row the line never named ("the man in the doorway" -> Man 1): the
+                # ask uses the line's own words for them (stage 7, F-G2).
+                other_words = described_person(clause, str(other["matched_word"]), cset)
+            form = _form(act, item, qty, other, amount, by, clause, other_words)
             key = (form["act"], (form["item"] or {}).get("name"), form["other"], form["amount"])
             if key in seen:
                 continue
@@ -653,7 +700,7 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
 def act_phrase(form: dict[str, Any], cset: dict[str, Any]) -> str:
     """The plain words of the ask: "hand the circuit board to Rosa", "pay Bisi 20 caps", "take the valve"."""
     item = (form.get("item") or {}).get("name") or ""
-    other = form.get("other_name") or ""
+    other = form.get("other_words") or form.get("other_name") or ""
     act = form.get("act")
     amount = form.get("amount")
     coins = currency.format_amount(int(amount), cset) if amount else ""
