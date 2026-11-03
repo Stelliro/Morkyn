@@ -56,7 +56,7 @@ def _base() -> Path:
     if _BASE is None:
         os.environ["AI_RPG_DB"] = str(_TMP / "base.db")
         init_db()
-        generate_scaled_world(preset_id="forest_march", seed=20261007, density_percent=60, notice_percent=40)
+        generate_scaled_world(preset_id="forest_march", seed=20261008, density_percent=60, notice_percent=40)
         _BASE = _TMP / "base.db"
     return _BASE
 

@@ -78,6 +78,7 @@ _NEIGHBOURS = ((0, -1), (1, 0), (0, 1), (-1, 0))
 
 LANDMARK_KINDS = frozenset({"temple", "office", "barracks"})
 _NOT_STALL_TARGETS = LANDMARK_KINDS | {"gate"}
+GATE_SQUARE_REACH = 4  # the gate's square may stand this many tiles along the edge from its port
 
 # Ward geometry in metres: block length, plot frontage, plot depth, and the
 # density from which deep blocks get an alley (None: never, 0: always).
@@ -1478,21 +1479,25 @@ def _cut_plots(rng: random.Random, roads: bytearray, side: int, ward: list[int],
 
     # Gates first: a small square inside the edge beside each gate port. When
     # no 2x2 fits, a single tile does: a gate with no plot was never drawn
-    # (playtest #71, Harmere's South Gate).
+    # (playtest #71, Harmere's South Gate). The square may stand up to
+    # GATE_SQUARE_REACH tiles along the edge from the port: where the road
+    # runs along the edge the tiles either side of the port are road too,
+    # and the gate had no square at all (Kestrest's North Gate).
     g = 2 if side >= 48 else 1
     for port in gates:
         px, py = port_tile(port, side)
         edge = port["edge"]
         cands = []
         for gg in ((g, 1) if g > 1 else (g,)):
-            if edge in ("N", "S"):
-                ys = list(range(0, gg)) if edge == "N" else list(range(side - gg, side))
-                options = [list(range(px + 1, px + 1 + gg)), list(range(px - gg, px))]
-                cands += [(xs, ys) for xs in options]
-            else:
-                xs = list(range(0, gg)) if edge == "W" else list(range(side - gg, side))
-                options = [list(range(py + 1, py + 1 + gg)), list(range(py - gg, py))]
-                cands += [(xs, ys) for ys in options]
+            for reach in range(1, GATE_SQUARE_REACH + 1):
+                if edge in ("N", "S"):
+                    ys = list(range(0, gg)) if edge == "N" else list(range(side - gg, side))
+                    options = [list(range(px + reach, px + reach + gg)), list(range(px - reach - gg + 1, px - reach + 1))]
+                    cands += [(xs, ys) for xs in options]
+                else:
+                    xs = list(range(0, gg)) if edge == "W" else list(range(side - gg, side))
+                    options = [list(range(py + reach, py + reach + gg)), list(range(py - reach - gg + 1, py - reach + 1))]
+                    cands += [(xs, ys) for ys in options]
         for xs, ys in cands:
             if not all(0 <= xx < side for xx in xs) or not all(0 <= yy < side for yy in ys):
                 continue

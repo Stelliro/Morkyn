@@ -70,14 +70,20 @@ _DISTRICT_NAMES: dict[str, tuple[str, ...]] = {
     "temple": ("The Close", "Shrine Ward", "Candle Court"),
     "street": ("Main Way", "The Crossing", "Procession"),
 }
+# Twenty stems and fifteen endings gave 300 names, so a chart of a dozen cities repeated within a few
+# worlds and a repeat was numbered ("Ashford 2"). Twice the stems, more endings, and a repeat draws again.
 _NAME_LEFT = (
-    "Ash", "Bram", "Crow", "Dun", "Eld", "Fen", "Grey", "Har", "Ith", "Kest",
-    "Lark", "Moor", "Nim", "Ost", "Pell", "Red", "Sable", "Thorn", "Vesper", "Wold",
+    "Ash", "Bram", "Brisk", "Caddow", "Coll", "Crow", "Dun", "Eld", "Fen", "Garrow", "Grey", "Har",
+    "Hask", "Ilsk", "Ith", "Jory", "Kest", "Lark", "Marrow", "Moor", "Nethe", "Nim", "Orrin", "Ossery",
+    "Ost", "Pell", "Quill", "Ravel", "Red", "Sable", "Stook", "Tamber", "Thorn", "Ulmer", "Varrick",
+    "Vell", "Vesper", "Wold", "Wren", "Yarrow",
 )
 _NAME_RIGHT = (
     "ford", "hold", "wick", "gate", "barrow", "mere", "spire", "watch", "haven",
-    "mark", "fell", "reach", "yard", "rest", "crown",
+    "mark", "fell", "reach", "yard", "rest", "crown", "stead", "by", "combe", "hithe",
+    "worth", "tor", "ley", "sett", "dene", "garth",
 )
+NAME_REDRAWS = 6  # a name already on the chart is drawn again this many times before it is numbered
 
 
 def clamp_int(value: int, lo: int, hi: int) -> int:
@@ -899,8 +905,20 @@ def cell_raster(cell: dict[str, Any], res: int) -> list[list[int]]:
     return rows
 
 
+def _join_name(left: str, right: str) -> str:
+    """One name from a stem and an ending; a letter the two share at the join is written once (Caddow +
+    wick is Caddowick, not Caddowwick)."""
+    if left[-1].lower() == right[0].lower():
+        return f"{left}{right[1:]}"
+    return f"{left}{right}"
+
+
 def _place_name(rng: random.Random, band: str, used: set[str]) -> str:
-    base = f"{rng.choice(_NAME_LEFT)}{rng.choice(_NAME_RIGHT)}"
+    base = _join_name(rng.choice(_NAME_LEFT), rng.choice(_NAME_RIGHT))
+    for _ in range(NAME_REDRAWS):
+        if base.lower() not in used:
+            break
+        base = _join_name(rng.choice(_NAME_LEFT), rng.choice(_NAME_RIGHT))
     if band == "metropolis":
         base = f"{base} Crown"
     elif band in {"large_city", "city"}:
