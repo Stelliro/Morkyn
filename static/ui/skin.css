@@ -1182,6 +1182,121 @@ a.mainMenuGhost:hover {
   background: var(--ink);
 }
 
+/* The world map overlay is the void with the chart in it: a thread under the
+   header, a thread down the side panel's edge, nothing rounded. */
+.mapOverlay {
+  background: var(--ink);
+  border-left: 1px solid var(--thread-ghost);
+}
+
+.mapOverlayHeader {
+  border-bottom: 1px solid;
+  border-image: linear-gradient(90deg, var(--thread-dim), transparent 70%) 1;
+}
+
+.mapOverlayHeader h2 {
+  font-size: 0.78rem;
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--thread);
+  text-shadow: none;
+}
+
+.mapOverlayHeader p,
+.mapPlaceRow span,
+.mapSideTip {
+  color: var(--muted);
+}
+
+.mapCloseBtn {
+  border: 1px solid var(--thread-dim);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  box-shadow: none;
+}
+
+.mapCloseBtn:hover {
+  color: var(--thread-bright);
+  border-color: var(--thread);
+  box-shadow: var(--thread-halo);
+}
+
+.fullMapCanvas {
+  border: 1px solid var(--thread-dim);
+  border-radius: 0;
+  box-shadow: 0 0 0 4px var(--ink), 0 0 0 5px var(--thread-ghost);
+  background: var(--ink);
+}
+
+.mapHoverTip {
+  border: 1px solid var(--thread-dim);
+  border-radius: 0;
+  background: var(--surface-2);
+  color: var(--text);
+  box-shadow: none;
+}
+
+.mapOverlaySide {
+  border-left: 1px solid;
+  border-image: linear-gradient(180deg, var(--thread-dim), transparent 80%) 1;
+  background: var(--bg);
+}
+
+.mapSideBlock h3 {
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.mapPlaceRow {
+  border: 0;
+  border-left: 1px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+}
+
+.mapPlaceRow:hover,
+.mapPlaceRow:focus-visible {
+  border-left-color: var(--thread);
+  background: var(--thread-ghost);
+  outline: 0;
+}
+
+.mapPlaceRow.isYou strong {
+  color: var(--thread);
+}
+
+.mapLegend {
+  color: var(--text);
+}
+
+.mapLegend svg {
+  fill: none;
+  stroke: var(--thread);
+  stroke-width: 1.4;
+}
+
+.mapLegend svg .fill {
+  fill: currentColor;
+  stroke: none;
+}
+
+.mapLegend li:not(.warn):not(.moon) svg .fill {
+  fill: var(--thread);
+}
+
+.mapLegend li.warn svg {
+  stroke: var(--warn);
+  color: var(--warn);
+}
+
+.mapLegend li.moon svg {
+  stroke: var(--moon);
+}
+
 .mapDpadBtn {
   font-size: 0.68rem;
 }

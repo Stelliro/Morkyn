@@ -1191,9 +1191,19 @@
                     <option value="credits">Credits</option>
                     <option value="cash">Cash</option>
                     <option value="scrip">Scrip</option>
-                    <option value="caps">Bottle caps</option>
+                    <option value="custom">A coin of my own</option>
                   </select>
                 </label>
+                <div class="setup-coin-fields">
+                  <label>
+                    <span>Coin name</span>
+                    <input name="currency_coin" maxlength="30" placeholder="bottle cap" />
+                  </label>
+                  <label>
+                    <span>Plural (optional)</span>
+                    <input name="currency_coin_plural" maxlength="30" placeholder="bottle caps" />
+                  </label>
+                </div>
 
                 <label>
                   <span>Magic</span>
@@ -2386,7 +2396,7 @@
           <header class="mapOverlayHeader">
             <div>
               <h2>World map</h2>
-              <p id="mapOverlaySub">Drag to slide · fog hides unseen land · yellow pins = towns from intel · red = danger. × returns to the circular map (follows you).</p>
+              <p id="mapOverlaySub">Drag to look around. Only land you have seen is drawn.</p>
             </div>
             <button type="button" id="closeMapOverlayBtn" class="mapCloseBtn" title="Close" aria-label="Close">×</button>
           </header>
@@ -2395,7 +2405,22 @@
               <canvas id="fullMapCanvas" class="fullMapCanvas" width="640" height="400" aria-label="Full map"></canvas>
             </div>
             <aside class="mapOverlaySide">
-              <p class="empty">Tip: float Inventory / Player with ⧉ so they stay over the map on one monitor.</p>
+              <section class="mapSideBlock">
+                <h3>Known places</h3>
+                <div id="mapPlaceList" class="mapPlaceList"><p class="empty">No places marked yet.</p></div>
+              </section>
+              <section class="mapSideBlock">
+                <h3>Key</h3>
+                <ul class="mapLegend">
+                  <li><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5" /><circle cx="10" cy="10" r="2.5" class="fill" /></svg>You</li>
+                  <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 3H17V13L13 17H3V7Z" /></svg>Town</li>
+                  <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 10H18" stroke-dasharray="3 3" /></svg>Road</li>
+                  <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3L17 10L10 17L3 10Z" /></svg>Landmark</li>
+                  <li class="warn"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5" /><path d="M10 6.5V11" /><circle cx="10" cy="13.5" r="0.9" class="fill" /></svg>Job</li>
+                  <li class="moon"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5" /><path d="M7 7L13 13M13 7L7 13" /></svg>Danger</li>
+                </ul>
+              </section>
+              <p class="mapSideTip">Float Inventory or Player with ⧉ to keep them over the map.</p>
             </aside>
           </div>
         </section>

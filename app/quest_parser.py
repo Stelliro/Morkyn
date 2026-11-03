@@ -184,6 +184,7 @@ _SIMPLE_ACCEPT_RE = re.compile(
 # after before/until/unless/if/whether/once is a condition, not the answer.
 # The one rule lives with the typed accept (8B run 150, T37, T40).
 from app.local_intel import CONDITIONAL_CLAUSE_RE as _CONDITIONAL_CLAUSE_RE  # noqa: E402
+from app import currency  # noqa: E402
 
 
 # "as agreed", "as we arranged": a deal already made, not a yes to an open offer
@@ -1769,9 +1770,16 @@ def validate_quest_changes(
             rejected.append({"kind": "new", "item": raw, "reasons": reasons, "checked": checked})
             continue
         reward = raw.get("reward") if isinstance(raw.get("reward"), dict) else {}
-        gold = max(0, min(REWARD_GOLD_CAP, _int(reward.get("gold"), 0)))
+        # The story names pay in the world's coins: the job keeps it exact in units and reads it as whole
+        # gold for the engine's scale (waste100 T19: "200 caps" was filed as 200 gold, paid 2,000 caps).
+        pay_units = story_pay_units(reward.get("gold"), reward.get("text"))
+        cset = currency.current_set()
+        gold = max(0, min(REWARD_GOLD_CAP, currency.whole_legacy(currency.legacy_value(pay_units, cset))))
+        if gold == REWARD_GOLD_CAP:
+            pay_units = currency.from_legacy_gold(gold, cset)
         if deal_gold is not None:
             gold = max(0, min(REWARD_GOLD_CAP, int(deal_gold)))
+            pay_units = 0
         xp = max(0, min(REWARD_XP_CAP, _int(reward.get("xp"), 0)))
         items = [re.sub(r"\s+", " ", str(i)).strip()[:80] for i in (reward.get("items") or []) if str(i or "").strip()]
         # Karma only as the story states it, like gold (playtest #85b).
@@ -1795,6 +1803,7 @@ def validate_quest_changes(
                 "reward": {
                     # 0 means "let the engine size it" (create_quest's defaults).
                     "gold": gold or None,
+                    "units": pay_units if gold else 0,
                     "xp": xp or None,
                     "items": items[:REWARD_ITEMS_CAP],
                     "karma": karma,
@@ -2695,6 +2704,7 @@ def apply_quest_changes(
                 )[:900],
                 status="offered",
                 reward_karma=int(item["reward"].get("karma") or 0),
+                reward_units=int(item["reward"].get("units") or 0),
             )
             code = f"Q{quest_id}"
             giver = f" (from {item['giver_name']})" if item["giver_name"] else ""
@@ -2705,10 +2715,12 @@ def apply_quest_changes(
                 # offer named: the reward create_quest fills in for a job with
                 # no amount was journaled as "Pay owed: 15 gold (from Verity
                 # Cotter)" for a line that promised nothing (8B run 152b, T12).
-                owed = conn.execute("SELECT reward_gold FROM quests WHERE id = ?", (int(quest_id),)).fetchone()
+                owed = conn.execute("SELECT * FROM quests WHERE id = ?", (int(quest_id),)).fetchone()
                 amount = int(owed["reward_gold"] or 0) if owed else 0
                 if amount:
-                    _journal(conn, turn, f"Pay owed: {amount} gold{giver} for {code} {item['title']}")
+                    from app.quests import pay_text
+
+                    _journal(conn, turn, f"Pay owed: {pay_text(dict(owed))}{giver} for {code} {item['title']}")
                     turn_ledger.note("quest", "pay_owed", quest=code, gold=amount, giver=item["giver_name"],
                                      promised=item["reward"]["text"][:120])
             if item["status"] == "active":
@@ -2961,13 +2973,14 @@ _PAY_YOU_RE = None  # built lazily from prose_state's amount pattern
 def _pay_you_re() -> re.Pattern[str]:
     global _PAY_YOU_RE
     if _PAY_YOU_RE is None:
-        from app.prose_state import _AMOUNT, _COIN
+        from app.prose_state import _AMOUNT, _coin_re
 
-        _PAY_YOU_RE = re.compile(
-            r"\b(?:pay|give)\s+you\s+(?:(?:a|an)\s+)?" + _AMOUNT + r"\s+" + _COIN
-            + r"|\b" + _AMOUNT.replace("?P<n>", "?P<n2>") + r"\s+" + _COIN + r"\s+(?:for\s+(?:the|this|that|it|your)|a\s+day|when)",
+        # Any coin of the world, a custom one too: "I'll pay you 50 caps" (waste100 T19).
+        _PAY_YOU_RE = _coin_re(lambda C: re.compile(
+            r"\b(?:pay|give)\s+you\s+(?:(?:a|an)\s+)?" + _AMOUNT + r"\s+" + C
+            + r"|\b" + _AMOUNT.replace("?P<n>", "?P<n2>") + r"\s+" + C + r"\s+(?:for\s+(?:the|this|that|it|your)|a\s+day|when)",
             re.I,
-        )
+        ))
     return _PAY_YOU_RE
 
 
@@ -3018,6 +3031,21 @@ def _echoes(span: str, own: str) -> bool:
     return bool(words) and len(words & own_words) * 2 >= len(words)
 
 
+def story_pay_units(number: Any, text: Any = "") -> int:
+    """A job's pay as the story names it, exact in the world's base units.
+
+    The promise's own words come first ("200 caps", "forty silver"), read in the world's coins; else the
+    model's bare number, counted in the world's display coin. The engine does the math either way."""
+    cset = currency.current_set()
+    found = currency.parse_amount(str(text or ""), cset)
+    if found and found["units"] > 0:
+        return int(found["units"])
+    count = _int(number, 0)
+    if count <= 0:
+        return 0
+    return count * int(currency._display(cset)["value"])
+
+
 def agreed_job_price(narration: str, player_input: str = "") -> tuple[int | None, str]:
     """The pay the scene settles for a job: (gold, how) or (None, "").
 
@@ -3029,7 +3057,7 @@ def agreed_job_price(narration: str, player_input: str = "") -> tuple[int | None
 
     text = str(narration or "")
     own = str(player_input or "")
-    asked = [a for a in prose_state.stated_coin_amounts(own)["priced"] if a > 0]
+    asked = [currency.whole_legacy(a) for a in prose_state.stated_coin_amounts(own)["priced"] if a > 0]
     if len(set(asked)) == 1:
         if prose_state._REFUSE_RE.search(text):
             return None, ""
@@ -3047,9 +3075,10 @@ def agreed_job_price(narration: str, player_input: str = "") -> tuple[int | None
         if _echoes(span, own):
             continue
         for found in _pay_you_re().finditer(span):
-            from app.prose_state import _match_number
+            from app.prose_state import _match_value
 
-            value = _match_number(found)
+            # The sum in the engine's scale, whatever coin the world counts in.
+            value = currency.whole_legacy(_match_value(found))
             if value and value not in offered:
                 offered.append(value)
     if len(offered) == 1:
@@ -3074,7 +3103,7 @@ def _open_jobs(conn) -> list[dict[str, Any]]:
     return _rows(
         conn,
         """
-        SELECT q.id, q.code, q.title, q.status, q.description, q.reward_gold, q.giver_npc_id, q.notes,
+        SELECT q.id, q.code, q.title, q.status, q.description, q.reward_gold, q.reward_units, q.giver_npc_id, q.notes,
                n.name AS giver_name, n.code AS giver_code
         FROM quests q LEFT JOIN npcs n ON n.id = q.giver_npc_id
         WHERE q.status IN ('offered', 'active')
@@ -3130,10 +3159,12 @@ def settle_agreed_price(conn, *, narration: str, player_input: str = "", turn: i
     # A day rate is recorded as the day's pay and said so: the job pays it
     # once the work is done; the rate stays readable for the next day's deal.
     daily = _per_day(player_input, amount) or _per_day(narration, amount)
-    promised = f"{amount} gold a day" if daily else f"{amount} gold"
+    promised = f"{currency.legacy_text(amount)} a day" if daily else currency.legacy_text(amount)
     description = re.sub(r"\s*Promised:.*$", "", str(job.get("description") or "")).strip()
     description = f"{description} Promised: {promised}".strip()
-    conn.execute("UPDATE quests SET reward_gold = ?, description = ? WHERE id = ?", (amount, description[:800], int(job["id"])))
+    # The agreed sum is read in whole gold: the exact pay filed with the offer no longer holds.
+    conn.execute("UPDATE quests SET reward_gold = ?, reward_units = 0, description = ? WHERE id = ?",
+                 (amount, description[:800], int(job["id"])))
     from app.quests import mark_pay_owed
 
     mark_pay_owed(conn, int(job["id"]))
@@ -3232,8 +3263,11 @@ def record_advance_pay(conn, job: dict[str, Any], *, coin_in: int, turn: int = 0
     before = int(job.get("reward_gold") or 0)
     left = max(0, before - int(coin_in))
     notes = f"{str(job.get('notes') or '')}; paid_in_advance:{int(coin_in)}".strip("; ")
-    conn.execute("UPDATE quests SET reward_gold = ?, notes = ? WHERE id = ?", (left, notes[:900], int(job["id"])))
-    _journal(conn, turn, f"Paid ahead: {job.get('title')} ({int(coin_in)} gold before the work)")
+    exact = int(job.get("reward_units") or 0)
+    left_units = max(0, exact - currency.from_legacy_gold(int(coin_in), currency.current_set())) if exact else 0
+    conn.execute("UPDATE quests SET reward_gold = ?, reward_units = ?, notes = ? WHERE id = ?",
+                 (left, left_units, notes[:900], int(job["id"])))
+    _journal(conn, turn, f"Paid ahead: {job.get('title')} ({currency.legacy_text(int(coin_in))} before the work)")
     return {"code": job.get("code"), "action": "paid_in_advance", "gold_in_story": int(coin_in), "reward_gold": {"from": before, "to": left}}
 
 

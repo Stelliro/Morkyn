@@ -7407,6 +7407,1019 @@ button.chipBtn {
   text-shadow: 0 0 24px rgba(0, 0, 0, 0.35);
 }
 
+/* Map overlay over scene/chat. Layout only; the look is skin.css "10 Play · map". */
+.mapOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.mapOverlay.hidden {
+  display: none !important;
+}
+
+.mapOverlayHeader {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 16px;
+}
+
+.mapOverlayHeader h2 {
+  margin: 0;
+}
+
+.mapOverlayHeader p {
+  margin: 2px 0 0;
+  font-size: 0.82rem;
+}
+
+.mapCloseBtn {
+  width: 36px;
+  height: 36px;
+  font-size: 1.4rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.mapOverlayBody {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(200px, 250px);
+  min-height: 0;
+  gap: 0;
+}
+
+/* The map is centred in its window; a world larger than the window scrolls
+   and is dragged. */
+.mapOverlayCanvasWrap {
+  position: relative;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+  display: grid;
+  place-content: safe center;
+  cursor: grab;
+  touch-action: none;
+}
+
+.mapOverlayCanvasWrap.mapPanning {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.fullMapCanvas {
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  cursor: crosshair;
+}
+
+.mapHoverTip {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  padding: 6px 10px;
+  font-size: 0.8rem;
+  max-width: 220px;
+}
+
+.mapOverlaySide {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 14px 14px 12px;
+  overflow: auto;
+  min-height: 0;
+}
+
+.mapSideBlock h3 {
+  margin: 0 0 8px;
+  font-size: 0.7rem;
+}
+
+.mapPlaceList {
+  display: grid;
+  gap: 2px;
+}
+
+.mapPlaceRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  width: 100%;
+  padding: 5px 8px;
+  text-align: left;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.mapPlaceRow span {
+  flex: none;
+  margin-left: auto;
+  font-size: 0.75rem;
+}
+
+.mapLegend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 10px;
+  font-size: 0.8rem;
+}
+
+.mapLegend li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mapLegend svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+.mapSideTip {
+  margin: auto 0 0;
+  font-size: 0.75rem;
+}
+
+.mapTravelBanner {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+.mapTravelBanner.locked {
+  color: color-mix(in srgb, #e8a090 70%, var(--text));
+}
+
+.mapAvatarTools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 160px;
+}
+
+.mapSettlementStrip {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  padding: 8px 10px 10px;
+  min-height: min-content;
+  max-height: none;
+  overflow: visible;
+  flex-shrink: 0;
+  border-top: 1px solid color-mix(in srgb, var(--neon-edge) 30%, var(--line));
+}
+
+.settlementListHorizontal {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.settlementListHorizontal .settlementChip {
+  flex: 0 1 auto;
+}
+
+/* Independent side panels (Present / Tabs / History) */
+.presentPanel,
+.tabsPanel,
+.historyPanel {
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  overflow: hidden;
+  background: var(--surface);
+  border-right: 1px solid color-mix(in srgb, var(--neon-edge) 25%, var(--line));
+}
+
+.presentPanel {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+/* Inside the map column this is a strip, not a stretched side panel.
+   A single 1fr row collapses the people and leaves only the note. */
+.mapMain > .presentStrip.presentPanel {
+  display: flex;
+  flex-direction: column;
+  overflow: visible;
+  height: auto;
+  min-height: min-content;
+}
+
+.mapMain > .presentStrip .npcStage {
+  height: auto;
+  overflow: visible;
+}
+
+.tabsPanel {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.historyPanel {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.tabsPanelHeader,
+.historyPanelHeader {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--neon-2) 18%, var(--line));
+  background: linear-gradient(180deg, color-mix(in srgb, var(--neon-dim) 35%, transparent), transparent);
+}
+
+.tabsPanelHeader strong,
+.historyPanelHeader strong {
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--neon-2);
+}
+
+.tabsPanelHint {
+  margin-left: auto;
+  font-size: 0.65rem;
+  color: var(--muted);
+}
+
+.presentPanel .npcStage {
+  height: 100%;
+  max-height: none;
+  display: grid;
+  grid-template-rows: auto minmax(80px, 1fr) auto auto auto;
+  overflow: auto;
+}
+
+.npcStageTop {
+  border-radius: 0;
+  border: 0;
+  max-height: none;
+  overflow: auto;
+}
+
+.tabsPanel .indexPaneCompact {
+  min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+  border-bottom: 0;
+  height: 100%;
+}
+
+/* Categorized play tabs: side rail + sub-tabs */
+.indexPaneCategorized {
+  display: grid !important;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) !important;
+  min-height: 0;
+  height: 100%;
+  gap: 0;
+  padding: 0 !important;
+}
+
+.indexPaneCategorized.tabNavMenu {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) !important;
+}
+
+.tabCategoryRail {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 88px;
+  max-width: 120px;
+  padding: 8px 6px;
+  border-right: 1px solid color-mix(in srgb, var(--neon-edge) 28%, var(--line));
+  background: color-mix(in srgb, var(--surface-3) 88%, #000);
+  overflow: auto;
+}
+
+.indexPaneCategorized.tabNavMenu .tabCategoryRail {
+  max-width: none;
+  min-width: 0;
+  width: 100%;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  border-right: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 6px 8px;
+}
+
+.tabCategoryRailTop {
+  display: flex;
+  justify-content: stretch;
+}
+
+.tabCategoryRailTop .chipBtn {
+  width: 100%;
+}
+
+.tabCategoryJump {
+  display: none;
+  width: 100%;
+}
+
+.tabCategoryJump select {
+  width: 100%;
+  min-height: 30px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.72rem;
+}
+
+/* Dropdown mode: hide side buttons, show select */
+.indexPaneCategorized.tabNavMenu .tabCategoryList {
+  display: none;
+}
+
+.indexPaneCategorized.tabNavMenu .tabCategoryJump {
+  display: block;
+  flex: 1 1 140px;
+}
+
+.indexPaneCategorized.tabNavMenu .tabCategoryRailTop {
+  flex: 0 0 auto;
+}
+
+.tabCategoryList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tabCategoryBtn {
+  display: grid;
+  gap: 1px;
+  text-align: left;
+  padding: 8px 8px !important;
+  min-height: 0 !important;
+  border-radius: 8px !important;
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  color: var(--muted) !important;
+  font-size: 0.78rem !important;
+  line-height: 1.15 !important;
+}
+
+.tabCategoryBtn small {
+  font-size: 0.62rem;
+  opacity: 0.7;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.tabCategoryBtn:hover {
+  color: var(--text) !important;
+  background: rgba(255, 255, 255, 0.04) !important;
+}
+
+.tabCategoryBtn.active {
+  color: var(--neon) !important;
+  border-color: color-mix(in srgb, var(--neon) 40%, var(--line)) !important;
+  background: color-mix(in srgb, var(--neon-dim) 28%, transparent) !important;
+  box-shadow: 0 0 12px var(--neon-dim);
+}
+
+.tabMainColumn {
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+  padding: 8px 10px 10px;
+}
+
+.tabsCategorized {
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 8px !important;
+}
+
+.tabsCategorized button {
+  position: relative;
+}
+
+.tabMainColumn .indexContent {
+  height: auto !important;
+  min-height: 0;
+  overflow: auto;
+}
+
+.historyPanel .historyPaneCompact {
+  min-height: 0;
+  overflow: hidden;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  font-size: 0.85rem;
+  height: 100%;
+}
+
+.historyPaneCompact .historyList {
+  overflow: auto;
+  min-height: 72px;
+  height: 100%;
+}
+
+.topbarCompact {
+  padding: 8px 10px !important;
+}
+
+.topActionsCompact {
+  gap: 4px !important;
+}
+
+.chipBtn,
+.topActions .chipBtn,
+button.chipBtn {
+  padding: 4px 8px !important;
+  font-size: 0.72rem !important;
+  min-height: 0 !important;
+  border-radius: 6px !important;
+  line-height: 1.2 !important;
+}
+
+.tabsCompact button {
+  padding: 4px 1.8em 4px 6px !important;
+  font-size: 0.72rem !important;
+}
+
+.tabsCompact button .popHint {
+  right: 14px;
+  font-size: 0.7em;
+}
+
+.tabsCompact button .popWindow {
+  right: 2px;
+}
+
+/* In-page float layer — stacks among floats via inline z-index (JS floatZ).
+   Keep layer above play panels, but never force every expanded window to the same
+   z-index (that made windows always cover everything with no front/back order). */
+.floatLayer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 25;
+  overflow: hidden;
+}
+
+/* Global host: works on New Game setup and play (viewport-fixed free windows). */
+.floatLayer.floatLayerGlobal {
+  position: fixed;
+  inset: 0;
+  z-index: 85;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.floatLayer.floatLayerGlobal .floatPanel {
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+}
+
+.floatPanel[data-float-tab="imageBrowser"] {
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+}
+
+.floatPanel[data-float-tab="imageBrowser"] .floatPanelBody {
+  padding: 8px 10px 12px;
+}
+
+.floatPanel[data-float-tab="imageBrowser"] .imageBrowserBody {
+  min-height: 240px;
+  height: 100%;
+}
+
+.floatPanel[data-float-tab="imageBrowser"] .iibEmbedFrame {
+  min-height: 0;
+  height: auto;
+  flex: 1 1 auto;
+}
+
+.floatPanel {
+  position: absolute;
+  pointer-events: auto;
+  z-index: var(--float-z, 50);
+  min-width: 260px;
+  min-height: 180px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  width: var(--float-w, 360px);
+  height: var(--float-h, 420px);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--neon) 40%, var(--line));
+  background: color-mix(in srgb, var(--surface-solid) 94%, #000);
+  box-shadow: var(--neon-glow), 0 18px 50px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+  resize: none;
+  transition:
+    box-shadow 0.16s ease,
+    border-color 0.16s ease;
+}
+
+.floatPanel[data-float-tab="inventory"],
+.floatPanel[data-float-tab="player"] {
+  min-width: 300px;
+  min-height: 220px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+}
+
+.floatPanel .floatResizeHandle {
+  touch-action: none;
+}
+
+.floatPanel.isFront {
+  box-shadow:
+    var(--neon-glow),
+    0 18px 50px rgba(0, 0, 0, 0.5),
+    0 0 0 1px color-mix(in srgb, var(--neon) 55%, transparent);
+}
+
+.floatPanelHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  cursor: grab;
+  user-select: none;
+  background: linear-gradient(180deg, var(--neon-dim), transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--neon-2) 25%, var(--line));
+}
+
+.floatPanelHeader:active {
+  cursor: grabbing;
+}
+
+.floatPanelHeader strong {
+  font-size: 0.8rem;
+  color: var(--neon);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.floatPanelActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex-shrink: 0;
+  justify-content: flex-end;
+}
+
+.floatPanelBody {
+  overflow: auto;
+  padding: 10px;
+  font-size: 0.9rem;
+  min-height: 0;
+}
+
+.floatPanel.resizing {
+  box-shadow: 0 0 0 1px var(--neon);
+  transition: none !important;
+}
+
+/* Collapsed float window — chip only. Stored size lives in --float-w / --float-h. */
+.floatPanel.isCollapsed:not(.isPinned):not(.isHoverExpand):not(:focus-within):not(:hover) {
+  width: auto !important;
+  min-width: 0;
+  min-height: 0;
+  height: auto !important;
+  max-height: 84px;
+  max-width: min(480px, 92vw);
+  grid-template-rows: auto;
+  border-radius: 999px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+
+/* Chip: hide body + all resize grips */
+.floatPanel.isCollapsed:not(.isPinned):not(.isHoverExpand):not(:focus-within):not(:hover) .floatPanelBody,
+.floatPanel.isCollapsed:not(.isPinned) .floatResizeHandle {
+  display: none !important;
+}
+
+.floatPanel.isCollapsed:not(.isPinned) .floatPanelHeader {
+  border-bottom: 0;
+  padding: 6px 10px;
+  gap: 6px;
+}
+
+/* Expanded (pinned or hover peek) — always use stored window size vars */
+.floatPanel.isPinned,
+.floatPanel:not(.isCollapsed),
+.floatPanel.isCollapsed.isHoverExpand,
+.floatPanel.isCollapsed:hover,
+.floatPanel.isCollapsed:focus-within {
+  width: var(--float-w, 360px) !important;
+  height: var(--float-h, 420px) !important;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  min-width: 260px;
+  min-height: 180px;
+  border-radius: 12px;
+  grid-template-rows: auto minmax(0, 1fr);
+  box-shadow: var(--neon-glow), 0 18px 50px rgba(0, 0, 0, 0.5);
+}
+
+.floatPanel[data-float-tab="imageBrowser"].isPinned,
+.floatPanel[data-float-tab="imageBrowser"]:not(.isCollapsed),
+.floatPanel[data-float-tab="imageBrowser"].isCollapsed.isHoverExpand,
+.floatPanel[data-float-tab="imageBrowser"].isCollapsed:hover,
+.floatPanel[data-float-tab="imageBrowser"].isCollapsed:focus-within,
+.floatPanel[data-float-tab="imageStudio"].isPinned,
+.floatPanel[data-float-tab="imageStudio"]:not(.isCollapsed),
+.floatPanel[data-float-tab="imageStudio"].isCollapsed.isHoverExpand,
+.floatPanel[data-float-tab="imageStudio"].isCollapsed:hover,
+.floatPanel[data-float-tab="imageStudio"].isCollapsed:focus-within {
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+}
+
+.floatPanel.isPinned .floatPanelBody,
+.floatPanel:not(.isCollapsed) .floatPanelBody,
+.floatPanel.isCollapsed.isHoverExpand .floatPanelBody,
+.floatPanel.isCollapsed:hover .floatPanelBody,
+.floatPanel.isCollapsed:focus-within .floatPanelBody {
+  display: flex !important;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.floatPanelBody > .popoutTabInner {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+/* Resize grips only when expanded (pinned or open) — never on a chip */
+.floatPanel.isPinned .floatResizeHandle,
+.floatPanel:not(.isCollapsed) .floatResizeHandle {
+  display: block !important;
+}
+
+.floatPanel.isCollapsed:not(.isPinned) .floatResizeHandle {
+  display: none !important;
+}
+
+.floatPanel.isPinned {
+  border-color: color-mix(in srgb, var(--neon) 70%, var(--line));
+}
+
+.floatPanel.isPinned [data-float-pin],
+.floatPanel:not(.isCollapsed) [data-float-collapse].isActive {
+  color: var(--neon);
+  box-shadow: 0 0 10px var(--neon-dim);
+}
+
+.floatResizeHandle {
+  position: absolute;
+  z-index: 3;
+  opacity: 0.5;
+  background: color-mix(in srgb, var(--neon-2) 35%, transparent);
+  border: 0;
+  padding: 0;
+}
+
+.floatResizeHandle:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--neon) 45%, transparent);
+}
+
+/* Horizontal only — right edge */
+.floatResizeE {
+  top: 28px;
+  right: 0;
+  bottom: 14px;
+  width: 8px;
+  cursor: ew-resize;
+  border-radius: 0 6px 6px 0;
+}
+
+/* Vertical only — bottom edge */
+.floatResizeS {
+  left: 8px;
+  right: 14px;
+  bottom: 0;
+  height: 8px;
+  cursor: ns-resize;
+  border-radius: 0 0 6px 6px;
+}
+
+/* Corner — both axes */
+.floatResizeCorner {
+  right: 0;
+  bottom: 0;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  border-radius: 3px 0 8px 0;
+  background:
+    linear-gradient(135deg, transparent 45%, color-mix(in srgb, var(--neon-2) 70%, transparent) 45%);
+}
+
+/* Dock strip for collapsed windows (optional anchor at bottom of scene) */
+.floatDock {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 8px;
+  z-index: 35;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  pointer-events: none;
+  justify-content: center;
+}
+
+.floatDock:empty {
+  display: none;
+}
+
+/* Legacy playPane (if any) */
+.playPane {
+  position: relative;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  min-height: 0;
+  height: 100%;
+  max-height: 100svh;
+  border-right: 1px solid color-mix(in srgb, var(--neon-edge) 35%, var(--line));
+  box-shadow: inset -1px 0 24px rgba(0, 0, 0, 0.25);
+  overflow: hidden;
+}
+
+@media (max-width: 1100px) {
+  /* Narrow screens: keep flex layout; user can still stack via drag */
+  .gameView:not(.customLayout) .playRow {
+    flex-wrap: nowrap;
+  }
+  .gameView:not(.customLayout) .chatColumn,
+  .gameView:not(.customLayout) .mapMain,
+  .gameView:not(.customLayout) .presentPanel,
+  .gameView:not(.customLayout) .tabsPanel,
+  .gameView:not(.customLayout) .historyPanel {
+    border-right: 1px solid color-mix(in srgb, var(--neon-edge) 25%, var(--line));
+  }
+}
+
+.topbar {
+  padding: 12px 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--neon-2) 18%, var(--line));
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--neon-2-dim) 40%, transparent), transparent 70%),
+    var(--surface);
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.neonTitle {
+  letter-spacing: 0.04em;
+  text-shadow: 0 0 18px var(--neon-dim);
+}
+
+#locationLine {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.travelStatusLine {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--neon-2);
+  text-shadow: 0 0 10px var(--neon-2-dim);
+}
+
+.travelStatusLine.locked {
+  color: var(--warn);
+  text-shadow: none;
+}
+
+.sceneStage {
+  display: grid;
+  grid-template-columns: minmax(140px, 200px) minmax(0, 1fr);
+  gap: 12px;
+  min-height: 0;
+  padding: 12px 14px;
+  overflow: hidden;
+}
+
+.npcStage {
+  display: grid;
+  grid-template-rows: auto minmax(120px, 160px) auto auto;
+  gap: 8px;
+  min-height: 0;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--neon) 28%, var(--line));
+  background:
+    radial-gradient(120px 80px at 50% 0%, var(--neon-dim), transparent 70%),
+    var(--surface-3);
+  box-shadow: var(--neon-glow);
+}
+
+.npcStageHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.npcStageHeader strong {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--neon);
+}
+
+.npcStageHeader select {
+  width: 100%;
+  font-size: 0.85rem;
+}
+
+.npcPortraitFrame {
+  position: relative;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--neon-2) 30%, var(--line));
+  background: var(--ink);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  min-height: 120px;
+  box-shadow: inset 0 0 24px rgba(0, 0, 0, 0.45), 0 0 12px var(--neon-2-dim);
+}
+
+.npcPortraitFrame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  image-rendering: auto;
+}
+
+.npcPortraitPlaceholder {
+  color: var(--muted);
+  font-size: 0.8rem;
+  text-align: center;
+  padding: 10px;
+}
+
+.npcStageMeta strong {
+  display: block;
+  font-size: 0.95rem;
+}
+
+.npcStageRole {
+  margin: 2px 0 0;
+  font-size: 0.78rem;
+  color: var(--neon-2);
+}
+
+.npcStageSummary {
+  margin: 4px 0 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+  max-height: 4.5em;
+  overflow: auto;
+  line-height: 1.35;
+}
+
+.npcStageActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Present on the play map is one row. .npcStage above is a tall vertical
+   grid, and .npcPortraitFrame's 120px min-height was clipping the name
+   and the portrait actions out of the strip. */
+.presentStrip .npcStage.npcStageHorizontal {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  grid-template-rows: none;
+  gap: 12px;
+  min-height: min-content;
+  max-height: none;
+  padding: 8px 12px;
+  overflow: visible;
+}
+
+.presentStrip .npcPortraitFrame {
+  width: 56px;
+  height: 56px;
+  min-height: 0;
+  flex: 0 0 56px;
+  cursor: zoom-in;
+}
+
+.presentStrip .npcPortraitFrame:not(.hasArt):not(.isExpanded) {
+  width: auto;
+  height: auto;
+  min-width: 7.5rem;
+  max-width: 16rem;
+  min-height: 56px;
+  flex: 0 1 auto;
+  overflow: visible;
+  padding: 6px 8px;
+}
+
+.presentStrip .npcPortraitFrame:not(.hasArt) .npcPortraitPlaceholder,
+.presentStrip .npcPortraitFrame:not(.hasArt) .portraitEmptyLabel {
+  height: auto;
+  display: block;
+  white-space: normal;
+}
+
+#npcPortraitFrame:focus-visible {
+  outline: 2px solid var(--neon-2);
+  outline-offset: 2px;
+}
+
+.presentStrip .npcPortraitFrame.isExpanded {
+  width: 160px;
+  height: 140px;
+  flex-basis: 160px;
+}
+
+.presentStrip .npcPortraitFrame.isExpanded.hasArt {
+  height: auto;
+  min-height: 140px;
+}
+
+.presentStrip .npcPortraitFrame.hasArt {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  width: auto;
+  height: auto;
+  min-width: 56px;
+  overflow: visible;
+  gap: 4px;
+}
+
+.presentStrip .npcPortraitFrame.hasArt img {
+  width: 56px;
+  height: 56px;
+  flex: 0 0 auto;
+}
+
+.presentStrip .npcPortraitFrame.isExpanded.hasArt img {
+  width: 160px;
+  height: 140px;
+}
+
+.presentStrip:has(.npcPortraitFrame.isExpanded),
+.presentStrip:has(.npcPortraitFrame.isExpanded) .presentStripInner,
+.presentStrip:has(.npcPortraitFrame.isExpanded) .npcStage.npcStageHorizontal {
+  max-height: none;
+  overflow: visible;
+}
+
+.scenePanel {
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 10px;
+}
+
+.sceneBox,
+.outputBlock .sceneBox {
+  border: 1px solid color-mix(in srgb, var(--neon-2) 22%, var(--line));
+  box-shadow: var(--scene-glow);
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--neon-2-dim) 25%, transparent), transparent 40%),
+    var(--surface);
+}
+
+.turnNarration {
+  text-shadow: 0 0 24px rgba(0, 0, 0, 0.35);
+}
+
 /* Map overlay over scene/chat */
 .mapOverlay {
   position: absolute;
@@ -8509,15 +9522,8 @@ button.npcRosterCard {
 }
 
 .playMapCanvas {
-  image-rendering: pixelated;
-  image-rendering: crisp-edges;
   /* Circular main map — size comes from .mapMainCanvas */
   object-fit: contain;
-}
-
-.fullMapCanvas {
-  image-rendering: pixelated;
-  image-rendering: crisp-edges;
 }
 
 /* Tab pop-out affordance */
@@ -9881,6 +10887,10 @@ body.popoutBody .iibEmbedFrame {
   }
   .mapOverlayBody {
     grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .mapOverlaySide {
+    max-height: 38vh;
   }
 }
 
@@ -15027,3 +16037,7 @@ body.setup-searching .setupTabStepper {
   letter-spacing: 0.14em;
   text-transform: uppercase;
 }
+
+/* The custom coin's name shows only when "A coin of my own" is the Money pick. */
+.setup-coin-fields { display: none; }
+label:has(option[value="custom"]:checked) + .setup-coin-fields { display: contents; }

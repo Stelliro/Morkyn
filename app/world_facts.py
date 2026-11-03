@@ -1655,3 +1655,6 @@ register_post_start_pass("world_facts", refine_from_model)
 # Custom proficiencies (playtest #1) register the second pass on import, so
 # it runs after the world facts it may add rule rows beside.
 import app.proficiencies  # noqa: E402,F401
+
+# A custom coin's rate (app/coin_rate.py) is asked once, with the other passes.
+import app.coin_rate  # noqa: E402,F401

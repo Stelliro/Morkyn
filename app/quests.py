@@ -78,11 +78,14 @@ def create_quest(
     notes: str = "",
     status: str = "active",
     reward_karma: int = 0,
+    reward_units: int = 0,
 ) -> int:
     """Create a quest with its steps. Returns the quest id.
 
     ``offered`` is posted and not yet taken. Every older caller stays ``active``.
     ``reward_karma`` is paid with the rest by pay_quest_reward (playtest #85b).
+    ``reward_units`` is the pay the story named, exact in the world's base units; reward_gold is
+    then its whole-gold reading, for the comparisons that work in gold.
     """
     if not steps:
         raise ValueError("Quest must have at least one step")
@@ -94,6 +97,11 @@ def create_quest(
 
     mult = DIFFICULTY_MULTIPLIERS.get(difficulty, 1.0)
     n_steps = len(steps)
+    reward_units = max(0, int(reward_units or 0))
+    if reward_units:
+        from app import currency
+
+        reward_gold = currency.whole_legacy(currency.legacy_value(reward_units, currency.active_set(conn)))
     if reward_gold is None:
         reward_gold = int(BASE_REWARDS["gold_per_step"] * n_steps * mult)
     if reward_xp is None:
@@ -134,6 +142,8 @@ def create_quest(
         # Written only when there is some, so a database the column has not
         # reached yet still creates quests (db._migrate_columns adds it).
         conn.execute("UPDATE quests SET reward_karma = ? WHERE id = ?", (max(-25, min(25, int(reward_karma))), quest_id))
+    if reward_units:
+        conn.execute("UPDATE quests SET reward_units = ? WHERE id = ?", (reward_units, quest_id))
 
     if int(reward_gold or 0) > 0:
         # The pay ledger: a job with pay is owed from the day it is filed.
@@ -318,8 +328,14 @@ def quest_reward_amounts(conn, quest: dict[str, Any], *, units: int = 1) -> dict
     options = _settings(conn).get("playthrough_options") or {}
     options = options if isinstance(options, dict) else {}
     gold = max(0, int(quest.get("reward_gold") or 0)) * units
+    # The money in base units: the exact pay the story named, else the whole gold in the world's coins.
+    from app import currency
+
+    exact = max(0, int(quest.get("reward_units") or 0))
+    money_units = exact * units if exact else currency.from_legacy_gold(gold, currency.active_set(conn))
     if not _play_system_enabled(conn, "economy_enabled", True):
         gold = 0
+        money_units = 0
     xp = max(0, int(quest.get("reward_xp") or 0)) * units
     if not options.get("leveling_system", True):
         xp = 0
@@ -340,7 +356,19 @@ def quest_reward_amounts(conn, quest: dict[str, Any], *, units: int = 1) -> dict
     items = [str(i).strip()[:80] for i in (items or []) if str(i or "").strip()]
     if not _play_system_enabled(conn, "items_enabled", True):
         items = []
-    return {"gold": gold, "xp": xp, "karma": karma, "items": items, "units": units}
+    return {"gold": gold, "money_units": money_units, "xp": xp, "karma": karma, "items": items, "units": units}
+
+
+def pay_text(quest: dict[str, Any]) -> str:
+    """A job's pay in the world's coins, for the packet: never "15g" in a caps world (waste100). The exact
+    pay the story named when there is one, else its whole gold."""
+    from app import currency
+
+    exact = int(quest.get("reward_units") or 0)
+    if exact:
+        cset = currency.current_set()
+        return currency.format_amount(exact, cset, "long")
+    return currency.legacy_text(quest.get("reward_gold"))
 
 
 def reward_text(paid: dict[str, Any] | None) -> str:
@@ -348,12 +376,13 @@ def reward_text(paid: dict[str, Any] | None) -> str:
     if not isinstance(paid, dict):
         return ""
     bits = []
-    if paid.get("gold"):
-        # The job's pay is held in legacy gold and shown in the world's coins (m1).
+    if paid.get("gold") or paid.get("money_units"):
+        # The job's pay in the world's coins (m1): its exact units, else its legacy gold.
         from app import currency
 
         cset = currency.current_set()
-        bits.append("+" + currency.format_amount(currency.from_legacy_gold(int(paid["gold"]), cset), cset))
+        money = int(paid.get("money_units") or 0) or currency.from_legacy_gold(int(paid.get("gold") or 0), cset)
+        bits.append("+" + currency.format_amount(money, cset))
     if paid.get("xp"):
         bits.append(f"+{int(paid['xp'])} XP")
     if paid.get("karma"):
@@ -401,16 +430,17 @@ def pay_quest_reward(
         # purse this turn (7B run 6, T9): that coin is the job's gold, so none
         # is paid again. XP, karma and items still come from the job.
         paid["gold"] = 0
+        paid["money_units"] = 0
         paid["gold_paid_in_story"] = int(gold_paid_in_story)
     try:
-        if paid["gold"] or paid["xp"] or paid["karma"]:
+        if paid["gold"] or paid.get("money_units") or paid["xp"] or paid["karma"]:
             row = conn.execute("SELECT xp, karma FROM player WHERE id = 1").fetchone()
             if row:
                 # The pay goes into the purse in base units (m1, app/purse.py).
                 from app import currency, purse
 
                 cset = currency.active_set(conn)
-                paid["money_units"] = currency.from_legacy_gold(int(paid["gold"]), cset)
+                paid["money_units"] = int(paid.get("money_units") or 0)
                 purse.add_units(conn, paid["money_units"], cset)
                 xp = max(0, min(1_000_000, int(row["xp"] or 0) + int(paid["xp"])))
                 karma = max(-1000, min(1000, int(row["karma"] or 0) + int(paid["karma"])))
@@ -1058,7 +1088,7 @@ def quest_context_for_llm(conn) -> list[dict[str, Any]]:
             "status": q["status"],
             "current_step": q["current_step"],
             "total_steps": q["total_steps"],
-            "reward": f"{q['reward_gold']}g / {q['reward_xp']}xp",
+            "reward": f"{pay_text(q)} / {q['reward_xp']}xp",
             "current_objective": current_step["description"] if current_step else "",
         }
         if q.get("turns_remaining", 0) > 0:

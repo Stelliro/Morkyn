@@ -216,8 +216,12 @@ def seed_from(*parts: Any) -> int:
     Uses blake2b rather than :func:`hash` because Python string hashing is
     randomized per process — a rewind in a fresh process must reproduce the
     same dice.
+
+    Each part carries its length, so parts never run together: joined plainly,
+    a tag or name holding "|" (or a split in a different place) gave the same
+    seed as other parts, and two decisions rolled the same dice.
     """
-    payload = "|".join(str(p) for p in parts).encode("utf-8", "replace")
+    payload = "|".join(f"{len(s)}:{s}" for s in (str(p) for p in parts)).encode("utf-8", "replace")
     digest = hashlib.blake2b(payload, digest_size=8).digest()
     return int.from_bytes(digest, "big") & 0x7FFFFFFFFFFFFFFF
 

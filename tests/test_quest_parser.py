@@ -41,6 +41,9 @@ SILK = (
     "\"You've been tasked with escorting a shipment of silk from here to the western border,\" Carter says. "
     "\"Forty silver when it arrives whole.\""
 )
+# The same offer with no price: invented evidence has no priced offer to stand on (a real "Forty silver
+# when it arrives whole" from the named giver is the job, deal_is_the_offer).
+SILK_UNPRICED = SILK.rsplit(" \"Forty", 1)[0]
 SCENERY = (
     "Rain runs off the slate roofs and pools between the cobbles. A dog sleeps under the cart, "
     "and the smell of bread drifts from the bakery on the corner."
@@ -168,12 +171,13 @@ class TestValidation(unittest.TestCase):
         item = accepted["new"][0]
         self.assertEqual(item["status"], "offered")
         self.assertEqual(item["giver_npc_id"], 9)
-        self.assertEqual(item["reward"]["gold"], 40)
+        # Forty silver is exact in copper; its whole-gold reading never rounds a real sum to nothing.
+        self.assertEqual((item["reward"]["units"], item["reward"]["gold"]), (4000, 1))
 
     def test_ungrounded_evidence_is_rejected(self):
         reply = qp.parse_reply(CANNED_SILK_REPLY)
         reply["new"][0]["evidence"] = "slay the dragon of the eastern peaks"
-        accepted, rejected = self._validate(reply)
+        accepted, rejected = self._validate(reply, narration=SILK_UNPRICED)
         self.assertEqual(accepted["new"], [])
         self.assertIn("evidence_not_in_text", rejected[0]["reasons"])
 
@@ -234,7 +238,7 @@ class TestApplyThroughTheTurn(unittest.TestCase):
             journal = [r["content"] for r in conn.execute("SELECT content FROM journal WHERE kind = 'quest'").fetchall()]
             offered = get_offered_quests(conn)
         self.assertEqual(row["status"], "offered")
-        self.assertEqual(row["reward_gold"], 40)
+        self.assertEqual((row["reward_units"], row["reward_gold"]), (4000, 1))
         self.assertIn("parser:parser", row["notes"])
         self.assertEqual(len(steps), 1)
         self.assertEqual(giver["name"], "Carter")
@@ -247,7 +251,7 @@ class TestApplyThroughTheTurn(unittest.TestCase):
         world.apply_turn(_turn(SILK, quest_changes=changes), "Talk to the carter")
         with db.connect() as conn:
             code = conn.execute("SELECT code FROM quests ORDER BY id DESC LIMIT 1").fetchone()["code"]
-            gold_before = conn.execute("SELECT gold FROM player WHERE id = 1").fetchone()["gold"]
+            gold_before = conn.execute("SELECT purse_units FROM player WHERE id = 1").fetchone()["purse_units"]
         world.apply_turn(_turn("Carter nods. \"Then we leave at dawn.\""), "I'll take the job.")
         with db.connect() as conn:
             self.assertEqual(conn.execute("SELECT status FROM quests WHERE code = ?", (code,)).fetchone()["status"], "active")
@@ -259,14 +263,14 @@ class TestApplyThroughTheTurn(unittest.TestCase):
         self.assertEqual(state["quest_report"]["updated"], [{"code": code, "action": "complete"}])
         with db.connect() as conn:
             row = conn.execute("SELECT status FROM quests WHERE code = ?", (code,)).fetchone()
-            gold_after = conn.execute("SELECT gold FROM player WHERE id = 1").fetchone()["gold"]
+            gold_after = conn.execute("SELECT purse_units FROM player WHERE id = 1").fetchone()["purse_units"]
         self.assertEqual(row["status"], "completed")
-        self.assertGreaterEqual(gold_after - gold_before, 40)
+        self.assertGreaterEqual(gold_after - gold_before, 4000)
 
     def test_a_rejected_proposal_is_reported_not_created(self):
         changes = qp.parse_reply(CANNED_SILK_REPLY)
         changes["new"][0]["evidence"] = "words nobody said"
-        state = world.apply_turn(_turn(SILK, quest_changes=changes), "Talk to the carter")
+        state = world.apply_turn(_turn(SILK_UNPRICED, quest_changes=changes), "Talk to the carter")
         self.assertEqual(state["quest_report"]["status"], "rejected")
         self.assertEqual(state["quest_report"]["created"], [])
         with db.connect() as conn:

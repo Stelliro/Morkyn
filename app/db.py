@@ -1165,6 +1165,13 @@ def _migrate_columns(conn: sqlite3.Connection) -> None:
             conn.execute("ALTER TABLE quests ADD COLUMN reward_karma INTEGER NOT NULL DEFAULT 0")
         except Exception:
             pass
+    # The pay as the story named it, exact in the world's base units ("forty silver" is
+    # 4000, not a whole gold). 0 reads reward_gold, as every older quest does.
+    if "reward_units" not in q_cols:
+        try:
+            conn.execute("ALTER TABLE quests ADD COLUMN reward_units INTEGER NOT NULL DEFAULT 0")
+        except Exception:
+            pass
     # The pay ledger (app/quests.py): owed at filing, settled once on closing,
     # void when the job is turned down, failed or abandoned. Older rows read ''.
     for column, ddl in (

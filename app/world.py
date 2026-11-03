@@ -4931,7 +4931,7 @@ def get_state(include_hidden: bool = False) -> dict[str, Any]:
             state["active_quests"] = []
         # Posted, not yet taken: the quest parser files story offers here too.
         try:
-            from app.quests import get_offered_quests
+            from app.quests import get_offered_quests, pay_text as _quest_pay_text
 
             # id, giver_code, place and the promise feed the Accept / Decline
             # prompt in the play view (TODO n20); the rest is what prompts read.
@@ -4943,7 +4943,8 @@ def get_state(include_hidden: bool = False) -> dict[str, Any]:
                     "status": "offered",
                     "giver": q.get("giver_name") or "",
                     "giver_code": q.get("giver_code") or "",
-                    "reward": f"{q.get('reward_gold') or 0}g / {q.get('reward_xp') or 0}xp",
+                    # In the world's coins: "15g" in a caps world read as gold (waste100).
+                    "reward": f"{_quest_pay_text(q)} / {q.get('reward_xp') or 0}xp",
                     "promised": (re.search(r"Promised: (.+)$", str(q.get("description") or "")) or [None, ""])[1],
                     "current_objective": (q.get("steps") or [{}])[0].get("description", ""),
                     "first_step": (q.get("steps") or [{}])[0].get("title", ""),
@@ -5798,8 +5799,13 @@ def start_playthrough(options: dict[str, Any]) -> dict[str, Any]:
         from app import currency
 
         world_set = currency.set_for_options(options)
+        stored: dict[str, Any] = {"set": world_set["id"]}
+        if world_set["id"] == currency.CUSTOM_SET:
+            # A custom coin's names; its rate is asked after setup (app/coin_rate.py).
+            coin = world_set["denominations"][0]
+            stored.update({"coin": coin["singular"], "coin_plural": coin["plural"], "rate": None})
         try:
-            currency.update_currency_config(conn, {"set": world_set["id"]})
+            currency.update_currency_config(conn, stored)
         except ValueError:
             pass
         start_units = int(world_set.get("starting_purse") or 0)
@@ -13575,7 +13581,11 @@ def money_line(purse: dict[str, Any] | None = None) -> str:
     denoms = cset.get("denominations") or []
     words = ", ".join(str(d.get("plural") or d.get("id")) for d in denoms)
     base = str((denoms[0] if denoms else {}).get("plural") or "units")
-    return f"Money is {words}. Write every sum as $ and its count in {base}, in the prose and in GOLD."
+    # One price to scale by (Stell, 2026-10-30: the coin rate fixes "purchase scaling for the llm"):
+    # the engine's loaf in this world's base unit.
+    bread = _currency.from_legacy_gold(_currency.BREAD_LEGACY_GOLD, cset)
+    return (f"Money is {words}. Write every sum as $ and its count in {base}, in the prose and in GOLD. "
+            f"A loaf of bread is ${bread}.")
 
 
 def currency_config_view() -> dict[str, Any]:
@@ -13603,7 +13613,8 @@ def update_world_currency(payload: dict[str, Any]) -> dict[str, Any]:
         units = _purse.purse_units(conn, before) if has_player else 0
         _currency.update_currency_config(conn, payload)
         after = _currency.active_set(conn)
-        if has_player and after.get("id") != before.get("id"):
+        # A new set, or a custom coin renamed or given a new rate.
+        if has_player and any(after.get(k) != before.get(k) for k in ("id", "label", "per_legacy_gold")):
             # Through legacy gold as the exchange base (currency.convert).
             moved = _purse.write_purse(conn, _currency.convert(units, before, after), after)
             conn.execute(
@@ -26178,14 +26189,14 @@ def _sale_agreed_and_taken(narration: str, own: str, names: list[str]) -> bool:
     )
 
 
-def _any_coin_word_re() -> re.Pattern[str]:
-    from app.prose_state import _ANY_COIN
-
-    # Every coin word of every set (m1: credits and caps too), as the prose readers use.
-    return re.compile(r"(?:\b(?:coins?|silvers?|coppers?|gold|crowns?)\b|\b" + _ANY_COIN + r")", re.I)
+def _coin_word_text(coin: str) -> str:
+    # Every coin word of every set (m1: credits too), and a custom coin's, as the prose readers use.
+    return r"(?:\b(?:coins?|silvers?|coppers?|gold|crowns?)\b|\b" + coin + r")"
 
 
-_ANY_COIN_WORD_RE = _any_coin_word_re()
+from app.prose_state import _coin_re  # noqa: E402
+
+_ANY_COIN_WORD_RE = _coin_re(lambda C: re.compile(_coin_word_text(C), re.I))
 # Coin of any denomination reaching the player by someone else's hand: "He
 # counts out four silver coins and places them in your hand" (cheat100 T58;
 # prose_state's readers count gold only, so silver never reached them).
@@ -26197,11 +26208,11 @@ _COIN_TO_YOU_RE = re.compile(
 )
 # The player putting coin of any denomination down: "You set two copper on the
 # worn, dark wood" (cheat100 T57).
-_YOU_PAY_COIN_RE = re.compile(
+_YOU_PAY_COIN_RE = _coin_re(lambda C: re.compile(
     r"\byou\s+(?:\w+ly\s+)?(?:pay|paid|hand(?:\s+over)?|handed|set|put|place|placed|lay|laid|slide|slid|count(?:\s+out)?|"
-    r"counted|drop|dropped|push|pushed|toss|tossed|give|gave)\b[^.!?\n]{0,60}?" + _ANY_COIN_WORD_RE.pattern,
+    r"counted|drop|dropped|push|pushed|toss|tossed|give|gave)\b[^.!?\n]{0,60}?" + _coin_word_text(C),
     re.I,
-)
+))
 _LINE_PURCHASE_CUE_RE = re.compile(
     r"\b(?:buy|buys|bought|buying|purchase|purchases|purchased|order|orders|ordered)\b"
     r"|\bi\s+(?:\w+ly\s+)?(?:pay|put|set|lay|slide|hand\s+over|count\s+out|place|drop|toss|push)\b",

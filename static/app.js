@@ -483,6 +483,69 @@ const ABILITY_PRESETS = [
     power_type: "compounding",
     growth: { pace: "steady", start: "weak", grows: "" },
   },
+  {
+    name: "Stillwater Nerve",
+    description: "Hands stay steady for one delicate task while everything around goes wrong.",
+    locked: false,
+    prerequisites: "",
+    cost: "Shaking hands for an hour afterward.",
+    power_type: "linear",
+    growth: { pace: "steady", start: "ordinary", grows: "" },
+  },
+  {
+    name: "Borrowed Face",
+    description: "For a few breaths, a stranger takes you for someone they already trust.",
+    locked: true,
+    prerequisites: "Unlocks after being mistaken for someone else and playing along.",
+    cost: "Forget one small detail of your own past each use.",
+    power_type: "breakthrough",
+    growth: { pace: "slow", start: "weak", grows: "" },
+  },
+  {
+    name: "Kindling Word",
+    description: "A spoken word starts a small flame in dry tinder within arm's reach.",
+    locked: false,
+    prerequisites: "",
+    cost: "A dry throat that makes speech hard for a while.",
+    power_type: "compounding",
+    growth: { pace: "steady", start: "weak", grows: "" },
+  },
+  {
+    name: "Wayfinder's Itch",
+    description: "Always knows which way leads back to the last place you slept.",
+    locked: false,
+    prerequisites: "",
+    cost: "",
+    power_type: "passive",
+    growth: { pace: "slow", start: "ordinary", grows: "" },
+  },
+  {
+    name: "Iron Stomach",
+    description: "Keeps down spoiled food, bad water and most poisons, at a price later.",
+    locked: false,
+    prerequisites: "",
+    cost: "Fever the next night after anything truly foul.",
+    power_type: "linear",
+    growth: { pace: "steady", start: "ordinary", grows: "" },
+  },
+  {
+    name: "Hollow Step",
+    description: "Walks without a sound for a short stretch, as long as you do not speak.",
+    locked: true,
+    prerequisites: "Needs a night spent hiding from something hunting you.",
+    cost: "Ringing ears until you next sleep.",
+    power_type: "compounding",
+    growth: { pace: "fast", start: "weak", grows: "" },
+  },
+  {
+    name: "Quick Tally",
+    description: "Counts a small group at a glance: coins, crates or guards.",
+    locked: false,
+    prerequisites: "",
+    cost: "A dull headache past the third count in a day.",
+    power_type: "compounding",
+    growth: { pace: "steady", start: "weak", grows: "" },
+  },
 ];
 
 const SYSTEM_STYLE_DESCRIPTIONS = {
@@ -21428,6 +21491,8 @@ async function startGame(event) {
       economy: readListSetting(formData, "economy", "scarce"),
       // The world's money (m1): "auto" lets the engine pick it from the theme.
       currency_set: setupValueText(formData, "currency_set", "auto", 40),
+      currency_coin: setupValueText(formData, "currency_coin", "", 30),
+      currency_coin_plural: setupValueText(formData, "currency_coin_plural", "", 30),
       loot_rarity: setupValueText(formData, "loot_rarity", "earned and uncommon", 80),
       inventory_weight_limit: intField(formData, "inventory_weight_limit", 60, 1, 100000),
       inventory_slot_limit: intField(formData, "inventory_slot_limit", 24, 1, 10000),
@@ -25028,7 +25093,6 @@ if (!mapAvatarUrl) {
     /* ignore */
   }
 }
-const _pixelTileCache = new Map();
 const _imageCache = new Map();
 
 initWorldMapUi().catch(() => {});
@@ -25111,44 +25175,6 @@ async function initWorldMapUi() {
   return run;
 }
 
-const MAP_STATE_COLORS = {
-  water: "#2a5f8f",
-  plains: "#6b8f4e",
-  forest: "#2f5d34",
-  desert: "#c2a15a",
-  mountain: "#7a7a86",
-  hill: "#8a9a5b",
-  cliff: "#5c5c66",
-  city: "#c9a227",
-  town: "#d4b56a",
-  village: "#b8956a",
-  road: "#9a8060",
-  ruins: "#8b6f6f",
-  monolith: "#b07cff",
-  void: "#0b0d12",
-  asteroid: "#6e6a62",
-  station: "#6ec0ff",
-  ash: "#6a6660",
-  lava: "#c23b22",
-  ice: "#a8d4e6",
-  swamp: "#3d5c3a",
-  beach: "#d2c08a",
-  dungeon: "#3a3040",
-  cavern: "#2c2836",
-  mushroom: "#c6d36a",
-  crystal: "#c9b6ff",
-  nebula: "#6b4c9a",
-  volcano: "#8a4030",
-  harbor: "#4c8ca8",
-  gate: "#c46b4a",
-  waterfall: "#7ec8e3",
-  wreck: "#6a5a48",
-  farm: "#8aaa55",
-  colony: "#8eb4c9",
-  shipyard: "#7a8ea0",
-  anomaly: "#d27cff",
-};
-
 function paintMapCanvas(mapData, canvas) {
   if (!canvas || !mapData) return;
   const preview = mapData.preview && Array.isArray(mapData.preview.tiles) ? mapData.preview : null;
@@ -25174,8 +25200,11 @@ function paintMapCanvas(mapData, canvas) {
   canvas.height = height * cell;
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
-  ctx.imageSmoothingEnabled = false;
-  ctx.fillStyle = "#12151c";
+  // The thread chart in miniature: the world's ground cast, towns in thread,
+  // you as a ring. Cells are small here, so the cast is a step lighter.
+  if (mapData.preset_id) mapPresetId = String(mapData.preset_id);
+  const pal = mapPalette();
+  ctx.fillStyle = cssToken("--ink", "#0a0a0f");
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   const byPos = new Map();
   tiles.forEach((t) => {
@@ -25184,19 +25213,24 @@ function paintMapCanvas(mapData, canvas) {
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
       const t = byPos.get(`${x},${y}`) || (Array.isArray(mapData.grid) ? mapData.grid[y]?.[x] : null) || {};
-      const state = String(t.state || "?");
-      ctx.fillStyle = MAP_STATE_COLORS[state] || "#3a4150";
+      const family = mapFamily(t.state);
+      if (family === "settle") {
+        ctx.fillStyle = mapThreadHsl(72, 0.85);
+      } else {
+        const [hue, sat] = pal[family] || [0, 0];
+        ctx.fillStyle = `hsl(${hue} ${sat}% ${family === "water" ? 17 : 14}%)`;
+      }
       ctx.fillRect(x * cell, y * cell, cell, cell);
     }
   }
   const px = Number(preview ? preview.player?.x : mapData.player?.x);
   const py = Number(preview ? preview.player?.y : mapData.player?.y);
   if (Number.isFinite(px) && Number.isFinite(py)) {
-    ctx.fillStyle = "#ff4d6d";
-    ctx.fillRect(px * cell, py * cell, cell, cell);
-    ctx.strokeStyle = "#fff";
-    ctx.lineWidth = 1;
-    ctx.strokeRect(px * cell + 0.5, py * cell + 0.5, cell - 1, cell - 1);
+    ctx.beginPath();
+    ctx.arc((px + 0.5) * cell, (py + 0.5) * cell, Math.max(3, cell * 0.9), 0, Math.PI * 2);
+    ctx.strokeStyle = mapThreadHsl(92);
+    ctx.lineWidth = Math.max(1.5, cell / 5);
+    ctx.stroke();
   }
 }
 
@@ -25931,153 +25965,6 @@ function loadImageEl(src) {
   });
 }
 
-/** Procedural 16×16 / 32×32 pixel terrain (fallback when archive art missing). */
-function getPixelTileSprite(state, size = 16) {
-  const key = `${state}|${size}`;
-  if (_pixelTileCache.has(key)) return _pixelTileCache.get(key);
-  const s = Math.max(16, Math.min(32, size));
-  const c = document.createElement("canvas");
-  c.width = s;
-  c.height = s;
-  const ctx = c.getContext("2d");
-  ctx.imageSmoothingEnabled = false;
-  const base = MAP_STATE_COLORS[state] || "#3a4150";
-  ctx.fillStyle = base;
-  ctx.fillRect(0, 0, s, s);
-  // Dither / detail in true pixel steps
-  const step = s === 16 ? 1 : 2;
-  const darken = (hex, a) => {
-    ctx.fillStyle = hex;
-    ctx.globalAlpha = a;
-  };
-  // simple pattern families
-  if (state === "water" || state === "waterfall") {
-    darken("#1a3a5c", 1);
-    ctx.fillRect(0, 0, s, s);
-    ctx.fillStyle = "#3d7ab0";
-    for (let y = 0; y < s; y += step * 2) {
-      for (let x = (y / step) % 2 === 0 ? 0 : step; x < s; x += step * 2) {
-        ctx.fillRect(x, y, step, step);
-      }
-    }
-    ctx.fillStyle = "#8fd0ff";
-    ctx.globalAlpha = 0.5;
-    ctx.fillRect(step * 2, step * 3, step, step);
-    ctx.globalAlpha = 1;
-  } else if (state === "forest" || state === "swamp") {
-    ctx.fillStyle = "#1e4a28";
-    ctx.fillRect(0, 0, s, s);
-    ctx.fillStyle = "#2f7a3a";
-    for (let i = 0; i < 8; i += 1) {
-      const x = ((i * 5) % (s - step * 2)) + step;
-      const y = ((i * 7) % (s - step * 2)) + step;
-      ctx.fillRect(x, y, step * 2, step * 2);
-    }
-    ctx.fillStyle = "#0e2014";
-    ctx.fillRect(s / 2 - step, s - step * 3, step * 2, step * 3);
-  } else if (state === "mountain" || state === "cliff" || state === "hill" || state === "volcano") {
-    ctx.fillStyle = "#4a4a55";
-    ctx.fillRect(0, 0, s, s);
-    ctx.fillStyle = "#8a8a96";
-    ctx.beginPath();
-    ctx.moveTo(s / 2, step);
-    ctx.lineTo(s - step, s - step);
-    ctx.lineTo(step, s - step);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = "#dfe6f0";
-    ctx.fillRect(s / 2 - step, step * 2, step * 2, step);
-  } else if (state === "city" || state === "town" || state === "village" || state === "station" || state === "colony") {
-    ctx.fillStyle = "#3a3428";
-    ctx.fillRect(0, 0, s, s);
-    ctx.fillStyle = "#c9a227";
-    ctx.fillRect(step * 2, step * 4, s - step * 4, s - step * 5);
-    ctx.fillStyle = "#6a5030";
-    ctx.fillRect(step * 3, step * 2, s - step * 6, step * 3);
-    ctx.fillStyle = "#ffef9a";
-    ctx.fillRect(step * 4, step * 6, step, step);
-    ctx.fillRect(s - step * 5, step * 6, step, step);
-  } else if (state === "desert" || state === "beach" || state === "ash") {
-    ctx.fillStyle = base;
-    ctx.fillRect(0, 0, s, s);
-    ctx.fillStyle = "rgba(255,255,255,0.15)";
-    for (let y = step; y < s; y += step * 3) {
-      ctx.fillRect(0, y, s, step);
-    }
-  } else if (state === "road" || state === "bridge") {
-    ctx.fillStyle = "#5a6a3a";
-    ctx.fillRect(0, 0, s, s);
-    ctx.fillStyle = "#9a8060";
-    ctx.fillRect(0, s / 2 - step * 2, s, step * 4);
-    ctx.fillStyle = "#c4b08a";
-    ctx.fillRect(0, s / 2 - step, s, step * 2);
-  } else if (state === "cavern" || state === "dungeon") {
-    ctx.fillStyle = "#241f2c";
-    ctx.fillRect(0, 0, s, s);
-    ctx.fillStyle = "#4a4458";
-    ctx.fillRect(step, step * 3, s - step * 2, step);
-    ctx.fillRect(step * 2, step * 8, step * 4, step);
-    ctx.fillStyle = "#1a1620";
-    ctx.fillRect(0, s - step * 3, s, step * 3);
-  } else if (state === "mushroom") {
-    ctx.fillStyle = "#243028";
-    ctx.fillRect(0, 0, s, s);
-    ctx.fillStyle = "#d6e07a";
-    ctx.fillRect(step * 3, step * 2, step * 4, step * 2);
-    ctx.fillRect(step * 8, step * 7, step * 3, step * 2);
-    ctx.fillStyle = "#8a6a48";
-    ctx.fillRect(step * 4, step * 4, step, step * 4);
-    ctx.fillRect(step * 9, step * 9, step, step * 3);
-  } else if (state === "crystal") {
-    ctx.fillStyle = "#2a2438";
-    ctx.fillRect(0, 0, s, s);
-    ctx.fillStyle = "#d7c6ff";
-    ctx.beginPath();
-    ctx.moveTo(s / 2, step);
-    ctx.lineTo(s / 2 + step * 2, s / 2);
-    ctx.lineTo(s / 2, s - step * 2);
-    ctx.lineTo(s / 2 - step * 2, s / 2);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = "#8f7ad4";
-    ctx.fillRect(step * 2, step * 6, step, step * 3);
-  } else if (state === "lava") {
-    ctx.fillStyle = "#3a221c";
-    ctx.fillRect(0, 0, s, s);
-    ctx.fillStyle = "#e05a28";
-    ctx.fillRect(step, s / 2, s - step * 2, step * 2);
-    ctx.fillRect(s / 2, step * 2, step * 2, s - step * 4);
-    ctx.fillStyle = "#ffd27a";
-    ctx.fillRect(s / 2, s / 2, step, step);
-  } else if (state === "void" || state === "nebula") {
-    ctx.fillStyle = state === "nebula" ? "#2a1848" : "#05060a";
-    ctx.fillRect(0, 0, s, s);
-    ctx.fillStyle = "#fff";
-    for (let i = 0; i < 6; i += 1) {
-      ctx.globalAlpha = 0.4 + (i % 3) * 0.15;
-      ctx.fillRect((i * 7) % s, (i * 11) % s, step, step);
-    }
-    ctx.globalAlpha = 1;
-  } else {
-    // plains / default dither
-    ctx.fillStyle = base;
-    ctx.fillRect(0, 0, s, s);
-    ctx.fillStyle = "rgba(0,0,0,0.18)";
-    for (let y = 0; y < s; y += step * 2) {
-      for (let x = (y / step) % 2 === 0 ? 0 : step; x < s; x += step * 2) {
-        ctx.fillRect(x, y, step, step);
-      }
-    }
-  }
-  // pixel border
-  ctx.globalAlpha = 0.35;
-  ctx.strokeStyle = "#000";
-  ctx.strokeRect(0.5, 0.5, s - 1, s - 1);
-  ctx.globalAlpha = 1;
-  _pixelTileCache.set(key, c);
-  return c;
-}
-
 /**
  * Fit a square (or near-square) face portrait into a circular map token.
  * Does **not** zoom/crop into the face — uses the whole portrait with cover-fit.
@@ -26202,72 +26089,77 @@ function updateMapAvatarPreview(url) {
   }
 }
 
+// Markers are lines too (thread chart): danger in the moon's red, a job in the
+// reward colour, everything else in thread. A dark disc under each keeps it
+// readable over any ground.
+function chartMarkerBase(ctx, cx, cy, r) {
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * 1.25, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
+  ctx.fill();
+}
+
 function drawMapIntelMarker(ctx, dx, dy, cell, marker) {
   if (!ctx || !marker) return;
   const kind = String(marker.kind || "note");
   const cx = dx + cell / 2;
   const cy = dy + cell / 2;
   const r = Math.max(3, cell * 0.22);
-  let fill = "#9ecbff";
-  if (kind === "settlement" || kind === "town" || kind === "city") fill = "#ffd56a";
-  else if (kind === "danger") fill = "#ff6b6b";
-  else if (kind === "landmark") fill = "#c4a0ff";
+  const line = Math.max(1, cell / 30);
+  ctx.save();
+  chartMarkerBase(ctx, cx, cy, r);
+  ctx.lineWidth = line * 1.3;
   ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fillStyle = fill;
-  ctx.globalAlpha = 0.92;
-  ctx.fill();
-  ctx.globalAlpha = 1;
-  ctx.strokeStyle = "rgba(0,0,0,0.75)";
-  ctx.lineWidth = Math.max(1, cell / 20);
+  if (kind === "settlement" || kind === "town" || kind === "city") {
+    // a town heard of: a hollow shard
+    chartShardPath(ctx, cx - r, cy - r, cx + r, cy + r, r * 0.5);
+    ctx.strokeStyle = mapThreadHsl(84, 0.75);
+  } else if (kind === "danger") {
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.moveTo(cx - r * 0.5, cy - r * 0.5);
+    ctx.lineTo(cx + r * 0.5, cy + r * 0.5);
+    ctx.moveTo(cx + r * 0.5, cy - r * 0.5);
+    ctx.lineTo(cx - r * 0.5, cy + r * 0.5);
+    ctx.strokeStyle = cssToken("--moon", "hsl(350 62% 58%)");
+  } else if (kind === "landmark") {
+    ctx.moveTo(cx, cy - r);
+    ctx.lineTo(cx + r, cy);
+    ctx.lineTo(cx, cy + r);
+    ctx.lineTo(cx - r, cy);
+    ctx.closePath();
+    ctx.strokeStyle = mapThreadHsl(80);
+  } else {
+    ctx.arc(cx, cy, r * 0.8, 0, Math.PI * 2);
+    ctx.strokeStyle = mapThreadHsl(72, 0.8);
+  }
   ctx.stroke();
-  // Pin stem for readability on dark fog
-  ctx.beginPath();
-  ctx.moveTo(cx, cy + r * 0.85);
-  ctx.lineTo(cx, dy + cell - 2);
-  ctx.strokeStyle = fill;
-  ctx.lineWidth = Math.max(1, cell / 18);
-  ctx.stroke();
+  ctx.restore();
 }
 
 /**
- * Draw a yellow quest exclamation marker at canvas pixel position (dx, dy).
- * cell is the pixel size of one map tile.
+ * Draw a quest marker (a ring with "!" in the reward colour) at canvas pixel
+ * position (dx, dy). cell is the pixel size of one map tile.
  */
 function drawQuestMarker(ctx, dx, dy, cell) {
   if (!ctx) return;
   const cx = dx + cell / 2;
   const cy = dy + cell / 2;
-  const r = Math.max(4, cell * 0.28);
-  // Outer glow
+  const r = Math.max(4, cell * 0.26);
+  const line = Math.max(1, cell / 30);
+  const warn = cssToken("--warn", "hsl(32 70% 62%)");
   ctx.save();
+  chartMarkerBase(ctx, cx, cy, r);
+  ctx.strokeStyle = warn;
+  ctx.lineWidth = line * 1.4;
   ctx.beginPath();
-  ctx.arc(cx, cy - r * 0.15, r, 0, Math.PI * 2);
-  ctx.fillStyle = "#ffdd00";
-  ctx.globalAlpha = 0.18;
-  ctx.fill();
-  ctx.globalAlpha = 1;
-  // Pin circle
-  ctx.beginPath();
-  ctx.arc(cx, cy - r * 0.15, r * 0.72, 0, Math.PI * 2);
-  ctx.fillStyle = "#ffcc00";
-  ctx.fill();
-  ctx.strokeStyle = "rgba(0,0,0,0.85)";
-  ctx.lineWidth = Math.max(1, cell / 16);
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.moveTo(cx, cy - r * 0.55);
+  ctx.lineTo(cx, cy + r * 0.15);
   ctx.stroke();
-  // Exclamation mark
-  ctx.fillStyle = "#1a1200";
-  ctx.font = `bold ${Math.max(8, Math.round(r * 0.85))}px sans-serif`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText("!", cx, cy - r * 0.2);
-  // Pin stem
   ctx.beginPath();
-  ctx.moveTo(cx, cy + r * 0.52);
-  ctx.lineTo(cx, dy + cell - 1);
-  ctx.strokeStyle = "#ffcc00";
-  ctx.lineWidth = Math.max(1, cell / 14);
-  ctx.stroke();
+  ctx.arc(cx, cy + r * 0.45, line * 1.1, 0, Math.PI * 2);
+  ctx.fillStyle = warn;
+  ctx.fill();
   ctx.restore();
 }
 
@@ -26305,57 +26197,40 @@ function drawQuestMarkersOnCanvas(canvas, questMarkers, playerPos, mode) {
 }
 
 /**
- * Draw an NPC map marker at canvas pixel position (dx, dy).
- * markerType: "vendor" (blue 🛒), "quest_npc" (orange 👤), "watched" (purple 📌)
- * cell: pixel size of one map tile
+ * Draw an NPC map marker at canvas pixel position (dx, dy): a small ring
+ * holding one mark. vendor = a coin (a ring in a ring), quest_npc = "!" in the
+ * reward colour, watched = a needle. cell: pixel size of one map tile.
  */
 function drawNpcMarker(ctx, dx, dy, markerType, cell) {
   if (!ctx) return;
-  const cx = dx + cell / 2;
-  const cy = dy + cell / 2;
-  const r = Math.max(4, cell * 0.26);
-
-  // Colour scheme per type
-  const colours = {
-    vendor:    { bg: "#1e90ff", border: "#005fcc", text: "#fff", glyph: "🛒" },
-    quest_npc: { bg: "#ff8c00", border: "#b85c00", text: "#1a0900", glyph: "👤" },
-    watched:   { bg: "#9b30ff", border: "#5e0099", text: "#fff", glyph: "📌" },
-  };
-  const col = colours[markerType] || colours.vendor;
-
+  const cx = dx + cell * 0.72;
+  const cy = dy + cell * 0.28;
+  const r = Math.max(3, cell * 0.17);
+  const line = Math.max(1, cell / 30);
+  const colour = markerType === "quest_npc" ? cssToken("--warn", "hsl(32 70% 62%)") : mapThreadHsl(84);
   ctx.save();
-
-  // Outer glow
+  chartMarkerBase(ctx, cx, cy, r);
+  ctx.strokeStyle = colour;
+  ctx.lineWidth = line * 1.2;
   ctx.beginPath();
-  ctx.arc(cx, cy - r * 0.15, r, 0, Math.PI * 2);
-  ctx.fillStyle = col.bg;
-  ctx.globalAlpha = 0.18;
-  ctx.fill();
-  ctx.globalAlpha = 1;
-
-  // Pin circle
-  ctx.beginPath();
-  ctx.arc(cx, cy - r * 0.15, r * 0.72, 0, Math.PI * 2);
-  ctx.fillStyle = col.bg;
-  ctx.fill();
-  ctx.strokeStyle = col.border;
-  ctx.lineWidth = Math.max(1, cell / 16);
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  if (markerType === "quest_npc") {
+    ctx.moveTo(cx, cy - r * 0.55);
+    ctx.lineTo(cx, cy + r * 0.2);
+  } else if (markerType === "watched") {
+    ctx.moveTo(cx, cy - r * 0.6);
+    ctx.lineTo(cx, cy + r * 0.6);
+  } else {
+    ctx.moveTo(cx + r * 0.42, cy);
+    ctx.arc(cx, cy, r * 0.42, 0, Math.PI * 2);
+  }
   ctx.stroke();
-
-  // Glyph inside circle
-  ctx.font = `${Math.max(7, Math.round(r * 0.72))}px sans-serif`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(col.glyph, cx, cy - r * 0.18);
-
-  // Pin stem
-  ctx.beginPath();
-  ctx.moveTo(cx, cy + r * 0.52);
-  ctx.lineTo(cx, dy + cell - 1);
-  ctx.strokeStyle = col.bg;
-  ctx.lineWidth = Math.max(1, cell / 14);
-  ctx.stroke();
-
+  if (markerType === "quest_npc") {
+    ctx.beginPath();
+    ctx.arc(cx, cy + r * 0.5, line, 0, Math.PI * 2);
+    ctx.fillStyle = colour;
+    ctx.fill();
+  }
   ctx.restore();
 }
 
@@ -26389,14 +26264,255 @@ function drawNpcMarkersOnCanvas(canvas, npcMarkers, playerPos, mode) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// The thread chart (Stell, 2026-10-30, style A of three mockups). The world map
+// is a drawn chart in the interface's own light: the ground is near-black with a
+// faint cast of its terrain, and everything on it is a fine line (waves,
+// contours, peaks, cracks, tree crowns, dashed roads). Towns are small shards,
+// the player is a ring of thread with a needle, fog is the void with a faint
+// dot grid that fades away from known land. Terrain hues are world art and
+// stay here per world preset (UI_RULEBOOK §7); the chrome asks the tokens.
+const MAP_FAMILY = {
+  water: "water", harbor: "water", waterfall: "water",
+  plains: "open", farm: "open", beach: "open", desert: "open",
+  forest: "wood", swamp: "wood", mushroom: "wood",
+  hill: "hill", mountain: "peak", cliff: "peak", volcano: "peak",
+  ash: "scorch", lava: "scorch",
+  ruins: "site", wreck: "site", dungeon: "site", cavern: "site", monolith: "site", anomaly: "site", crystal: "site",
+  road: "road", gate: "road",
+  city: "settle", town: "settle", village: "settle", station: "settle", colony: "settle", shipyard: "settle",
+  void: "space", nebula: "space", asteroid: "rock",
+};
+// [hue, saturation] per family; lightness is the chart's.
+const MAP_PALETTE_BASE = { water: [205, 38], open: [80, 22], wood: [130, 28], hill: [60, 20], peak: [220, 8], scorch: [14, 40], site: [290, 14], road: [35, 22], settle: [38, 34], space: [235, 24], rock: [30, 8] };
+const MAP_PALETTES = {
+  ash_plain: { water: [200, 22], open: [34, 30], wood: [70, 16], hill: [28, 26], peak: [20, 10], scorch: [12, 40], site: [24, 22], road: [30, 20], settle: [36, 34] },
+  coastal_scrap: { water: [195, 34], open: [42, 24], wood: [110, 18], site: [28, 20], settle: [190, 26] },
+  mountain_pass: { open: [70, 16], wood: [150, 20], hill: [40, 14], peak: [215, 10] },
+  deep_caverns: { open: [270, 10], wood: [300, 30], site: [265, 26], peak: [250, 8], water: [210, 30] },
+  orbital_belt: { water: [200, 30], open: [220, 12], wood: [160, 20], hill: [220, 10], site: [280, 30], road: [210, 24], settle: [195, 40], space: [235, 30], rock: [30, 10] },
+  star_lane: { site: [280, 30], road: [210, 24], settle: [195, 40], space: [240, 34], rock: [30, 10] },
+};
+let mapPresetId = "";
+
+function mapPalette() {
+  return { ...MAP_PALETTE_BASE, ...(MAP_PALETTES[mapPresetId] || {}) };
+}
+
+function mapFamily(state) {
+  return MAP_FAMILY[String(state || "")] || "open";
+}
+
+function mapHash(x, y, k = 0) {
+  const s = Math.sin(x * 127.1 + y * 311.7 + k * 74.7) * 43758.5453;
+  return s - Math.floor(s);
+}
+
+function mapThreadHsl(light, alpha = 1) {
+  const h = Number(cssToken("--thread-h", "264")) || 264;
+  const s = parseFloat(cssToken("--thread-s", "70%")) || 70;
+  return `hsla(${h} ${s}% ${light}% / ${alpha})`;
+}
+
+// One terrain mark in the tile at (x, y), size k; gx, gy keep it stable per tile.
+function drawChartGlyph(ctx, family, state, x, y, k, gx, gy) {
+  const r = (n) => mapHash(gx, gy, n);
+  ctx.beginPath();
+  if (family === "water") {
+    for (let i = 0; i < 2; i += 1) {
+      const yy = y + k * (0.35 + i * 0.32) + (r(i) - 0.5) * k * 0.06;
+      const xx = x + k * (0.18 + r(i + 3) * 0.2);
+      ctx.moveTo(xx, yy);
+      ctx.quadraticCurveTo(xx + k * 0.15, yy - k * 0.1, xx + k * 0.3, yy);
+      ctx.quadraticCurveTo(xx + k * 0.45, yy + k * 0.1, xx + k * 0.6, yy);
+    }
+  } else if (family === "open") {
+    if (r(1) < 0.55) {
+      const ox = x + k * (0.2 + r(2) * 0.6);
+      const oy = y + k * (0.2 + r(3) * 0.6);
+      ctx.moveTo(ox, oy);
+      ctx.lineTo(ox + k * 0.12, oy);
+    }
+  } else if (family === "wood") {
+    for (let i = 0; i < 3; i += 1) {
+      const cx = x + k * (0.22 + ((i * 0.31 + r(i)) % 0.6));
+      const cy = y + k * (0.3 + r(i + 5) * 0.45);
+      ctx.moveTo(cx + k * 0.11, cy);
+      ctx.arc(cx, cy, k * 0.11, 0, Math.PI * 2);
+      ctx.moveTo(cx, cy + k * 0.11);
+      ctx.lineTo(cx, cy + k * 0.22);
+    }
+  } else if (family === "hill") {
+    ctx.moveTo(x + k * 0.15, y + k * 0.7);
+    ctx.quadraticCurveTo(x + k * 0.5, y + k * 0.2, x + k * 0.85, y + k * 0.7);
+    ctx.moveTo(x + k * 0.32, y + k * 0.7);
+    ctx.quadraticCurveTo(x + k * 0.5, y + k * 0.45, x + k * 0.68, y + k * 0.7);
+  } else if (family === "peak") {
+    ctx.moveTo(x + k * 0.12, y + k * 0.82);
+    ctx.lineTo(x + k * 0.5, y + k * 0.14);
+    ctx.lineTo(x + k * 0.88, y + k * 0.82);
+    ctx.moveTo(x + k * 0.5, y + k * 0.14);
+    ctx.lineTo(x + k * 0.42, y + k * 0.5);
+    ctx.lineTo(x + k * 0.55, y + k * 0.62);
+  } else if (family === "scorch") {
+    let xx = x + k * 0.15;
+    let yy = y + k * (0.3 + r(1) * 0.4);
+    ctx.moveTo(xx, yy);
+    for (let i = 0; i < 4; i += 1) {
+      xx += k * 0.18;
+      yy += (r(i + 2) - 0.5) * k * 0.35;
+      ctx.lineTo(xx, yy);
+    }
+  } else if (family === "site") {
+    const s = k * 0.26;
+    const cx = x + k / 2;
+    const cy = y + k / 2;
+    ctx.moveTo(cx - s, cy - s * 0.2);
+    ctx.lineTo(cx - s, cy + s);
+    ctx.lineTo(cx + s, cy + s);
+    ctx.lineTo(cx + s, cy - s);
+    ctx.lineTo(cx + s * 0.2, cy - s);
+    ctx.moveTo(cx - s * 0.4, cy - s * 0.6);
+    ctx.lineTo(cx - s * 0.1, cy - s * 0.95);
+  } else if (family === "space") {
+    for (let i = 0; i < 2; i += 1) {
+      if (r(i) < 0.5) {
+        const sx = x + r(i + 4) * k;
+        const sy = y + r(i + 6) * k;
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(sx + Math.max(1, k * 0.04), sy);
+      }
+    }
+    if (state === "nebula") {
+      ctx.moveTo(x + k * 0.8, y + k * 0.5);
+      ctx.arc(x + k * 0.5, y + k * 0.5, k * 0.3, 0, Math.PI * 1.4);
+    }
+  } else if (family === "rock") {
+    const cx = x + k / 2;
+    const cy = y + k / 2;
+    ctx.moveTo(cx - k * 0.2, cy);
+    ctx.lineTo(cx - k * 0.05, cy - k * 0.2);
+    ctx.lineTo(cx + k * 0.22, cy - k * 0.08);
+    ctx.lineTo(cx + k * 0.15, cy + k * 0.2);
+    ctx.lineTo(cx - k * 0.12, cy + k * 0.16);
+    ctx.closePath();
+  }
+  ctx.stroke();
+}
+
+// A shard outline (two opposite corners cut) from (x0, y0) to (x1, y1).
+function chartShardPath(ctx, x0, y0, x1, y1, cut) {
+  ctx.beginPath();
+  ctx.moveTo(x0 + cut, y0);
+  ctx.lineTo(x1, y0);
+  ctx.lineTo(x1, y1 - cut);
+  ctx.lineTo(x1 - cut, y1);
+  ctx.lineTo(x0, y1);
+  ctx.lineTo(x0, y0 + cut);
+  ctx.closePath();
+}
+
+// Towns: connected settlement tiles are one place, one shard and one name.
+// tiles are {px, py, gx, gy, visited, name}; px/py are canvas tile indices.
+function drawChartTowns(ctx, townTiles, cell, line) {
+  const key = (t) => `${t.px},${t.py}`;
+  const byKey = new Map(townTiles.map((t) => [key(t), t]));
+  const seen = new Set();
+  for (const first of townTiles) {
+    if (seen.has(key(first))) continue;
+    const group = [];
+    const stack = [first];
+    seen.add(key(first));
+    while (stack.length) {
+      const t = stack.pop();
+      group.push(t);
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const n = byKey.get(`${t.px + dx},${t.py + dy}`);
+        if (n && !seen.has(key(n))) {
+          seen.add(key(n));
+          stack.push(n);
+        }
+      }
+    }
+    const xs = group.map((t) => t.px);
+    const ys = group.map((t) => t.py);
+    const x0 = Math.min(...xs) * cell + cell * 0.2;
+    const y0 = Math.min(...ys) * cell + cell * 0.2;
+    const x1 = (Math.max(...xs) + 1) * cell - cell * 0.2;
+    const y1 = (Math.max(...ys) + 1) * cell - cell * 0.2;
+    const visited = group.some((t) => t.visited);
+    ctx.save();
+    ctx.globalAlpha = visited ? 1 : 0.55;
+    chartShardPath(ctx, x0, y0, x1, y1, Math.min(cell * 0.3, (x1 - x0) / 3));
+    ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+    ctx.fill();
+    ctx.strokeStyle = mapThreadHsl(84);
+    ctx.lineWidth = line * 1.2;
+    ctx.stroke();
+    const cx = (x0 + x1) / 2;
+    const cy = (y0 + y1) / 2;
+    const r = Math.min(cell * 0.14, (x1 - x0) / 5);
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - r);
+    ctx.lineTo(cx + r, cy);
+    ctx.lineTo(cx, cy + r);
+    ctx.lineTo(cx - r, cy);
+    ctx.closePath();
+    ctx.fillStyle = mapThreadHsl(84);
+    ctx.fill();
+    const name = (group.find((t) => t.name) || {}).name || "";
+    if (name) {
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      ctx.font = `600 ${Math.round(Math.max(10 * dpr, Math.min(22 * dpr, cell * 0.4)))}px Inter, system-ui, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "alphabetic";
+      const label = name.toUpperCase();
+      ctx.lineWidth = Math.max(3, cell * 0.12);
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.85)";
+      ctx.strokeText(label, cx, y0 - cell * 0.22);
+      ctx.fillStyle = mapThreadHsl(84);
+      ctx.fillText(label, cx, y0 - cell * 0.22);
+    }
+    ctx.restore();
+  }
+}
+
+// The player: a ring of thread with a halo and a needle through it.
+function drawChartPlayer(ctx, cx, cy, cell, line) {
+  ctx.save();
+  const halo = ctx.createRadialGradient(cx, cy, 0, cx, cy, cell * 1.8);
+  halo.addColorStop(0, mapThreadHsl(75, 0.45));
+  halo.addColorStop(1, mapThreadHsl(60, 0));
+  ctx.fillStyle = halo;
+  ctx.fillRect(cx - cell * 2, cy - cell * 2, cell * 4, cell * 4);
+  ctx.strokeStyle = mapThreadHsl(88);
+  ctx.lineWidth = line * 1.5;
+  ctx.beginPath();
+  ctx.arc(cx, cy, cell * 0.42, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(cx, cy, cell * 0.16, 0, Math.PI * 2);
+  ctx.fillStyle = mapThreadHsl(92);
+  ctx.fill();
+  const needle = ctx.createLinearGradient(cx, cy - cell * 1.3, cx, cy + cell * 1.3);
+  needle.addColorStop(0, mapThreadHsl(85, 0));
+  needle.addColorStop(0.5, mapThreadHsl(85, 0.9));
+  needle.addColorStop(1, mapThreadHsl(85, 0));
+  ctx.strokeStyle = needle;
+  ctx.lineWidth = line;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - cell * 1.3);
+  ctx.lineTo(cx, cy - cell * 0.45);
+  ctx.moveTo(cx, cy + cell * 0.45);
+  ctx.lineTo(cx, cy + cell * 1.3);
+  ctx.stroke();
+  ctx.restore();
+}
+
 async function paintTileGrid(canvas, tiles, options = {}) {
   if (!canvas || !tiles?.length) return;
   const fog = Boolean(options.fog);
   const circle = Boolean(options.circle);
-  const tilePx = options.tilePx === 16 ? 16 : options.tilePx === 32 ? 32 : mapTilePx;
-  // Display scale: each logical tile is tilePx art, optionally scaled for full map
-  const scale = options.scale || (options.mode === "full" ? 1 : Math.max(1, Math.floor((options.cell || 32) / tilePx)));
-  let cell = tilePx * scale;
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -26425,18 +26541,57 @@ async function paintTileGrid(canvas, tiles, options = {}) {
     minY = -extent;
     maxX = extent;
     maxY = extent;
+  } else {
+    // The large map shows the land the player knows and a margin of fog, not
+    // every fogged tile in hand: the known patch filled a postcard before.
+    let kx0 = Infinity;
+    let ky0 = Infinity;
+    let kx1 = -Infinity;
+    let ky1 = -Infinity;
+    tiles.forEach((t) => {
+      if (!(t.visited || t.revealed || t.is_player || t.marker)) return;
+      const x = Number(t.rel_x != null ? t.rel_x : t.x);
+      const y = Number(t.rel_y != null ? t.rel_y : t.y);
+      kx0 = Math.min(kx0, x);
+      ky0 = Math.min(ky0, y);
+      kx1 = Math.max(kx1, x);
+      ky1 = Math.max(ky1, y);
+    });
+    if (Number.isFinite(kx0)) {
+      minX = Math.max(minX, kx0 - 2);
+      minY = Math.max(minY, ky0 - 2);
+      maxX = Math.min(maxX, kx1 + 2);
+      maxY = Math.min(maxY, ky1 + 2);
+    }
   }
   const w = maxX - minX + 1;
   const h = maxY - minY + 1;
-  if (options.memory && w * cell > 960) {
-    cell = Math.max(8, Math.floor(960 / w));
+  // The chart is drawn at the size it is shown (sharper on dense screens), not
+  // at the tile art's pixel size: its lines are one screen pixel wide.
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  let cell;
+  if (circle) {
+    const shown = canvas.clientWidth || canvas.getBoundingClientRect().width || 200;
+    cell = Math.max(24, Math.min(96, Math.round((shown * dpr * 1.5) / w)));
+  } else {
+    const wrap = options.fitTo || canvas.parentElement;
+    const fitW = Math.max(200, (wrap?.clientWidth || 800) - 32);
+    const fitH = Math.max(200, (wrap?.clientHeight || 600) - 32);
+    const fit = Math.floor(Math.min(fitW / w, fitH / h));
+    // A small known world is drawn large enough to read; a big one scrolls.
+    cell = Math.round(Math.max(28, Math.min(112, fit)) * dpr);
   }
+  const line = Math.max(1, cell / 30);
   canvas.width = w * cell;
   canvas.height = h * cell;
+  if (!circle) {
+    canvas.style.width = `${Math.round(canvas.width / dpr)}px`;
+    canvas.style.height = `${Math.round(canvas.height / dpr)}px`;
+  }
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
-  ctx.imageSmoothingEnabled = false;
-  ctx.fillStyle = "#080b10";
+  const ink = cssToken("--ink", "#07060b");
+  ctx.fillStyle = ink;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
   const cxCanvas = canvas.width / 2;
@@ -26459,12 +26614,25 @@ async function paintTileGrid(canvas, tiles, options = {}) {
     ctx.arc(cxCanvas, cyCanvas, circleR, 0, Math.PI * 2);
     ctx.closePath();
     ctx.clip();
-    // Void outside visited pocket (still inside circle)
-    ctx.fillStyle = "#0a0e14";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
 
+  // Names of the towns the player knows, by the tiles they cover.
+  const townNames = new Map();
+  (options.settlements || []).forEach((s) => {
+    const name = String(s?.name || "").trim();
+    if (!name) return;
+    const box = Array.isArray(s.bbox) && s.bbox.length === 4 ? s.bbox.map(Number) : null;
+    if (box && box.every(Number.isFinite) && (box[2] - box[0] + 1) * (box[3] - box[1] + 1) <= 64) {
+      for (let yy = box[1]; yy <= box[3]; yy += 1) for (let xx = box[0]; xx <= box[2]; xx += 1) townNames.set(`${xx},${yy}`, name);
+    }
+    townNames.set(`${Number(s.x)},${Number(s.y)}`, name);
+  });
+
+  const pal = mapPalette();
   const distant = [];
+  const cells = [];
+  const byIndex = new Map();
+  let player = null;
   for (const t of tiles) {
     const relX = Number(t.rel_x != null ? t.rel_x : t.x);
     const relY = Number(t.rel_y != null ? t.rel_y : t.y);
@@ -26472,103 +26640,164 @@ async function paintTileGrid(canvas, tiles, options = {}) {
       if ((t.visited || t.revealed) && !t.fog && !t.is_player) distant.push(t);
       continue;
     }
-    const x = relX - minX;
-    const y = relY - minY;
-    const dx = x * cell;
-    const dy = y * cell;
+    if (relX < minX || relX > maxX || relY < minY || relY > maxY) continue;
     const state = String(t.state || "?");
     const isFogged = (fog || circle) && (t.fog || (!t.visited && !t.revealed)) && !t.is_player;
-    const heard = Boolean(t.revealed) && !t.visited && !t.is_player;
     const isUnknown = state === "unknown" || state === "?" || !state;
+    const cellInfo = {
+      t,
+      px: relX - minX,
+      py: relY - minY,
+      state,
+      family: mapFamily(state),
+      known: !(isFogged || isUnknown),
+      heard: Boolean(t.revealed) && !t.visited && !t.is_player,
+      archive: t.image_data_url ? _imageCache.get(t.image_data_url) : null,
+    };
+    cells.push(cellInfo);
+    byIndex.set(`${cellInfo.px},${cellInfo.py}`, cellInfo);
+    if (t.is_player) player = cellInfo;
+  }
+  const at = (px, py) => byIndex.get(`${px},${py}`);
+  const lit = (c) => (c.heard ? 0.5 : 1);
 
-    if (isFogged || isUnknown) {
-      // True fog — no terrain leak for unseen land
-      ctx.fillStyle = circle ? "#1a2433" : "#141c28";
-      ctx.fillRect(dx, dy, cell, cell);
-      ctx.strokeStyle = "rgba(70, 90, 110, 0.14)";
-      ctx.lineWidth = 1;
-      ctx.strokeRect(dx + 0.5, dy + 0.5, cell - 1, cell - 1);
-    } else {
-      if (heard) ctx.globalAlpha = 0.75;
-      const archive = t.image_data_url ? _imageCache.get(t.image_data_url) : null;
-      if (archive) {
-        ctx.drawImage(archive, dx, dy, cell, cell);
-      } else {
-        const sprite = getPixelTileSprite(state, tilePx);
-        ctx.drawImage(sprite, dx, dy, cell, cell);
+  // Fog: the void with a faint dot grid that fades away from known land.
+  for (const c of cells) {
+    if (c.known) continue;
+    let d = 9;
+    for (let r = 1; r <= 3 && d === 9; r += 1) {
+      for (let oy = -r; oy <= r && d === 9; oy += 1) {
+        for (let ox = -r; ox <= r; ox += 1) {
+          const n = at(c.px + ox, c.py + oy);
+          if (n && n.known) {
+            d = r;
+            break;
+          }
+        }
       }
-      if (heard) ctx.globalAlpha = 1;
     }
-    if (t.is_settlement && !isFogged) {
-      ctx.strokeStyle = "#ffd56a";
-      ctx.lineWidth = Math.max(1, cell / 16);
-      ctx.strokeRect(dx + 1, dy + 1, cell - 2, cell - 2);
+    ctx.fillStyle = mapThreadHsl(60, d === 9 ? 0.05 : 0.24 - d * 0.05);
+    ctx.fillRect(c.px * cell + cell / 2 - line / 2, c.py * cell + cell / 2 - line / 2, line, line);
+  }
+  // Ground: the faintest cast of its terrain (or the player's own tile art).
+  for (const c of cells) {
+    if (!c.known) continue;
+    const dx = c.px * cell;
+    const dy = c.py * cell;
+    if (c.archive) {
+      ctx.globalAlpha = c.heard ? 0.6 : 1;
+      ctx.drawImage(c.archive, dx, dy, cell, cell);
+      ctx.globalAlpha = 1;
+      continue;
     }
-    // Intel markers (towns / danger from locals or lived life) show on fog
-    if (t.marker) {
-      drawMapIntelMarker(ctx, dx, dy, cell, t.marker);
-    }
-    if (t.is_player) {
-      const head = avatarSrc ? _imageCache.get(avatarSrc) : null;
-      if (head) {
-        // Circle crop + coded ring (border is map chrome, not in the image)
-        drawMapHeadToken(ctx, head, dx, dy, cell);
-      } else {
-        // fallback circular marker
-        const pad = Math.floor(cell * 0.18);
-        const size = cell - pad * 2;
-        const pcx = dx + pad + size / 2;
-        const pcy = dy + pad + size / 2;
-        const r = size / 2;
-        ctx.beginPath();
-        ctx.arc(pcx, pcy, r, 0, Math.PI * 2);
-        ctx.fillStyle = "#ff4d6d";
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(pcx, pcy - r * 0.12, r * 0.38, 0, Math.PI * 2);
-        ctx.fillStyle = "#ffd0d8";
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(pcx, pcy, r - 0.5, 0, Math.PI * 2);
-        ctx.strokeStyle = "rgba(255,255,255,0.9)";
-        ctx.lineWidth = Math.max(1, cell / 18);
-        ctx.stroke();
-      }
+    const [hue, sat] = pal[c.family] || [0, 0];
+    const light = c.heard ? 6 : c.family === "water" ? 11 : 9.5;
+    ctx.fillStyle = `hsl(${hue} ${sat}% ${light}%)`;
+    ctx.fillRect(dx, dy, cell, cell);
+  }
+  // Roads: dashed threads between neighbouring road and town tiles.
+  ctx.save();
+  ctx.setLineDash([line * 3, line * 3]);
+  ctx.lineWidth = line;
+  for (const c of cells) {
+    if (!c.known || !(c.family === "road" || c.t.is_settlement || c.family === "settle")) continue;
+    for (const [ox, oy] of [[1, 0], [0, 1]]) {
+      const n = at(c.px + ox, c.py + oy);
+      if (!n || !n.known) continue;
+      const nRoadish = n.family === "road" || n.t.is_settlement || n.family === "settle";
+      if (!nRoadish || (c.family !== "road" && n.family !== "road")) continue;
+      ctx.strokeStyle = `hsla(${pal.road[0]} 40% 70% / ${0.6 * Math.min(lit(c), lit(n))})`;
+      ctx.beginPath();
+      ctx.moveTo(c.px * cell + cell / 2, c.py * cell + cell / 2);
+      ctx.lineTo(n.px * cell + cell / 2, n.py * cell + cell / 2);
+      ctx.stroke();
     }
   }
   ctx.restore();
+  // Terrain marks, one fine line each.
+  ctx.lineWidth = line;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  for (const c of cells) {
+    if (!c.known || c.archive || c.family === "road" || c.family === "settle" || c.t.is_settlement) continue;
+    const [hue, sat] = pal[c.family] || [0, 0];
+    ctx.strokeStyle = `hsla(${hue} ${Math.min(55, sat + 15)}% 66% / ${c.heard ? 0.3 : 0.62})`;
+    drawChartGlyph(ctx, c.family, c.state, c.px * cell, c.py * cell, cell, Number(c.t.x), Number(c.t.y));
+  }
+  // Coasts as threads.
+  ctx.strokeStyle = `hsla(${pal.water[0]} 50% 72% / 0.55)`;
+  for (const c of cells) {
+    if (!c.known) continue;
+    for (const [ox, oy] of [[1, 0], [0, 1]]) {
+      const n = at(c.px + ox, c.py + oy);
+      if (!n || !n.known || (c.family === "water") === (n.family === "water")) continue;
+      ctx.beginPath();
+      if (ox) {
+        const x0 = (c.px + 1) * cell;
+        ctx.moveTo(x0, c.py * cell);
+        ctx.lineTo(x0, c.py * cell + cell);
+      } else {
+        const y0 = (c.py + 1) * cell;
+        ctx.moveTo(c.px * cell, y0);
+        ctx.lineTo(c.px * cell + cell, y0);
+      }
+      ctx.stroke();
+    }
+  }
+  drawChartTowns(
+    ctx,
+    cells
+      .filter((c) => c.known && (c.t.is_settlement || c.family === "settle"))
+      .map((c) => ({ px: c.px, py: c.py, visited: Boolean(c.t.visited), name: townNames.get(`${Number(c.t.x)},${Number(c.t.y)}`) || "" })),
+    cell,
+    line,
+  );
+  // Intel markers (towns / danger from locals or lived life) show on fog.
+  for (const c of cells) {
+    if (c.t.marker) drawMapIntelMarker(ctx, c.px * cell, c.py * cell, cell, c.t.marker);
+  }
+  if (player) {
+    const pcx = player.px * cell + cell / 2;
+    const pcy = player.py * cell + cell / 2;
+    const head = avatarSrc ? _imageCache.get(avatarSrc) : null;
+    drawChartPlayer(ctx, pcx, pcy, cell, line);
+    // The player's own map picture sits inside the ring.
+    if (head) drawMapHeadToken(ctx, head, player.px * cell + cell * 0.12, player.py * cell + cell * 0.12, cell * 0.76);
+  }
+  ctx.restore();
 
-  // Outer ring chrome for circular local map
+  // The lens's ring is a thread.
   if (circle) {
     ctx.beginPath();
-    ctx.arc(cxCanvas, cyCanvas, circleR - 0.5, 0, Math.PI * 2);
-    ctx.strokeStyle = "rgba(120, 200, 255, 0.55)";
-    ctx.lineWidth = Math.max(2, cell / 10);
+    ctx.arc(cxCanvas, cyCanvas, circleR - line, 0, Math.PI * 2);
+    ctx.strokeStyle = mapThreadHsl(72, 0.7);
+    ctx.lineWidth = line * 2;
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(cxCanvas, cyCanvas, circleR - Math.max(3, cell / 8), 0, Math.PI * 2);
-    ctx.strokeStyle = "rgba(0, 0, 0, 0.45)";
-    ctx.lineWidth = 2;
+    ctx.arc(cxCanvas, cyCanvas, circleR - line * 5, 0, Math.PI * 2);
+    ctx.strokeStyle = mapThreadHsl(60, 0.16);
+    ctx.lineWidth = line;
     ctx.stroke();
   }
   if (circle && distant.length) {
     // The circle is CSS-scaled into a small slot, so a bitmap-sized speck disappears.
     const shown = Math.max(80, canvas.clientWidth || canvas.getBoundingClientRect().width || 180);
     const pxScale = canvas.width / shown;
-    const blip = Math.max(6, Math.round(8 * pxScale));
-    const rimR = Math.max(blip + 2, circleR - blip - 2);
+    const blip = Math.max(4, Math.round(5 * pxScale));
+    const rimR = Math.max(blip + 2, circleR - blip - line * 6);
     for (const t of distant) {
       const relX = Number(t.rel_x != null ? t.rel_x : t.x);
       const relY = Number(t.rel_y != null ? t.rel_y : t.y);
       const ang = Math.atan2(relY, relX);
-      const px = cxCanvas + Math.cos(ang) * rimR;
-      const py = cyCanvas + Math.sin(ang) * rimR;
+      const bx = cxCanvas + Math.cos(ang) * rimR;
+      const by = cyCanvas + Math.sin(ang) * rimR;
+      const town = t.is_settlement || mapFamily(t.state) === "settle";
       ctx.beginPath();
-      ctx.arc(px, py, blip, 0, Math.PI * 2);
-      ctx.fillStyle = "#f4f7fb";
+      ctx.arc(bx, by, blip, 0, Math.PI * 2);
+      ctx.fillStyle = ink;
       ctx.fill();
-      ctx.lineWidth = Math.max(2, Math.round(pxScale));
-      ctx.strokeStyle = MAP_STATE_COLORS[String(t.state || "")] || "#d7e2ea";
+      ctx.lineWidth = Math.max(1, Math.round(pxScale * 1.2));
+      ctx.strokeStyle = mapThreadHsl(town ? 84 : 66, town ? 1 : 0.7);
       ctx.stroke();
     }
   }
@@ -26579,7 +26808,7 @@ async function paintTileGrid(canvas, tiles, options = {}) {
     cell,
     extent: playExtent,
     mode: options.mode || "local",
-    tilePx,
+    tilePx: options.tilePx || mapTilePx,
     circle,
     width: w,
     height: h,
@@ -27990,6 +28219,7 @@ async function refreshLocalMap() {
       return;
     }
     localMapView = data;
+    if (data.preset_id) mapPresetId = String(data.preset_id);
     if (data.map_avatar?.data_url) {
       mapAvatarUrl = data.map_avatar.data_url;
       localStorage.setItem("morkyn-map-avatar", mapAvatarUrl);
@@ -28014,6 +28244,7 @@ async function refreshLocalMap() {
       memory: Boolean(data.memory),
       mode: "local",
       avatarUrl: mapAvatarUrl,
+      settlements: data.settlements_nearby || [],
     });
     drawQuestMarkersOnCanvas(canvas, _lastQuestMarkers, data.player, "local");
     drawNpcMarkersOnCanvas(canvas, _lastNpcMarkers, data.player, "local");
@@ -28087,6 +28318,9 @@ async function refreshFullMap() {
       return;
     }
     if (!res.ok || data.empty) return;
+    // The full view names its towns settlements_nearby, like the local view;
+    // the list, the hover and the click read settlements.
+    if (!Array.isArray(data.settlements)) data.settlements = data.settlements_nearby || [];
     fullMapView = data;
     if (data.map_avatar?.data_url) {
       mapAvatarUrl = data.map_avatar.data_url;
@@ -28102,10 +28336,13 @@ async function refreshFullMap() {
       circle: false,
       mode: "full",
       avatarUrl: mapAvatarUrl,
+      settlements: data.settlements || data.settlements_nearby || [],
+      fitTo: document.querySelector(".mapOverlayCanvasWrap"),
     });
     drawQuestMarkersOnCanvas(canvas, _lastQuestMarkers, data.player, "full");
     drawNpcMarkersOnCanvas(canvas, _lastNpcMarkers, data.player, "full");
     renderSettlementList(data.settlements || []);
+    renderMapPlaceList(data.settlements || [], data.player);
     // Scroll so the player is in view (local map still follows; this view pans freely)
     const wrap = document.querySelector(".mapOverlayCanvasWrap");
     if (wrap && canvas && data.player) {
@@ -28322,6 +28559,56 @@ function renderSettlementList(settlements) {
       const s = (fullMapView?.settlements || []).find((row) => Number(row.x) === x && Number(row.y) === y);
       showSettlementDetail(s || { x, y, name: btn.getAttribute("data-sname") });
     });
+  });
+}
+
+/** Scroll the world map so tile (x, y) sits in the middle of its window. */
+function centreFullMapOn(x, y) {
+  const canvas = document.querySelector("#fullMapCanvas");
+  const wrap = document.querySelector(".mapOverlayCanvasWrap");
+  const meta = canvas?._mapMeta;
+  if (!canvas || !wrap || !meta) return;
+  const rect = canvas.getBoundingClientRect();
+  const scale = rect.width / Math.max(1, canvas.width);
+  const px = (Number(x) - meta.minX + 0.5) * meta.cell * scale;
+  const py = (Number(y) - meta.minY + 0.5) * meta.cell * scale;
+  wrap.scrollTo({ left: Math.max(0, px - wrap.clientWidth / 2), top: Math.max(0, py - wrap.clientHeight / 2), behavior: "smooth" });
+}
+
+/** The world map's side list: you, then each named place once, nearest first. */
+function renderMapPlaceList(settlements, player) {
+  const list = document.querySelector("#mapPlaceList");
+  if (!list) return;
+  const px = Number(player?.x ?? 0);
+  const py = Number(player?.y ?? 0);
+  const byName = new Map();
+  for (const s of settlements || []) {
+    const name = String(s.name || s.state || "").trim();
+    if (!name) continue;
+    const dist = Math.max(Math.abs(Number(s.x) - px), Math.abs(Number(s.y) - py));
+    const prev = byName.get(name.toLowerCase());
+    if (!prev || dist < prev.dist) byName.set(name.toLowerCase(), { name, x: Number(s.x), y: Number(s.y), dist });
+  }
+  const places = [...byName.values()].sort((a, b) => a.dist - b.dist);
+  const compass = (dx, dy) => {
+    if (!dx && !dy) return "";
+    const ns = dy < 0 ? "N" : dy > 0 ? "S" : "";
+    const ew = dx > 0 ? "E" : dx < 0 ? "W" : "";
+    // A side that is under half the other is dropped: 5 north, 1 east reads N.
+    if (Math.abs(dx) * 2 < Math.abs(dy)) return ns;
+    if (Math.abs(dy) * 2 < Math.abs(dx)) return ew;
+    return ns + ew;
+  };
+  const rows = [`<button type="button" class="mapPlaceRow isYou" data-x="${px}" data-y="${py}"><strong>You</strong><span>here</span></button>`];
+  for (const p of places) {
+    const where = p.dist ? `${p.dist} ${p.dist === 1 ? "tile" : "tiles"} ${compass(p.x - px, p.y - py)}` : "here";
+    rows.push(
+      `<button type="button" class="mapPlaceRow" data-x="${p.x}" data-y="${p.y}"><strong>${escapeHtml(p.name)}</strong><span>${escapeHtml(where)}</span></button>`,
+    );
+  }
+  list.innerHTML = rows.join("") + (places.length ? "" : `<p class="empty">No places marked yet.</p>`);
+  list.querySelectorAll(".mapPlaceRow").forEach((btn) => {
+    btn.addEventListener("click", () => centreFullMapOn(btn.dataset.x, btn.dataset.y));
   });
 }
 

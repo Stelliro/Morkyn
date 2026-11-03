@@ -74,8 +74,10 @@ class CurrencySetShapeTests(unittest.TestCase):
         self.assertEqual(MEDIEVAL["per_legacy_gold"], 10000)
 
     def test_every_preset_has_required_keys(self):
-        # m1 (2026-10-25): bottle caps joined, from Stell's "credits, or bottle caps" (a fallout rpg).
-        self.assertEqual(set(currency.CURRENCY_SETS), {"coin_medieval", "credits", "cash", "scrip", "caps"})
+        # m1 (2026-10-25): bottle caps joined, from Stell's "credits, or bottle caps" (a fallout rpg);
+        # 2026-10-30 they left the built-in sets for a custom coin, kept retired for old saves.
+        self.assertEqual(set(currency.CURRENCY_SETS), {"coin_medieval", "credits", "cash", "scrip"})
+        self.assertEqual(set(currency.RETIRED_SETS), {"caps"})
         for cset in ALL_SETS:
             with self.subTest(set=cset["id"]):
                 for key, typ in _SET_KEY_TYPES.items():
@@ -472,15 +474,16 @@ class CurrencyDbTests(unittest.TestCase):
 
     def test_config_row_defaults_update_and_bad_json(self):
         with _db() as conn:
-            self.assertEqual(currency.get_currency_config(conn), {"set": "auto", "symbol": "", "starting_purse": None})
+            blank = {"coin": "", "coin_plural": "", "rate": None}
+            self.assertEqual(currency.get_currency_config(conn), {"set": "auto", "symbol": "", "starting_purse": None, **blank})
             clean = currency.update_currency_config(conn, {"set": "cash", "symbol": "EUR ", "unknown": 1})
-            self.assertEqual(clean, {"set": "cash", "symbol": "EUR ", "starting_purse": None})
+            self.assertEqual(clean, {"set": "cash", "symbol": "EUR ", "starting_purse": None, **blank})
         with _db() as conn:
-            self.assertEqual(currency.get_currency_config(conn), {"set": "cash", "symbol": "EUR ", "starting_purse": None})
+            self.assertEqual(currency.get_currency_config(conn), {"set": "cash", "symbol": "EUR ", "starting_purse": None, **blank})
             row = conn.execute("SELECT value FROM settings WHERE key = ?", (currency.CONFIG_KEY,)).fetchone()
-            self.assertEqual(json.loads(row["value"]), {"set": "cash", "symbol": "EUR ", "starting_purse": None})
+            self.assertEqual(json.loads(row["value"]), {"set": "cash", "symbol": "EUR ", "starting_purse": None, **blank})
             partial = currency.update_currency_config(conn, {"starting_purse": "500"})
-            self.assertEqual(partial, {"set": "cash", "symbol": "EUR ", "starting_purse": 500})
+            self.assertEqual(partial, {"set": "cash", "symbol": "EUR ", "starting_purse": 500, **blank})
             with self.assertRaises(ValueError):
                 currency.update_currency_config(conn, {"set": "doubloons"})
             with self.assertRaises(ValueError):
@@ -490,11 +493,11 @@ class CurrencyDbTests(unittest.TestCase):
             # A refused update leaves the row as it was.
             self.assertEqual(currency.get_currency_config(conn)["set"], "cash")
             back = currency.update_currency_config(conn, {"set": "auto", "starting_purse": None})
-            self.assertEqual(back, {"set": "auto", "symbol": "EUR ", "starting_purse": None})
+            self.assertEqual(back, {"set": "auto", "symbol": "EUR ", "starting_purse": None, **blank})
             conn.execute("UPDATE settings SET value = ? WHERE key = ?", ("{not json", currency.CONFIG_KEY))
-            self.assertEqual(currency.get_currency_config(conn), {"set": "auto", "symbol": "", "starting_purse": None})
+            self.assertEqual(currency.get_currency_config(conn), {"set": "auto", "symbol": "", "starting_purse": None, **blank})
             conn.execute("UPDATE settings SET value = ? WHERE key = ?", (json.dumps(["a", "list"]), currency.CONFIG_KEY))
-            self.assertEqual(currency.get_currency_config(conn), {"set": "auto", "symbol": "", "starting_purse": None})
+            self.assertEqual(currency.get_currency_config(conn), {"set": "auto", "symbol": "", "starting_purse": None, **blank})
             conn.execute("UPDATE settings SET value = ? WHERE key = ?", (json.dumps({"set": "doubloons"}), currency.CONFIG_KEY))
             self.assertEqual(currency.get_currency_config(conn)["set"], "auto")
             self.assertEqual(currency.active_set(conn)["id"], "coin_medieval")

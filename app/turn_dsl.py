@@ -476,6 +476,102 @@ def _is_placeholder_op(op: str, positionals: list[str], flags: dict[str, str]) -
     return text in _PLACEHOLDER_VALUES
 
 
+# waste100 T61 (Hermes 3 8B): "MOVE: None - still at L1." minted a place called
+# "None - still at L1". An unquoted empty value with the model's own aside after
+# a separator is still the empty value.
+_PLACEHOLDER_ASIDE_RE = re.compile(
+    r"^(?:" + "|".join(re.escape(v) for v in sorted(_PLACEHOLDER_VALUES - {"", "-", "--"}, key=len, reverse=True))
+    + r")\s*(?:[-\u2013\u2014(;,.:]|$)",
+    re.I,
+)
+
+
+def _is_placeholder_aside(op: str, line: str) -> bool:
+    if op in _BAND_OPS:
+        return False
+    value = re.sub(r"^[A-Za-z_]+\s*:?\s*", "", line.strip(), count=1)
+    return bool(_PLACEHOLDER_ASIDE_RE.match(value))
+
+
+# waste100 T88/T91: the op list's own wording written back as an op line
+# ("NPC_NEW: ROLE followed by their job, the word NAME followed by a person's
+# name in quotes.") filed people and places named after the instructions. Five
+# words in a row, outside quotes, from the op descriptions are an echo: the line
+# is cut there, and whatever real part came before it ('NPC_NEW: "Carlos
+# Lindqvist"') stays. The test is the contract text itself, not a phrase list.
+_ECHO_RUN = 5
+_ECHO_WORD_RE = re.compile(r"[A-Za-z_']+|\d+")
+# The model writes "1 of fact, quest, ..." for the list's "one of".
+_ECHO_DIGITS = {"1": "one", "2": "two", "3": "three", "4": "four"}
+# What is left before an echo is a value only when it is quoted or a code.
+_KEPT_VALUE_RE = re.compile(r"[\"“]|\[\[|\b(?:[A-Z]|[LIEQ]\d+)\b")
+_QUOTED_SPAN_RE = re.compile(r"\"(?:\\.|[^\"\\])*\"|\u201c[^\u201d]*\u201d")
+_ECHO_SHINGLES: frozenset[tuple[str, ...]] | None = None
+
+
+def _echo_shingles() -> frozenset[tuple[str, ...]]:
+    global _ECHO_SHINGLES
+    if _ECHO_SHINGLES is None:
+        block = DSL_SYSTEM_PROMPT.split("Allowed opcodes", 1)[-1].split("\nRules:", 1)[0]
+        words = [_ECHO_DIGITS.get(w.lower(), w.lower()) for w in _ECHO_WORD_RE.findall(block)]
+        _ECHO_SHINGLES = frozenset(tuple(words[i:i + _ECHO_RUN]) for i in range(len(words) - _ECHO_RUN + 1))
+    return _ECHO_SHINGLES
+
+
+def _is_label(word: str) -> bool:
+    """An op's field word as the list writes it in capitals (GIVER, STEP, AT, ROLE)."""
+    return len(word) >= 2 and word.isalpha() and word.isupper()
+
+
+def cut_contract_echo(line: str) -> tuple[str, str]:
+    """(line kept, echo removed), or (line, "") when the line does not repeat the op list.
+
+    Only the value is searched, never the op word. The echoed words go; the op's
+    own labels (GIVER, STEP) and quoted values stay, so 'QUEST: "Salvage run",
+    GIVER and the giver's code or name in quotes "The Ledger"' keeps its giver
+    (waste100 T1). A label left with no value goes too, and when nothing quoted
+    or coded is left, only the op word stays."""
+    head = re.match(r"\s*[A-Za-z_]+\s*:?\s*", line)
+    value_at = head.end() if head else 0
+    masked = _QUOTED_SPAN_RE.sub(lambda m: " " * len(m.group(0)), line)
+    words = [w for w in _ECHO_WORD_RE.finditer(masked) if w.start() >= value_at]
+    shingles = _echo_shingles()
+    covered: set[int] = set()
+    for i in range(len(words) - _ECHO_RUN + 1):
+        run = words[i:i + _ECHO_RUN]
+        # Words split by a quoted span are not a run.
+        if any(masked[a.end():b.start()].strip(" ,.;:-()") for a, b in zip(run, run[1:])):
+            continue
+        # Slot words in capitals ('QUEST_CODE, ACCEPT, STEP_DONE') are the slot-word check's.
+        if not any(any(c.islower() for c in w.group(0)) for w in run):
+            continue
+        if tuple(_ECHO_DIGITS.get(w.group(0).lower(), w.group(0).lower()) for w in run) in shingles:
+            covered.update(range(i, i + _ECHO_RUN))
+    if not covered:
+        return line, ""
+    gone = [i for i in sorted(covered) if not _is_label(words[i].group(0))]
+    echo = " ".join(words[i].group(0) for i in gone)
+    out, last = [], value_at
+    for i in gone:
+        out.append(line[last:words[i].start()])
+        last = words[i].end()
+    out.append(line[last:])
+    value = re.sub(r"[\s,;:()]+(?=[\s,;:()]|$)|^[\s,;:().-]+|[\s,;:.-]+$", "", "".join(out))
+    value = re.sub(r"[\s,;]*[,;:()][\s,;]*|\s{2,}", " ", value).strip()
+    # A label with no value after it (the next part is another label, or the end).
+    parts = re.split(r"(\"(?:\\.|[^\"\\])*\"|\u201c[^\u201d]*\u201d)", value)
+    tokens: list[str] = []
+    for n, part in enumerate(parts):
+        tokens.extend([part] if n % 2 else part.split())
+    tokens = [t for t in tokens if t.strip(".,;:-")]
+    tokens = [t for k, t in enumerate(tokens)
+              if not (_is_label(t) and (k + 1 == len(tokens) or _is_label(tokens[k + 1])))]
+    value = " ".join(tokens)
+    if not _KEPT_VALUE_RE.search(value):
+        value = ""
+    return f"{line[:value_at].strip()} {value}".strip(), echo
+
+
 def _labelled_parts(value: str, fields: frozenset[str] | set[str]) -> list[tuple[str, str]] | None:
     """A quoted value that opens on one of the op's own field labels, split at
     each of them: "NAME: Beth, ROLE: doctor" -> [(NAME, Beth), (ROLE, doctor)].
@@ -863,7 +959,7 @@ def parse_ops(ops_block: str) -> list[dict[str, Any]]:
 
 
 def parse_ops_detailed(
-    ops_block: str, placeholders: list[str] | None = None
+    ops_block: str, placeholders: list[str] | None = None, echoes: list[str] | None = None
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Ops plus the lines whose opcode is not on the list (they used to vanish untraced).
 
@@ -876,6 +972,15 @@ def parse_ops_detailed(
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
+        kept, echo = cut_contract_echo(stripped)
+        if echo:
+            if echoes is not None:
+                echoes.append(stripped[:120])
+            if not re.sub(r"^[A-Za-z_]+\s*:?", "", kept).strip():
+                if placeholders is not None:
+                    placeholders.append(stripped[:80])
+                continue
+            stripped = kept
         opcode, positionals, flags = _tokenize_line(stripped)
         if not opcode:
             continue
@@ -884,7 +989,9 @@ def parse_ops_detailed(
             positionals = positionals[1:]
         # An empty op counts only in the shape Hermes writes it ("EVENT: "); a
         # bare op word with nothing after it stays a malformed line.
-        if canonical and (positionals or stripped.endswith(":")) and _is_placeholder_op(canonical, positionals, flags):
+        if canonical and (positionals or stripped.endswith(":")) and (
+            _is_placeholder_op(canonical, positionals, flags) or _is_placeholder_aside(canonical, stripped)
+        ):
             if placeholders is not None:
                 placeholders.append(stripped[:80])
             continue
@@ -1999,10 +2106,16 @@ def parse_dsl_turn(text: str, player_input: str = "") -> dict[str, Any]:
     narration, ops_block = split_nar_ops(text)
     narration = double_single_quoted_speech(narration)
     placeholders: list[str] = []
-    ops, skipped = parse_ops_detailed(ops_block, placeholders)
+    echoes: list[str] = []
+    ops, skipped = parse_ops_detailed(ops_block, placeholders, echoes)
     turn = ops_to_turn(narration, ops, player_input=player_input)
     if skipped:
         turn["_dsl"]["unknown_ops"] = skipped[:8]
+    if echoes:
+        turn["_dsl"]["contract_echoes"] = echoes[:24]
+        from app import turn_ledger
+
+        turn_ledger.note("ops", "contract_echo_cut", lines=echoes[:24])
     if placeholders:
         turn["_dsl"]["placeholder_ops"] = placeholders[:24]
         from app import turn_ledger

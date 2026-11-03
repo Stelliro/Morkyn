@@ -33,11 +33,11 @@ _AMOUNT = (
 _COIN = r"(?:gold(?:\s+(?:coins?|pieces?|crowns?))?|coins?|crowns?)\b"
 
 
-def _any_coin_pattern() -> str:
+def _any_coin_pattern(extra: tuple[str, ...] = ()) -> str:
     """Every coin word of every currency set (currency.coin_pattern over their union), with an optional
     "coins" / "pieces" after it. A match is money only when its word is a coin of the world's set: the
-    value step (_match_value) asks the current set."""
-    words: set[str] = set()
+    value step (_match_value) asks the current set. ``extra`` is a custom coin's words."""
+    words: set[str] = set(extra)
     for cset in currency.CURRENCY_SETS.values():
         words.update(currency.coin_words(cset))
     # Words that are money only as a mass, never after a count.
@@ -47,45 +47,79 @@ def _any_coin_pattern() -> str:
 
 
 _ANY_COIN = _any_coin_pattern()
+
+
+def _custom_words() -> tuple[str, ...]:
+    """The world's own coin words when it plays in a custom coin, else ()."""
+    cset = currency.current_set()
+    if cset.get("id") != currency.CUSTOM_SET:
+        return ()
+    return tuple(currency.coin_words(cset))
+
+
+def _any_coin() -> str:
+    """_ANY_COIN with the world's custom coin words in it."""
+    extra = _custom_words()
+    return _any_coin_pattern(extra) if extra else _ANY_COIN
+
+
+class _coin_re:
+    """A reader regex over the coin words: ``build(C)`` compiles it for the coin pattern C. The built-in
+    words are compiled once; a custom coin's words get their own copy, cached, so the readers read the
+    world's coin whatever the player named it."""
+
+    def __init__(self, build):
+        self._build = build
+        self._cache: dict[tuple[str, ...], re.Pattern[str]] = {(): build(_ANY_COIN)}
+
+    def _re(self) -> re.Pattern[str]:
+        key = _custom_words()
+        found = self._cache.get(key)
+        if found is None:
+            found = self._cache[key] = self._build(_any_coin_pattern(key))
+        return found
+
+    def __getattr__(self, name: str):
+        return getattr(self._re(), name)
 _AP = r"['\u2019]"
 
 # The player pays: "you pay 7 gold", "You thank him and pay 7 gold", "you
 # hand over three coins". A third-person subject in the gap ("you watch as she
 # pays") is someone else paying.
-_PAID_RE = re.compile(
+_PAID_RE = _coin_re(lambda C: re.compile(
     r"\byou\s+(?:(?!(?:he|she|they|we)\b)[\w']+,?\s+){0,4}?"
     r"(?:pay|paid|hand(?:ed)?(?:\s+over)?|give|gave|count(?:ed|s)?(?:\s+out)?|slide|slid|place[sd]?|drop(?:ped)?|"
     r"spend|spent|part(?:ed)?\s+with|fish(?:ed)?\s+out|dig\s+out|dug\s+out|press(?:ed)?)\b"
-    r"[^.!?\n\"\u201c\u201d]{0,40}?\b" + _AMOUNT + r"\s+" + _ANY_COIN,
+    r"[^.!?\n\"\u201c\u201d]{0,40}?\b" + _AMOUNT + r"\s+" + C,
     re.I,
-)
+))
 # Money put down: "You put two gold coins on the bar" (7B run 5, T94). The
 # amount has to follow the verb at once: "you set out with ten gold" is not it.
-_PAID_PUT_RE = re.compile(
+_PAID_PUT_RE = _coin_re(lambda C: re.compile(
     r"\byou\s+(?:\w+ly\s+)?(?:put|puts|set|sets|lay|lays|laid|push|pushes|pushed|toss|tosses|tossed)\s+"
     r"(?:down\s+)?(?:(?:the|your|my)\s+)?(?:(?:last|remaining|only|spare)\s+)?" + _AMOUNT.replace("?P<n>", "?P<n2>")
-    + r"\s+" + _ANY_COIN + r"(?![^.!?\n]{0,30}\b(?:into|in)\s+your\b)",
+    + r"\s+" + C + r"(?![^.!?\n]{0,30}\b(?:into|in)\s+your\b)",
     re.I,
-)
+))
 # A price named: "That'll be 7 gold", "it costs seven coins", "seven gold for the lot".
-_PRICED_RE = re.compile(
+_PRICED_RE = _coin_re(lambda C: re.compile(
     r"(?:\b(?:costs?|cost\s+you|price\s+(?:is|of)|priced\s+at|that" + _AP + r"?ll\s+be|it" + _AP + r"?s|comes\s+to|"
     r"charges?(?:\s+you)?|fee\s+(?:is|of)|toll\s+(?:is|of)|owe\s+(?:me|us|him|her)?|for)\s+"
-    r"(?:just\s+|only\s+|a\s+mere\s+)?" + _AMOUNT + r"\s+" + _ANY_COIN + r")"
+    r"(?:just\s+|only\s+|a\s+mere\s+)?" + _AMOUNT + r"\s+" + C + r")"
     # A day rate is a price too: "Three gold a day, paid at dusk" (7B run 18, T7).
-    r"|(?:\b" + _AMOUNT.replace("?P<n>", "?P<n2>") + r"\s+" + _ANY_COIN
+    r"|(?:\b" + _AMOUNT.replace("?P<n>", "?P<n2>") + r"\s+" + C
     + r"\s+(?:for|each|apiece|a\s+piece|a\s+day|per\s+day|each\s+day|a\s+shift|per\s+shift|daily)\b)",
     re.I,
-)
+))
 # Coins that reach the player: "hands you 20 gold", "you receive 5 coins".
 # "I'll pay you 20 gold" is a promise, so only the -s and past forms count.
-_RECEIVED_RE = re.compile(
+_RECEIVED_RE = _coin_re(lambda C: re.compile(
     r"\b(?:hands|handed|handing|gives|gave|giving|pays|paid|paying|tosses|tossed|passes|passed|slides|slid|presses|pressed|"
-    r"counts\s+out|counted\s+out|drops|dropped)\s+you\b[^.!?\n\"\u201c\u201d]{0,30}?\b" + _AMOUNT + r"\s+" + _ANY_COIN
+    r"counts\s+out|counted\s+out|drops|dropped)\s+you\b[^.!?\n\"\u201c\u201d]{0,30}?\b" + _AMOUNT + r"\s+" + C
     + r"|\byou\s+(?:receive|received|earn|earned|are\s+paid|were\s+paid|get|got|pocket|pocketed|collect|collected)\s+"
-    r"[^.!?\n\"\u201c\u201d]{0,20}?\b" + _AMOUNT.replace("?P<n>", "?P<n2>") + r"\s+" + _ANY_COIN,
+    r"[^.!?\n\"\u201c\u201d]{0,20}?\b" + _AMOUNT.replace("?P<n>", "?P<n2>") + r"\s+" + C,
     re.I,
-)
+))
 
 
 def _match_number(match: re.Match) -> int | None:
@@ -143,7 +177,7 @@ def _bare_value(count: int | None, cset: dict[str, Any] | None = None) -> int | 
     return _legacy_value(int(count) * int(currency._display(cset)["value"]), cset)
 
 
-_MENTION_RE = re.compile(r"\b" + _AMOUNT + r"\s+" + _ANY_COIN, re.I)
+_MENTION_RE = _coin_re(lambda C: re.compile(r"\b" + _AMOUNT + r"\s+" + C, re.I))
 
 
 def coin_mentions(text: str) -> list[int]:
@@ -218,7 +252,7 @@ _TO_SOMEONE_RE = re.compile(r"\b(?:to|for)\s+(?:him|her|them|the|a|an|[A-Z][\w'�
 
 # The player's own offer: "I'll give you my last 3 gold for that", "I pay
 # him five coins", "I'll buy it for 4 gold" (playtest #75, T7).
-_OFFER_RE = re.compile(
+_OFFER_RE = _coin_re(lambda C: re.compile(
     # "I put three coin on the counter for the rope" (Saltmarrow run, T8) puts
     # the money down: put/set/lay/place/count out are offers too.
     # The one paid may be "the clerk" or a code (fantasy100 T53: "I offer the clerk 10
@@ -226,12 +260,12 @@ _OFFER_RE = re.compile(
     r"\b(?:give|pay|offer|hand(?:\s+over)?|trade|slide|toss|put|set|lay|place|count(?:\s+out)?)\s+"
     r"(?:(?:you|him|her|them|@[A-Z]{1,3}|the\s+(?!(?:last|remaining|only|spare)\b)[a-z][\w'\u2019-]*|"
     r"(?!(?:me|us|myself|ourselves)\b)[A-Z][\w'\u2019-]*)\s+)?"
-    r"(?:(?:my|the|all\s+my)\s+)?(?:(?:last|remaining|only|spare)\s+)?" + _AMOUNT + r"\s+" + _ANY_COIN
+    r"(?:(?:my|the|all\s+my)\s+)?(?:(?:last|remaining|only|spare)\s+)?" + _AMOUNT + r"\s+" + C
     # "I'll take the job for 10 gold" asks to be paid: only taking the thing
     # on sale ("I'll take it for 4 gold") is an offer to pay.
-    + r"|\b(?:buy|purchase|take\s+(?:it|that|this|them|those|these|one))\b[^.!?\n]{0,40}?\bfor\s+" + _AMOUNT.replace("?P<n>", "?P<n2>") + r"\s+" + _ANY_COIN,
+    + r"|\b(?:buy|purchase|take\s+(?:it|that|this|them|those|these|one))\b[^.!?\n]{0,40}?\bfor\s+" + _AMOUNT.replace("?P<n>", "?P<n2>") + r"\s+" + C,
     re.I,
-)
+))
 _NEGATION_RE = re.compile(
     r"\b(?:can" + _AP + r"?t|cannot|can\s+not|couldn" + _AP + r"?t|could\s+not|won" + _AP + r"?t|will\s+not|"
     r"wouldn" + _AP + r"?t|would\s+not|don" + _AP + r"?t|do\s+not|didn" + _AP + r"?t|did\s+not|never|"
@@ -256,7 +290,7 @@ def player_trade_offer(own_line: str) -> int | None:
             return value
     # A bare sum in a line that talks in coin: '"Ten gold is steep for a bed.
     # I'll pay five, and my name stays mine"' offered five (8B run 148, T47).
-    if re.search(r"\b" + _ANY_COIN + r"\b", text, re.I):
+    if re.search(r"\b" + _any_coin() + r"\b", text, re.I):
         for match in _BARE_OFFER_RE.finditer(text):
             clause_start = max(text.rfind(mark, 0, match.start()) for mark in (",", ".", ";", "!", "?", "\n"))
             if _NEGATION_RE.search(text[clause_start + 1: match.start()]):
@@ -290,16 +324,16 @@ _ACCEPT_WORDS_RE = re.compile(
 )
 # Taking the coin, or handing over a thing: "gives you a warm nod" (T5) and
 # "passes you by" are gestures, not a deal.
-_ACCEPT_ACT_RE = re.compile(
+_ACCEPT_ACT_RE = _coin_re(lambda C: re.compile(
     # Any coin of the world's sets: "She takes the silver from your fingers" (fantasy100 T53).
     r"\b(?:takes|took|accepts|accepted|pockets|pocketed|sweeps\s+up|swept\s+up)\s+(?:the|your)\s+(?:coin|coins|gold|money|"
-    + _ANY_COIN + r")\b|"
+    + C + r")\b|"
     r"\b(?:hands|handed|gives|gave|passes|passed|slides|slid|tosses|tossed)\s+"
     r"(?:you\s+(?!(?:a|an|one)\s+(?:\w+\s+)?(?:nod|smile|look|glance|wink|shrug|grin|frown|sigh|stare|pat|warning)\b)"
     r"(?:the|a|an|it|them|his|her|their|your)\b|"
     r"(?:it|them|(?:the|a|an|his|her|their)\s+\w+(?:\s+\w+){0,2})\s+(?:over\s+)?to\s+you\b)",
     re.I,
-)
+))
 
 
 def offer_answer(narration: str, own_line: str = "") -> str:
@@ -398,11 +432,11 @@ _COIN_TAKEN_RE = re.compile(
     r"sweep\s+up|swept\s+up)\s+(?:the|your|his|her|their)\s+(?:\w+\s+)?(?:coins?|gold|money|wages?|pay|payment|purse|pouch)\b",
     re.I,
 )
-_COIN_STUFF_RE = re.compile(
-    # Silver and copper are other units, not the gold purse (see _ANY_COIN above).
+_COIN_STUFF_RE = _coin_re(lambda C: re.compile(
+    # Silver and copper are other units, not the gold purse (see C above).
     r"(?<!silver\s)(?<!copper\s)\b(?:coins?|gold|money|wages?|(?:purse|pouch|bag|sack|handful|stack|pile)\s+of\s+(?:coins?|gold|money))\b",
     re.I,
-)
+))
 _FOR_YOU_RE = re.compile(
     r"^you\b|\bto\s+you\b|\bfor\s+your\s+(?:efforts?|work|trouble|help|labou?r|time|services?|pains)\b|"
     r"\byour\s+(?:wages?|pay|payment|share|cut|due|earnings|reward)\b|"
@@ -460,24 +494,24 @@ def coin_handed_to_player(text: str) -> dict[str, Any] | None:
     return None
 
 
-_COIN_LANDS_IN_HAND_RE = re.compile(
-    r"\b(?:coins?|gold|silver|coppers?|money|" + _ANY_COIN + r")\b[^.!?\n]{0,40}?\b"
+_COIN_LANDS_IN_HAND_RE = _coin_re(lambda C: re.compile(
+    r"\b(?:coins?|gold|silver|coppers?|money|" + C + r")\b[^.!?\n]{0,40}?\b"
     r"(?:spill|spills|spilled|spilling|pour|pours|poured|pouring|fall|falls|fell|tumble|tumbles|tumbled|land|lands|landed|"
     r"drop|drops|dropped|rain|rains|rained|slide|slides|slid|clink|clinks|clinked)\s+(?:out\s+)?(?:onto|into|in)\s+"
     r"your\s+(?:open\s+|outstretched\s+|waiting\s+|cupped\s+)?(?:palm|palms|hand|hands)\b",
     re.I,
-)
+))
 
 # Coin counted: "You count out the coins Gisela poured into your palm. There are
 # fifteen of them." (fantasy100 T49). The count is in the counting sentence or the
 # one after it; the coin word, when there is one, sits beside the number.
 _COUNT_VERB_RE = re.compile(r"\b(?:count|counts|counted|counting|tally|tallies|tallied)\b", re.I)
-_COUNT_SUM_RE = re.compile(
+_COUNT_SUM_RE = _coin_re(lambda C: re.compile(
     r"\b(?:there\s+(?:are|were)\s+|that['’]s\s+|it\s+comes\s+to\s+|they\s+come\s+to\s+|you\s+count\s+(?:out\s+)?)?"
-    + _AMOUNT + r"(?:\s+(?P<word>" + _ANY_COIN + r"))?(?:\s+(?:coins?|pieces?))?"
+    + _AMOUNT + r"(?:\s+(?P<word>" + C + r"))?(?:\s+(?:coins?|pieces?))?"
     r"\s*(?P<tail>of\s+them|in\s+all|altogether|all\s+told|in\s+total)?\b",
     re.I,
-)
+))
 
 
 def coins_counted(text: str) -> dict[str, Any] | None:
@@ -489,7 +523,7 @@ def coins_counted(text: str) -> dict[str, Any] | None:
     plain = _QUOTE_RE.sub(" ", str(text or ""))
     spans = [s for _, _, s in sentence_spans(plain)]
     for i, sentence in enumerate(spans):
-        if not (_COUNT_VERB_RE.search(sentence) and re.search(r"\b(?:coins?|them|" + _ANY_COIN + r")\b", sentence, re.I)):
+        if not (_COUNT_VERB_RE.search(sentence) and re.search(r"\b(?:coins?|them|" + _any_coin() + r")\b", sentence, re.I)):
             continue
         for candidate in spans[i: i + 2]:
             for match in _COUNT_SUM_RE.finditer(candidate):
@@ -596,20 +630,20 @@ def _band_word(text: str) -> str:
 # The player's own line puts the money down, as a deed: "I put two gold on the
 # bar for the room" (T94), "I pay him three coins". Not an offer to haggle over:
 # "I'll give you 3 gold for that", "would you take 4 gold?".
-_PAYS_OUTRIGHT_RE = re.compile(
+_PAYS_OUTRIGHT_RE = _coin_re(lambda C: re.compile(
     r"(?:^|[.;!]\s*|\band\s+|\bthen\s+)i\s+(?:\w+ly\s+)?(?:put|set|lay|place|slide|toss|pay|hand(?:\s+over)?|"
     r"count\s+out|leave|drop)\s+(?:(?:him|her|them|(?-i:[A-Z][\w'’-]*))\s+)?(?:(?:my|the)\s+)?"
-    r"(?:(?:last|remaining|only|spare)\s+)?" + _AMOUNT + r"\s+" + _ANY_COIN,
+    r"(?:(?:last|remaining|only|spare)\s+)?" + _AMOUNT + r"\s+" + C,
     re.I,
-)
+))
 # The same deed after "and" in an "I ..." sentence: "I set a copper-worth of
 # thought aside and put one gold on the counter" (7B run 18, T5).
-_PAYS_OUTRIGHT_AND_RE = re.compile(
+_PAYS_OUTRIGHT_AND_RE = _coin_re(lambda C: re.compile(
     r"\bi\s+[^.!?\n]{0,80}?\band\s+(?:\w+ly\s+)?(?:put|set|lay|place|slide|toss|pay|hand(?:\s+over)?|"
     r"count\s+out|leave|drop)\s+(?:(?:him|her|them)\s+)?(?:(?:my|the)\s+)?"
-    r"(?:(?:last|remaining|only|spare)\s+)?" + _AMOUNT + r"\s+" + _ANY_COIN,
+    r"(?:(?:last|remaining|only|spare)\s+)?" + _AMOUNT + r"\s+" + C,
     re.I,
-)
+))
 
 
 def player_pays_outright(own_line: str) -> int | None:
@@ -631,13 +665,13 @@ def player_pays_outright(own_line: str) -> int | None:
 # The player's own line only puts coin away: "I pocket the two gold" (7B run
 # 6, T10, the line after Oldfield paid). "The", "my", "those" name coin
 # already in hand; "I pocket two gold from the till" is a take, not this.
-_PUTS_AWAY_COIN_RE = re.compile(
+_PUTS_AWAY_COIN_RE = _coin_re(lambda C: re.compile(
     r"(?:^|[.;!]\s*|\band\s+|\bthen\s+)i\s+(?:\w+ly\s+)?(?:pocket|stow|tuck(?:\s+away)?|put\s+away|slip|count|"
     r"stash|bag|keep)\s+(?:the|my|those|these|that|this|his|her|their)\s+(?:" + _AMOUNT + r"\s+)?"
-    r"(?:(?:small\s+|heavy\s+|few\s+)?(?:pouch|purse|bag)\s+of\s+)?" + _ANY_COIN
+    r"(?:(?:small\s+|heavy\s+|few\s+)?(?:pouch|purse|bag)\s+of\s+)?" + C
     + r"(?![^.!?\n]{0,40}\b(?:from|off|out\s+of)\s+(?:the|a|his|her|their)\s+(?:till|table|counter|chest|box|floor|ground|body|corpse)\b)",
     re.I,
-)
+))
 
 
 # The sum alone, no coin word: "I pocket the fifteen and turn to Gunilda" the

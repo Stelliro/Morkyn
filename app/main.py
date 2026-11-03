@@ -547,6 +547,9 @@ class SetupRequest(BaseModel):
     economy: str = Field(default="scarce", max_length=80)
     # The world's money (m1, app/currency.py): "auto" detects it from the theme.
     currency_set: str = Field(default="auto", max_length=40)
+    # A coin of the player's own ("custom"): its name and plural; the engine asks its rate after setup.
+    currency_coin: str = Field(default="", max_length=30)
+    currency_coin_plural: str = Field(default="", max_length=30)
     loot_rarity: str = Field(default="earned and uncommon", max_length=80)
     inventory_weight_limit: int = Field(default=60)
     inventory_slot_limit: int = Field(default=24)

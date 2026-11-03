@@ -190,7 +190,9 @@ class TestMintWhenNothingEstablished(unittest.TestCase):
 
     def test_minting_is_deterministic_for_the_same_subject(self):
         self.assertEqual(naming.mint_name("letter"), naming.mint_name("letter"))
-        self.assertNotEqual(naming.mint_name("letter"), naming.mint_name("ledger"))
+        # Two subjects can share a name by chance; many subjects must not all share one.
+        names = {naming.mint_name(s) for s in ("letter", "ledger", "guard", "boat", "inn", "dog")}
+        self.assertGreater(len(names), 3)
 
     def test_the_players_own_name_answers_a_self_demand(self):
         conn = _fresh()

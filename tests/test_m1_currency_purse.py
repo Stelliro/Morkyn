@@ -102,7 +102,8 @@ class NewWorldStartsWithItsSet(unittest.TestCase):
             ({"world_style": "frontier dark fantasy"}, "coin_medieval", 120000, 12, "12 gold"),
             ({"world_style": "space frontier salvage", "tech_level": "spacefaring salvage"}, "credits", 120, 12,
              "120 credits"),
-            ({"world_style": "a fallout rpg in the ruins"}, "caps", 120, 12, "120 caps"),
+            # Bottle caps are a custom coin (2026-10-30), at the default rate until the rate is asked.
+            ({"world_style": "a fallout rpg in the ruins"}, "custom", 120, 12, "120 bottle caps"),
             ({"world_style": "frontier dark fantasy", "currency_set": "credits"}, "credits", 120, 12, "120 credits"),
         ):
             with self.subTest(set=set_id, options=options):
@@ -283,7 +284,8 @@ class ThePacketAndTheSetup(unittest.TestCase):
         self.assertNotIn("gold", context["player"])
         self.assertNotIn("purse", context)
         self.assertEqual(context["money"], "Money is copper, silver, gold, platinum. "
-                                           "Write every sum as $ and its count in copper, in the prose and in GOLD.")
+                                           "Write every sum as $ and its count in copper, in the prose and in GOLD. "
+                                           "A loaf of bread is $5000.")
         world_view = __import__("json").loads(prompts.build_user_prompt(context, "I look around."))["world_state"]
         self.assertEqual(world_view["money"], context["money"])
 
@@ -292,7 +294,7 @@ class ThePacketAndTheSetup(unittest.TestCase):
 
         line = world.money_line({"set": "credits"})
         self.assertEqual(line, "Money is credits, kilocredits. Write every sum as $ and its count in credits, "
-                               "in the prose and in GOLD.")
+                               "in the prose and in GOLD. A loaf of bread is $5.")
 
     def test_the_currency_config_route_functions(self):
         from app import world
@@ -301,7 +303,7 @@ class ThePacketAndTheSetup(unittest.TestCase):
         world.start_playthrough({"player_name": "Ash", "start_location": "Low Gate"})
         view = world.currency_config_view()
         self.assertEqual((view["active"], view["purse"]["units"]), ("coin_medieval", 120000))
-        self.assertIn("caps", [s["id"] for s in view["sets"]])
+        self.assertNotIn("caps", [s["id"] for s in view["sets"]])
         # Switching a world in play keeps the purse's worth: 12 gold is 120 credits.
         view = world.update_world_currency({"set": "credits"})
         self.assertEqual((view["active"], view["purse"]["units"], view["purse"]["long"]), ("credits", 120, "120 credits"))

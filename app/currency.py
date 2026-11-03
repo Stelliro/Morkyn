@@ -161,8 +161,11 @@ CURRENCY_SETS: dict[str, dict[str, Any]] = {
         "starting_purse": 60,
         "compound": True,
     },
-    # Stell (2026-10-24): "credits, or bottle caps (if the player wants to play a fallout rpg for example)".
-    # One unit; a cap is worth about what a credit is.
+}
+
+# Sets no longer offered, kept so an old save that stored one still loads. Bottle caps are a custom coin
+# now (Stell, 2026-10-30: "we should remove bottlecaps from the in built coins").
+RETIRED_SETS: dict[str, dict[str, Any]] = {
     "caps": {
         "id": "caps",
         "label": "caps",
@@ -183,7 +186,74 @@ CURRENCY_SETS: dict[str, dict[str, Any]] = {
     },
 }
 
-# Worlds that pay in bottle caps; checked before the other post-collapse words.
+# A coin the player names (Stell, 2026-10-30: "a user inputs a custom coin, this should go to the llm to
+# determine the 'coinrate'"). The engine keeps pricing in its own scale; the rate only translates: one
+# legacy gold is ``rate`` of the custom coin, as per_legacy_gold is for the built-in sets. The rate is
+# asked once after setup (app/coin_rate.py); until then, or when the answer is junk, it is the default.
+CUSTOM_SET = "custom"
+DEFAULT_CUSTOM_RATE = 10
+# A loaf is half a legacy gold, so the smallest rate makes it one coin; the largest keeps sums readable.
+CUSTOM_RATE_MIN = 2
+CUSTOM_RATE_MAX = 1_000_000
+STARTING_LEGACY_GOLD = 12
+# The engine's loaf of bread in legacy gold (the "bread" price in the trade module's REFERENCE_GOLD): the one
+# price the coin rate is asked by and the narrator scales by.
+BREAD_LEGACY_GOLD = 0.5
+
+
+def _clean_coin(text: Any) -> str:
+    return " ".join(str(text or "").strip().lower().split())[:30]
+
+
+def coin_plural(singular: str, plural: str = "") -> str:
+    """The plural the player gave, else the singular with an s (a word already ending in s stays)."""
+    singular, plural = _clean_coin(singular), _clean_coin(plural)
+    if plural:
+        return plural
+    return singular if singular.endswith("s") else singular + "s"
+
+
+def clamp_rate(rate: Any) -> int | None:
+    """A rate inside the bounds, or None for no usable number."""
+    try:
+        value = float(rate)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(value) or value <= 0:
+        return None
+    # A tiny positive rate is the smallest, not none: the answer was a number.
+    return max(CUSTOM_RATE_MIN, min(CUSTOM_RATE_MAX, int(round(value))))
+
+
+def custom_set(singular: str, plural: str = "", rate: Any = None) -> dict[str, Any]:
+    """A one-coin set for a coin the player named. ``rate`` is how many of it one legacy gold is."""
+    singular = _clean_coin(singular) or "coin"
+    plural = coin_plural(singular, plural)
+    per = clamp_rate(rate) or DEFAULT_CUSTOM_RATE
+    # "bottle caps" is also "caps" in prose: a coin of several words reads by its last word too.
+    words = sorted({singular, plural, singular.split()[-1], plural.split()[-1]})
+    return {
+        "id": CUSTOM_SET,
+        "label": plural,
+        "smallest": singular,
+        "denominations": [
+            {"id": singular, "value": 1, "singular": singular, "plural": plural, "short": plural,
+             "words": words},
+        ],
+        "generic_words": [plural],
+        "display": singular,
+        "per_legacy_gold": per,
+        "rate_set": clamp_rate(rate) is not None,
+        "decimal": False,
+        "symbol": "",
+        "accepts_goods": False,
+        "coin_acceptance": "always",
+        "starting_purse": STARTING_LEGACY_GOLD * per,
+        "compound": False,
+    }
+
+
+# Worlds that pay in bottle caps (a custom coin named for them); checked before the other post-collapse words.
 CAPS_WORDS = ("fallout", "bottle cap", "bottlecap", "bottle-cap")
 
 # Theme detection, first match wins. The words below mark a post-collapse
@@ -201,9 +271,15 @@ ERA_SETS = {
     "": "coin_medieval",
 }
 
-# The settings row shape. ``set`` is "auto" or a CURRENCY_SETS id; ``symbol``
-# overrides a decimal set's prefix; ``starting_purse`` is an override in units.
-_CONFIG_DEFAULTS: dict[str, Any] = {"set": "auto", "symbol": "", "starting_purse": None}
+# The settings row shape. ``set`` is "auto", a CURRENCY_SETS id or "custom"; ``symbol``
+# overrides a decimal set's prefix; ``starting_purse`` is an override in units. ``coin`` and
+# ``coin_plural`` name a custom coin and ``rate`` is its rate (None until asked).
+_CONFIG_DEFAULTS: dict[str, Any] = {"set": "auto", "symbol": "", "starting_purse": None,
+                                    "coin": "", "coin_plural": "", "rate": None}
+
+
+def _known_set(set_id: str) -> bool:
+    return set_id in CURRENCY_SETS or set_id in RETIRED_SETS or set_id == CUSTOM_SET
 
 
 # ---------------------------------------------------------------------------
@@ -218,8 +294,17 @@ def ensure_schema(conn) -> None:
 
 
 def theme_set(set_id: str) -> dict[str, Any]:
-    """A deep copy of the preset, so a caller may patch it without touching the table."""
+    """A deep copy of the preset, so a caller may patch it without touching the table. "custom" is the
+    world's own coin when the turn plays in one (a row that stored "custom" reads in it), else a plain
+    custom coin."""
     key = str(set_id or "").strip().lower()
+    if key == CUSTOM_SET:
+        cset = _CURRENT_SET.get()
+        if isinstance(cset, dict) and cset.get("id") == CUSTOM_SET:
+            return copy.deepcopy(cset)
+        return custom_set("coin")
+    if key in RETIRED_SETS:
+        return copy.deepcopy(RETIRED_SETS[key])
     if key not in CURRENCY_SETS:
         raise ValueError(f"unknown currency set: {set_id!r}")
     return copy.deepcopy(CURRENCY_SETS[key])
@@ -246,9 +331,11 @@ def detect_theme_set(options: dict[str, Any] | None) -> str:
     if chosen in CURRENCY_SETS:
         # The setup page's own pick rides in the options (E: chosen with the world).
         return chosen
+    if chosen == CUSTOM_SET and _option_text(options, "currency_coin"):
+        return CUSTOM_SET
     blob = " ".join((world_style, custom_style, economy, tech_level))
-    if any(word in blob for word in CAPS_WORDS):
-        return "caps"
+    if chosen in RETIRED_SETS or any(word in blob for word in CAPS_WORDS):
+        return CUSTOM_SET
     if any(word in blob for word in SCRIP_WORDS):
         return "scrip"
     # Imported here, not at module level, so a later wiring from app.world does not loop.
@@ -262,8 +349,14 @@ def detect_theme_set(options: dict[str, Any] | None) -> str:
 
 def set_for_options(options: dict[str, Any] | None) -> dict[str, Any]:
     """The CurrencySet for a playthrough_options dict. A barter economy on a coin world keeps the coin set
-    with ``accepts_goods`` forced on."""
-    cset = theme_set(detect_theme_set(options))
+    with ``accepts_goods`` forced on. A custom coin is the one the setup named, else bottle caps (the
+    world's words asked for them)."""
+    set_id = detect_theme_set(options)
+    if set_id == CUSTOM_SET:
+        coin = _option_text(options, "currency_coin") or "bottle cap"
+        cset = custom_set(coin, _option_text(options, "currency_coin_plural"))
+    else:
+        cset = theme_set(set_id)
     if "barter" in _option_text(options, "economy"):
         cset["accepts_goods"] = True
     return cset
@@ -272,8 +365,11 @@ def set_for_options(options: dict[str, Any] | None) -> dict[str, Any]:
 def _normalize_config(raw: dict[str, Any]) -> dict[str, Any]:
     clean = dict(_CONFIG_DEFAULTS)
     set_id = str(raw.get("set") or "auto").strip().lower()
-    clean["set"] = set_id if set_id == "auto" or set_id in CURRENCY_SETS else "auto"
+    clean["set"] = set_id if set_id == "auto" or _known_set(set_id) else "auto"
     clean["symbol"] = str(raw.get("symbol") or "")[:8]
+    clean["coin"] = _clean_coin(raw.get("coin"))
+    clean["coin_plural"] = _clean_coin(raw.get("coin_plural"))
+    clean["rate"] = clamp_rate(raw.get("rate")) if raw.get("rate") not in (None, "") else None
     purse = raw.get("starting_purse")
     if purse is None or purse == "":
         clean["starting_purse"] = None
@@ -311,11 +407,22 @@ def update_currency_config(conn, payload: dict[str, Any]) -> dict[str, Any]:
     payload = dict(payload or {})
     if "set" in payload:
         set_id = str(payload.get("set") or "auto").strip().lower()
-        if set_id != "auto" and set_id not in CURRENCY_SETS:
+        if set_id != "auto" and not _known_set(set_id):
             raise ValueError(f"unknown currency set: {payload.get('set')!r}")
         current["set"] = set_id
     if "symbol" in payload:
         current["symbol"] = str(payload.get("symbol") or "")[:8]
+    for key in ("coin", "coin_plural"):
+        if key in payload:
+            current[key] = _clean_coin(payload.get(key))
+    if "rate" in payload:
+        rate = payload.get("rate")
+        if rate in (None, ""):
+            current["rate"] = None
+        elif clamp_rate(rate) is None:
+            raise ValueError(f"rate must be a positive number: {rate!r}")
+        else:
+            current["rate"] = clamp_rate(rate)
     if "starting_purse" in payload:
         purse = payload.get("starting_purse")
         if purse is None or purse == "":
@@ -352,7 +459,12 @@ def active_set(conn) -> dict[str, Any]:
     with the row's symbol and starting_purse overrides applied."""
     cfg = get_currency_config(conn)
     options = _playthrough_options(conn)
-    if cfg["set"] != "auto":
+    if cfg["set"] == CUSTOM_SET:
+        cset = custom_set(cfg["coin"] or _option_text(options, "currency_coin") or "bottle cap",
+                          cfg["coin_plural"] or _option_text(options, "currency_coin_plural"), cfg["rate"])
+        if "barter" in _option_text(options, "economy"):
+            cset["accepts_goods"] = True
+    elif cfg["set"] != "auto":
         cset = theme_set(cfg["set"])
         if "barter" in _option_text(options, "economy"):
             cset["accepts_goods"] = True
@@ -475,6 +587,26 @@ def to_legacy_gold(units: int, cset: dict[str, Any]) -> int:
     units = int(units)
     whole = abs(units) // per
     return -whole if units < 0 else whole
+
+
+def legacy_text(gold: Any, cset: dict[str, Any] | None = None) -> str:
+    """Whole legacy gold (a job's pay) in the world's coins: 15 is "150 caps" at ten a gold."""
+    cset = cset or current_set()
+    try:
+        units = from_legacy_gold(int(gold or 0), cset)
+    except (TypeError, ValueError):
+        units = 0
+    return format_amount(units, cset, "long")
+
+
+def whole_legacy(value: Any) -> int:
+    """A sum on the legacy gold scale as the whole gold a job or a deal holds: half up, and never 0 for a
+    sum that is there (two caps at ten a gold is one gold, not nothing). Not a number is 0."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        return 0
+    if not value or value < 0:
+        return 0
+    return max(1, _round_half_up(Decimal(str(value))))
 
 
 def convert(units: int, from_set: dict[str, Any], to_set: dict[str, Any]) -> int:

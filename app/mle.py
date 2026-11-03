@@ -700,7 +700,6 @@ def _generate(
     seed: int | None = None,
 ) -> str:
     import numpy as np
-    from llama_cpp.llama import LogitsProcessorList
 
     banned_tokens = _banned_ids(model, path, hide_words, keep_words)
     script_tokens = _script_ban_ids(model, path)
@@ -716,6 +715,13 @@ def _generate(
         except Exception:
             eos_id = -1
         mask = _SampleMask(banned, deadline, eos_id)
+        # Only a call that masks needs the library's list type, and it is a plain
+        # list underneath; without the runtime pack (tests, a broken install) a
+        # list does the same job instead of failing the whole call.
+        try:
+            from llama_cpp.llama import LogitsProcessorList
+        except ImportError:
+            LogitsProcessorList = list
         processor = LogitsProcessorList([mask])
     token_limit = None if max_tokens is None else int(max_tokens)
     if token_limit is not None and token_limit <= 0:
