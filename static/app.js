@@ -21049,7 +21049,7 @@ async function requestTurn(text, options = {}) {
   latestInput.innerHTML = paragraphs(displayText);
   showTurnWaitPanel(isContinue ? "Continuing scene" : "Writing response", isContinue ? "continue" : "turn");
   clearSuggestions();
-  if (turnInput) {
+  if (turnInput && !options.keepInput) {
     turnInput.value = "";
     updateComposerState();
   }
@@ -27867,9 +27867,18 @@ function townWalkSelected() {
   else townWalk({ cx: townSelected.cx, cy: townSelected.cy, fx: townSelected.fx, fy: townSelected.fy });
 }
 
+// Going in is the player's own choice, so it is the turn (playtest #84): it is
+// sent at once like the Attack button, and what is typed in the box stays there.
 function townGoIn(plot) {
   if (!plot) return;
-  insertRawToken(`I go into ${townTargetName(plot)}.`);
+  const line = `I go into ${townTargetName(plot)}.`;
+  if (aiBusy) {
+    insertRawToken(line);
+    return;
+  }
+  enqueueAiTask(() => requestTurn(line, { keepInput: true }), "AI is writing the turn...").catch((error) => {
+    latestOutput.innerHTML = `<p class="bad">${escapeHtml(error.message || String(error))}</p>`;
+  });
 }
 
 // Arrow keys in Streets: walk along the road you are on to the next junction.

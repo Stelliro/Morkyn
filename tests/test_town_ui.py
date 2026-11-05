@@ -5,8 +5,8 @@ plots that may be shops. Slices A and B built the grid and the engine walk.
 These tests hold the browser side: the Streets view reads the server's road
 mask (zlib + base64, the same packing town_grid stores), previews the walk on
 the roads the player knows, walks arrow keys to the next junction, keeps long
-travel behind the scene gate, writes "Go to" and "Go in" as sentences (going
-in is a turn) and marks the one immediate item, "Walk here now", with the red
+travel behind the scene gate, writes "Go to" as a sentence, sends "Go in" as the
+turn (playtest #84) and marks the one immediate item, "Walk here now", with the red
 moon. Entering a town zooms in once unless the player chose World since.
 
 The JS functions are lifted out of static/app.js and run in node with stubs,
