@@ -1913,6 +1913,72 @@ _OTHERS_DOING_RE = re.compile(
     r"(?:the|a|an|his|her|their)\s+(?:[\w'’-]+\s+){0,3}?\w+ing\b",
 )
 
+
+# Another person's act, not the player's (Saltmarrow #140): "I wait while
+# Lettice searches" rolled perception for the player; "Read the markings for
+# me, Una" rolled investigation and hurt them. Names come from the engine's
+# own records (the people in the context), never a guess at a capital.
+_NOT_A_VERB = frozenset({
+    "is", "was", "has", "does", "as", "us", "this", "his", "its", "less", "across", "unless", "always",
+    "perhaps", "sometimes", "thus", "yes", "plus",
+})
+_OTHER_SUBJECT_CLAUSE_RE = re.compile(
+    r"\b(?:while|whilst|as|until|when|and)\s+(?P<subj>(?:the\s+)?[a-z][\w'’-]*)\s+(?P<verb>[a-z]+s)\b[^.!?,;]*",
+    re.I,
+)
+_FIRST_PERSON_RE = re.compile(r"\b(?:i|we|i'll|i'm|i’ll|i’m)\b|\bhelp\s+(?:me|us)\b", re.I)
+_ASKED_OF_YOU_RE = re.compile(r"\b(?:can|could|would|will)\s+you\b[^.!?]*", re.I)
+_FOR_ME_CLAUSE_RE = re.compile(r"[^.!?,;]*\bfor\s+(?:me|us)\b[^.!?,;]*", re.I)
+
+
+def _context_first_names(context: dict[str, Any] | None) -> set[str]:
+    ctx = context or {}
+    names: set[str] = set()
+    people: list[Any] = list(ctx.get("npcs") or []) + list(ctx.get("party") or [])
+    for location in ctx.get("locations") or []:
+        if isinstance(location, dict):
+            people.extend(location.get("npcs") or [])
+    current = ctx.get("current_location") if isinstance(ctx.get("current_location"), dict) else {}
+    people.extend(current.get("npcs") or [])
+    for person in people:
+        if isinstance(person, dict):
+            first = str(person.get("name") or "").strip().split(" ")[0].lower()
+            if len(first) > 1:
+                names.add(first)
+    return names
+
+
+def _strip_others_acts(line: str, names: set[str]) -> str:
+    """The parts of the line that are someone else's act, blanked."""
+    if not line:
+        return line
+
+    def clause(m: "re.Match[str]") -> str:
+        subj = m.group("subj").lower()
+        verb = m.group("verb").lower()
+        if verb in _NOT_A_VERB or subj in {"i", "we", "you", "it", "they", "there", "that", "this"}:
+            return m.group(0)
+        if subj.startswith("the ") or subj in {"he", "she"} or subj in names:
+            return " "
+        return m.group(0)
+
+    out = _OTHER_SUBJECT_CLAUSE_RE.sub(clause, line)
+    out = _ASKED_OF_YOU_RE.sub(" ", out)
+    out = _FOR_ME_CLAUSE_RE.sub(lambda m: m.group(0) if _FIRST_PERSON_RE.search(m.group(0)) else " ", out)
+    if names:
+        alt = "|".join(sorted((re.escape(n) for n in names), key=len, reverse=True))
+        # Said to someone by name, with no act of the player's own in it.
+        sentences = re.split(r"(?<=[.!?])\s+", out)
+        kept = []
+        for sentence in sentences:
+            spoken_to = re.match(rf"\s*[\"“']?(?:{alt})\s*,", sentence, re.I) or re.search(
+                rf",\s*(?:{alt})\s*[.!?\"”']*\s*$", sentence, re.I)
+            kept.append(" " if spoken_to and not _FIRST_PERSON_RE.search(sentence) else sentence)
+        out = " ".join(kept)
+        out = re.sub(rf"\b(?:let|lets|have|has|make|makes|get|gets)\s+(?:{alt})\s+(?:to\s+)?[a-z]+\b[^.!?,;]*",
+                     " ", out, flags=re.I)
+    return out
+
 # Verb forms only: "stab" must not catch "the stable" a player is mucking out.
 # The subject of the blow is a thing, not the player: "the blade strikes
 # something solid", "the oar hits a plank", "a wave strikes the hull".
@@ -1981,6 +2047,11 @@ def infer_check_from_action(player_input: str, context: dict[str, Any] | None = 
     # the mole catcher is digging" rolled athletics (7B run 19, T1).
     own_acts = _OTHERS_DOING_RE.sub(" ", own_acts)
     acted = _OTHERS_DOING_RE.sub(" ", acted)
+    others = _context_first_names(context)
+    # Blows are read whoever strikes (below), so the fight keeps the line as it was.
+    acted_with_others = acted
+    own_acts = _strip_others_acts(own_acts, others)
+    acted = _strip_others_acts(acted, others)
     # A key in a lock is no picking: "I try the rusted key in the box's lock"
     # rolled lockpicking (8B run 150, T87).
     own_acts = _KEY_IN_LOCK_RE.sub(" ", own_acts)
@@ -2022,7 +2093,7 @@ def infer_check_from_action(player_input: str, context: dict[str, Any] | None = 
     # matched the sentence as typed.
     variants = _trigger_text_variants(text)
     acted_variants = _trigger_text_variants(acted) if acted != text else variants
-    combat_variants = _trigger_text_variants(acted, protect_others=False)
+    combat_variants = _trigger_text_variants(acted_with_others, protect_others=False)
     # Others lying is not the player deceiving (7B run 11, T2: "there are three
     # in this town and they all lie" rolled deception, a critical failure).
     social = _OTHERS_DO_SOCIAL_RE.sub(" ", text)
@@ -2165,6 +2236,23 @@ _CONTESTED_SKILLS = frozenset({
 })
 
 
+# The foe of a fight is the other side of a fight's checks: a blow, a dodge, a
+# shove, a chase, sneaking past it. Reading a map, recalling lore or tending a
+# wound mid-fight is not rolled against the foe (Saltmarrow #139).
+_FOE_OPPOSED_CATEGORIES = frozenset({"combat", "encounter"})
+_FOE_OPPOSED_SKILLS = frozenset({"athletics", "acrobatics", "strength"})
+_BUILTIN_CATEGORY = {str(s["code"]): str(s.get("category") or "") for s in BUILTIN_SKILLS}
+
+
+def _foe_opposes(skill: str) -> bool:
+    code = str(skill or "").strip().lower()
+    if code in _CONTESTED_SKILLS or code in _FOE_OPPOSED_SKILLS:
+        return True
+    category = _BUILTIN_CATEGORY.get(code)
+    # A skill the catalogue does not hold (a pack's "brawl") keeps the foe.
+    return category is None or category in _FOE_OPPOSED_CATEGORIES
+
+
 _NOT_A_PERSON_WORD = frozenset({
     "The", "A", "An", "At", "In", "On", "To", "By", "For", "Of", "And", "But", "Then", "When", "While", "After",
     "Before", "Inn", "Hall", "House", "Wharf", "Dock", "Docks", "Harbour", "Harbor", "Street", "Road", "Lane", "Square",
@@ -2204,7 +2292,7 @@ def _check_with_opposition(skill: str, text: str, context: dict[str, Any] | None
     mech = ctx.get("mechanics_context") if isinstance(ctx.get("mechanics_context"), dict) else {}
     combat = mech.get("combat") if isinstance(mech.get("combat"), dict) else {}
     target = combat.get("target") if isinstance(combat.get("target"), dict) else None
-    if target:
+    if target and _foe_opposes(skill):
         matched_npc = target
         opposition = {
             "name": target.get("name") or "foe",
