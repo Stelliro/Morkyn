@@ -4,7 +4,7 @@
   <img src="Media/morkyn-cover.png" alt="Mørkyn: the model narrates, the game decides what is true" width="72%" />
 </p>
 
-**Version `0.11.5`** (work in progress) · the 0.11 batch after the `0.10.0-dev` pre-releases; each push is the next patch, `0.11.6`, `0.11.7` (see [CHANGELOG](CHANGELOG.md)). Last stable: [`0.11.4`](https://github.com/Stelliro/Morkyn/releases/tag/v0.11.4). Previous stable: [`0.9.12`](https://github.com/Stelliro/Morkyn/releases/tag/v0.9.12).
+**Version `0.11.6`** (work in progress) · the 0.11 batch after the `0.10.0-dev` pre-releases; each push is the next patch, `0.11.7`, `0.11.8` (see [CHANGELOG](CHANGELOG.md)). Last stable: [`0.11.4`](https://github.com/Stelliro/Morkyn/releases/tag/v0.11.4). Previous stable: [`0.9.12`](https://github.com/Stelliro/Morkyn/releases/tag/v0.9.12).
 
 ## This is not the usual AI RPG
 
@@ -374,6 +374,7 @@ Further reading: [docs/NarrationPipeline.md](docs/NarrationPipeline.md) · [docs
 
 ### Latest
 
+- **0.11.6 (work in progress):** bug fixes. The Linux window holds about 600 MB instead of growing until the system kills it, and Pop out floats the panel on Linux; the default model is found among several; job pay follows the giver's means; Go in takes the turn; companions stay through quiet turns; checks roll only for your own acts. Notes: [changelogs/0.11.md](changelogs/0.11.md).
 - **0.11.5 (work in progress):** the Clerk: every item and coin move asks the engine first (held, present, can pay, on record), the engine writes the done or refused line, prices and finds from the scene are filed as proposals, trading and debts run through it (default still shadow); a coin of your own; job pay in the world's coins; the world map as a thread chart; Qwen3 30B-A3B in the model list with split loading. Notes: [changelogs/0.11.md](changelogs/0.11.md).
 - **0.11.4 (stable):** new-game settings are tabs with a search bar; presets sit in their own window beside the settings (fill every tab or only the open one, Lock all in tab); text boxes fill empty space; a short in-game tour; slide-out bookmarks on phones; randomizing powers rolls between min and max. Notes: [changelogs/0.11.md](changelogs/0.11.md).
 - **0.11.3:** the Windows NVIDIA engine pack works on a PC with only the graphics driver (it carries the CUDA runtime and cuBLAS); reinstall the pack from Updates, Local engine. Notes: [changelogs/0.11.md](changelogs/0.11.md).

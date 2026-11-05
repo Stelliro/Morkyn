@@ -97,7 +97,10 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 
 Newest first. One line per release; the full record is CHANGELOG.md.
 
-**Unreleased (next: 0.11.6)**
+**Unreleased (next: 0.11.7)**
+- Nothing yet.
+
+**0.11.6 (2026-11-06, work in progress)**
 - A job with no stated pay is paid from the giver's purse band (quests.default_pay_units: share per band x steps x
   difficulty, seeded, in units), not 15 gold a step. Haggle counters close by a shrinking share of the gap each round
   (trade.COUNTER_GAP_SHARES). Town names: 40 stems x 25 endings, a shared join letter written once, repeats redrawn
@@ -110,8 +113,8 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   openTabWindow floats the panel when the shell answers false).
 - Go in sends its turn (app.js townGoIn -> requestTurn(line, {keepInput: true})). Idle party morale: no drift for a
   member here and named in the prose, floor party.IDLE_MORALE_FLOOR = 20. world._player_takes: "you take" is no loss.
-- Checks: a fight's foe opposes only fight checks (skill_checks._foe_opposes: combat/encounter categories, athletics/acrobatics/strength, the contested list). skill_checks._strip_others_acts blanks another person's act (subject clause, said-to-a-name sentence, "for me", let/have <name>) before the trigger table; blows still read the unfiltered line.
   start.sh / start.bat warn before launch when llama_cpp will not import.
+- Checks: a fight's foe opposes only fight checks (skill_checks._foe_opposes: combat/encounter categories, athletics/acrobatics/strength, the contested list). skill_checks._strip_others_acts blanks another person's act (subject clause, said-to-a-name sentence, "for me", let/have <name>) before the trigger table; blows still read the unfiltered line.
 
 **0.11.5 (2026-11-04, work in progress)**
 - A custom coin (setup Money "A coin of my own"); bottle caps are one now, out of the built-in sets. Its rate

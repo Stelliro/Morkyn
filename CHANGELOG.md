@@ -21,7 +21,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
-> New entries go here. The next push is `0.11.6`.
+> New entries go here. The next push is `0.11.7`.
+
+## [0.11.6] - 2026-11-06
+
+> A work-in-progress bug-fix build. The Linux game window no longer eats memory until the system kills it (Chromium's Vulkan fallback is off, and Pop out floats the panel on Linux); the default model is found when several are installed; jobs with no stated pay are paid from the giver's means; haggles close each round; town names repeat less; Go in takes the turn; a quiet stretch no longer sends a companion away; taking a thing is not losing it; a fight's foe opposes fight checks only; another person's act no longer rolls your check; the start scripts warn when the local model engine is missing.
 
 ### Fixed
 - [CLAUDE] A job with no stated pay is paid from the giver's means, not a flat 15 gold a step (fantasy100 Q1, the notice-board job). The pay comes from the band the giver's role rolls a purse from (clerk.PURSE_BANDS), a share of it per step by band, scaled by the difficulty, rolled once from the campaign seed and kept exact in the world's coins (`quests.reward_units`), so a beggar's errand pays coppers and a noble's commission pays gold; a job with no giver pays from the local band. A pay the story named, or a gold figure a caller passes, still wins - app/quests.py (default_pay_units), tests/test_job_pay_from_giver.py.
