@@ -110,6 +110,7 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   openTabWindow floats the panel when the shell answers false).
 - Go in sends its turn (app.js townGoIn -> requestTurn(line, {keepInput: true})). Idle party morale: no drift for a
   member here and named in the prose, floor party.IDLE_MORALE_FLOOR = 20. world._player_takes: "you take" is no loss.
+- Checks: a fight's foe opposes only fight checks (skill_checks._foe_opposes: combat/encounter categories, athletics/acrobatics/strength, the contested list). skill_checks._strip_others_acts blanks another person's act (subject clause, said-to-a-name sentence, "for me", let/have <name>) before the trigger table; blows still read the unfiltered line.
   start.sh / start.bat warn before launch when llama_cpp will not import.
 
 **0.11.5 (2026-11-04, work in progress)**
