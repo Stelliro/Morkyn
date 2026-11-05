@@ -18456,6 +18456,22 @@ def _line_acts_now(player_input: str) -> str:
         return line
 
 
+_PLAYER_TAKER_RE = re.compile(r"\b(?:you|i)(?:\s+(?:\w+ly|then|now|also|quickly|carefully|gently|both))*\s*$")
+
+
+def _player_takes(low: str, verb: "re.Match[str]") -> bool:
+    """A take whose taker is the player is a gain, not a loss (playtest #138).
+
+    "You take the brass tide-reckoner from Hargrave" let a TAKE op remove the
+    player's second reckoner: "take the" counted as a loss whoever took
+    (7B run 3, T34). "Hargrave takes your reckoner" is still a loss.
+    """
+    word = verb.group(0)
+    if not re.match(r"(?:takes?|took|taken)\b", word):
+        return False
+    return bool(_PLAYER_TAKER_RE.search(low[: verb.start()]))
+
+
 def _loss_shown(name: str, text: str) -> bool:
     """The item and a loss in the same sentence, quoted speech left out."""
     tokens = _item_name_tokens(str(name or "").lower()) or [str(name or "").lower()]
@@ -18473,6 +18489,8 @@ def _loss_shown(name: str, text: str) -> bool:
         # took the lantern out of the pack on "broken" (8B run 147, T30). The
         # verb and the item stand within a few words of each other.
         for verb in _LOSS_VERB_RE.finditer(low):
+            if _player_takes(low, verb):
+                continue
             for hit in hits:
                 lo, hi = sorted((verb.start(), hit.start()))
                 if len(low[lo:hi].split()) <= 6:
