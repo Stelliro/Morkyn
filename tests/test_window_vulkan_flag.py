@@ -1,4 +1,4 @@
-"""The Linux game window runs Chromium without Vulkan (issue 166, 2026-11-05).
+"""The Linux game window runs Chromium without Vulkan (issue 166, 2026-11-05) and without GPU compositing (issue 167).
 
 On Pop!_OS COSMIC (Wayland, no GBM) Qt WebEngine fell back to Vulkan and the
 window process grew about 230 MB a second until earlyoom killed it; the
@@ -17,10 +17,18 @@ import morkyn_app
 
 class VulkanFlagTests(unittest.TestCase):
     def test_linux_adds_the_flag_once_and_keeps_what_was_there(self):
-        self.assertEqual(morkyn_app.linux_chromium_flags("", platform="linux"), "--disable-features=Vulkan")
+        both = "--disable-features=Vulkan --disable-gpu-compositing"
+        self.assertEqual(morkyn_app.linux_chromium_flags("", platform="linux"), both)
         flags = morkyn_app.linux_chromium_flags("--no-sandbox", platform="linux")
-        self.assertEqual(flags, "--no-sandbox --disable-features=Vulkan")
+        self.assertEqual(flags, "--no-sandbox " + both)
         self.assertEqual(morkyn_app.linux_chromium_flags(flags, platform="linux"), flags)
+
+    def test_the_black_window_flag_is_added_beside_one_already_set(self):
+        # 0.11.6 on Pop!_OS COSMIC (issue 167): Vulkan off alone left the window black.
+        flags = morkyn_app.linux_chromium_flags("--disable-features=Vulkan", platform="linux")
+        self.assertEqual(flags, "--disable-features=Vulkan --disable-gpu-compositing")
+        self.assertEqual(morkyn_app.linux_chromium_flags("--disable-gpu-compositing", platform="linux"),
+                         "--disable-gpu-compositing --disable-features=Vulkan")
 
     def test_other_platforms_and_the_escape_hatch_leave_the_flags_alone(self):
         self.assertEqual(morkyn_app.linux_chromium_flags("--no-sandbox", platform="win32"), "--no-sandbox")

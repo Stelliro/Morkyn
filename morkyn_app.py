@@ -505,20 +505,24 @@ WINDOW_MEMORY_WARN_MB = 1536
 
 
 def linux_chromium_flags(existing: str, platform: str = sys.platform, keep_vulkan: str = "") -> str:
-    """Chromium flags for the window on Linux: Vulkan rendering off.
+    """Chromium flags for the window on Linux: Vulkan rendering and GPU compositing off.
 
     On a Wayland desktop without GBM, Qt WebEngine's Chromium falls back to
     Vulkan and the window process grows by about 230 MB a second until the
     machine's low-memory guard kills it (Pop!_OS COSMIC, issue 166, 2026-11-05).
-    The OpenGL and software paths stay flat. MORKYN_KEEP_VULKAN=1 leaves the
-    default alone.
+    With Vulkan off, the GPU compositor there cannot share its frames
+    ("Failed to get native pixmap due to dma_buf acquisition failure",
+    "Compositor returned null texture") and the window stays black (0.11.6,
+    issue 167, 2026-11-06), so the page is composited in software; it still
+    holds about 600 MB. MORKYN_KEEP_VULKAN=1 leaves the default alone.
     """
     if not str(platform).startswith("linux") or str(keep_vulkan or "").strip():
         return existing
-    flag = "--disable-features=Vulkan"
-    if flag in str(existing or "").split():
+    words = str(existing or "").split()
+    added = [flag for flag in ("--disable-features=Vulkan", "--disable-gpu-compositing") if flag not in words]
+    if not added:
         return existing
-    return f"{existing or ''} {flag}".strip()
+    return " ".join([str(existing or "").strip(), *added]).strip()
 
 
 def native_popouts_supported(platform: str = sys.platform, force: str = "") -> bool:
