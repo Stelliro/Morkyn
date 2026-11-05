@@ -11,6 +11,8 @@ Table:
 """
 from __future__ import annotations
 
+import re
+
 from typing import Any
 
 from app.db import connect, rows_to_dicts, row_to_dict
@@ -392,7 +394,58 @@ def tick_party_morale(turn_result: dict[str, Any] | None = None, conn=None) -> l
         except Exception:
             pass
 
-        return update_party_morale(delta, reason=reason, conn=conn)
+        if reason != "idle":
+            return update_party_morale(delta, reason=reason, conn=conn)
+        return _idle_drift(conn, delta, _narration_of(turn_result))
     finally:
         if close:
             conn.close()
+
+
+IDLE_MORALE_FLOOR = 20
+
+
+def _narration_of(turn_result: dict[str, Any] | None) -> str:
+    result = turn_result or {}
+    segments = result.get("narration_segments")
+    if isinstance(segments, list) and segments:
+        joined = " ".join(str(seg.get("text") or "") for seg in segments if isinstance(seg, dict))
+        if joined.strip():
+            return joined
+    return str(result.get("narration") or "")
+
+
+def _idle_drift(conn, delta: int, narration: str) -> list[dict[str, Any]]:
+    """A quiet turn: morale drifts down, but quiet alone never sends anyone away.
+
+    Playtest #133 (7B run 3, T74/T99): "Party member left: Hargrave - Morale
+    collapsed: idle" while Hargrave stood in the scene talking. Every turn
+    without a finished job cost 2 from a start of 50, so 25 quiet turns ended
+    any companionship. Now a member at the player's place whom this turn's
+    prose names was part of the turn and does not drift, and the drift stops
+    at IDLE_MORALE_FLOOR; only harm (the player near death) takes morale to 0.
+    """
+    here = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+    here_id = int((here[0] if here else 0) or 0)
+    text = f" {str(narration or '').lower()} "
+    rows = rows_to_dicts(
+        conn.execute(
+            "SELECT pm.npc_id, pm.npc_name, pm.morale, n.location_id AS location_id "
+            "FROM party_members pm LEFT JOIN npcs n ON n.id = pm.npc_id"
+        ).fetchall()
+    )
+    for member in rows:
+        morale = int(member["morale"] if member["morale"] is not None else 50)
+        name = str(member["npc_name"] or "").strip().lower()
+        first = name.split()[0] if name else ""
+        present = here_id and int(member["location_id"] or 0) == here_id
+        named = bool(first) and re.search(rf"\b{re.escape(first)}\b", text) is not None
+        if present and named:
+            continue
+        if morale <= IDLE_MORALE_FLOOR:
+            continue
+        conn.execute(
+            "UPDATE party_members SET morale = ? WHERE npc_id = ?",
+            (max(IDLE_MORALE_FLOOR, morale + delta), int(member["npc_id"])),
+        )
+    return []
