@@ -113,6 +113,25 @@ def resolve_model_path(model: str = "") -> Path | None:
     files = _gguf_files(models_dir())
     if len(files) == 1:
         return files[0]
+    if len(files) > 1:
+        # Several files and only the default name: the catalog's recommended
+        # model when it is one of them. A second download used to leave the
+        # default resolving to nothing and the opening turn on fallback prose
+        # with no warning (issue 165, 2026-11-05).
+        return _recommended_model_file(files)
+    return None
+
+
+def _recommended_model_file(files: list[Path]) -> Path | None:
+    """The catalog's recommended model among these files, else None."""
+    try:
+        from app.model_catalog import CATALOG
+    except Exception:
+        return None
+    by_name = {path.name.lower(): path for path in files}
+    for item in CATALOG:
+        if item.get("recommended") and str(item.get("file") or "").lower() in by_name:
+            return by_name[str(item["file"]).lower()]
     return None
 
 
@@ -130,6 +149,8 @@ def substitution_note(model: str = "") -> str:
     want = _bare_filename(label).lower().removesuffix(".gguf")
     if want and want == path.stem.lower():
         return ""
+    if len(_gguf_files(models_dir())) > 1:
+        return f"{label} is not in {models_dir()}; loaded {path.name}, the recommended model of the ones there."
     return f"{label} is not in {models_dir()}; loaded {path.name}, the only GGUF there."
 
 
@@ -276,6 +297,13 @@ def missing_model_detail(model: str = "") -> str:
         if bare:
             filename = bare if bare.lower().endswith(".gguf") else f"{bare}.gguf"
             where = str(directory / filename)
+    files = _gguf_files(directory) if not _is_named_choice(requested) else []
+    if len(files) > 1:
+        names = ", ".join(path.name for path in files)
+        return (
+            f"MLE has no model loaded ({label}). {len(files)} GGUF files are in {directory} ({names}); "
+            f"pick one in LLM Settings."
+        )
     return (
         f"MLE has no model loaded ({label}). "
         f"Set mle_model or MLE_MODEL to a GGUF file path ({where})."

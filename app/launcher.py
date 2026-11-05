@@ -466,6 +466,34 @@ def snippet_command(code: str) -> list[str]:
     return [sys.executable, "-c", code]
 
 
+def _mle_model_label(name: str) -> str:
+    """The model name as the player set it, with the GGUF it resolves to when that differs; "" when none does.
+
+    "qwen3:8b" resolving to nothing read as a model loading until the opening
+    turn fell back (issue 165, 2026-11-05); the start line now says so.
+    """
+    label = str(name or "").strip() or "qwen3:8b"
+    try:
+        from app import mle
+
+        path = mle.resolve_model_path(label)
+    except Exception:
+        return label
+    if path is None:
+        return ""
+    if path.name.lower() in {label.lower(), f"{label.lower()}.gguf"} or str(path) == label:
+        return label
+    return f"{label} ({path.name})"
+
+
+def _mle_start_line(name: str) -> str:
+    label = _mle_model_label(name)
+    if not label:
+        shown = str(name or "").strip() or "qwen3:8b"
+        return f"MLE has no model: no GGUF in data/mle-models matches {shown}. Pick one in LLM Settings, or every turn falls back."
+    return f"MLE loads {label} in-process on the first model call."
+
+
 class Supervisor:
     """States: idle -> starting -> ready | failed; ready -> restarting -> starting ..."""
 
@@ -645,7 +673,7 @@ class Supervisor:
             self.log(f"Cloud / agent API: {prefs['api_base_url']}  model {prefs['api_model']}")
             self.log("The key comes from XAI_API_KEY / OPENAI_API_KEY / AI_RPG_API_KEY or LLM details in Settings.")
         else:
-            self.log(f"MLE loads {prefs['mle_model']} in-process on the first model call.")
+            self.log(_mle_start_line(prefs["mle_model"]))
 
         self.log("Starting the game server…")
         self._rotate_server_log()
