@@ -98,7 +98,9 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 Newest first. One line per release; the full record is CHANGELOG.md.
 
 **Unreleased (next: 0.11.7)**
-- Nothing yet.
+- The Linux window also starts Chromium with --disable-gpu-compositing
+  (morkyn_app.linux_chromium_flags): with Vulkan off the GPU compositor's frames came back null and the window was
+  black (#167). A second native window still balloons, so Pop out still floats on Linux.
 
 **0.11.6 (2026-11-06, work in progress)**
 - A job with no stated pay is paid from the giver's purse band (quests.default_pay_units: share per band x steps x
