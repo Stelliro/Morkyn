@@ -108,6 +108,9 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   the Wayland-without-GBM fallback leaked ~230 MB/s), warns in launcher.log past 1.5 GB
   (watch_window_memory), and declines native pop-outs (native_popouts_supported -> open_popout False; app.js
   openTabWindow floats the panel when the shell answers false).
+- Go in sends its turn (app.js townGoIn -> requestTurn(line, {keepInput: true})). Idle party morale: no drift for a
+  member here and named in the prose, floor party.IDLE_MORALE_FLOOR = 20. world._player_takes: "you take" is no loss.
+  start.sh / start.bat warn before launch when llama_cpp will not import.
 
 **0.11.5 (2026-11-04, work in progress)**
 - A custom coin (setup Money "A coin of my own"); bottle caps are one now, out of the built-in sets. Its rate
