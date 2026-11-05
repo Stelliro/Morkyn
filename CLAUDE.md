@@ -431,5 +431,13 @@ belong to, with the date).
   bytes.
 - **Harnesses override defaults**, so add a test that the shipped default works when touching
   a default.
+- **The Linux game window is run live only with a memory watchdog** (2026-11-06). Stell's machine has
+  14.8 GB RAM and `earlyoom`; a window-process leak took Steam and Spotify down with it. On this
+  Wayland desktop Qt WebEngine's Vulkan fallback leaked ~230 MB/s (fixed: `--disable-features=Vulkan`
+  in morkyn_app.py) and a second native window still balloons to several GB in seconds, so native
+  pop-outs are off on Linux (the page floats the panel). A live run of `morkyn_app.py` from a session
+  uses a throwaway `MORKYN_HOME`, `MORKYN_RUNTIME_DIR` pointing at the installed packs, samples the
+  window process's RSS and kills it past ~1.5 GB; `MORKYN_REMOTE_DEBUG_PORT` lets a CDP script drive
+  the page instead of Stell clicking.
 - Playtest tools: `tools/api_bridge_playtest.py` (agent as player; `--local-model <gguf>` makes a
   local model the GM), `tools/playtest_setup_presets.py` (setup through the real page).
