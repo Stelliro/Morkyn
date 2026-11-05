@@ -56,8 +56,8 @@ echo   Later runs : checks for updates, asks before applying them, then starts.
 echo   Offline    : skips the update check and starts what is already on disk.
 echo.
 echo Options:
-echo   --full         also install llama-cpp-python (only needed for the
-echo                  built-in GGUF server; MLE and cloud APIs do not need it)
+echo   --full         also install llama-cpp-python, the local model engine.
+echo                  MLE (the default engine) needs it; only cloud APIs do not
 echo   --update       apply an available update without asking
 echo   --no-update    skip the update check entirely
 echo   --help         show this text
@@ -218,11 +218,11 @@ echo   installing dependencies (the first run takes a few minutes)
 "%VPY%" -m pip install --upgrade pip >nul 2>&1
 if "%WANT_FULL%"=="1" goto install_full
 
-REM llama-cpp-python is only needed for the built-in GGUF server, and its CUDA
-REM wheels are a large download that fails outright on machines with no matching
-REM toolchain. MLE and cloud APIs need none of it, so the default install
-REM filters it out of the project's own pins rather than keeping a second copy
-REM of the version numbers here. --full keeps it.
+REM llama-cpp-python is the local model engine (MLE loads the GGUF with it
+REM in-process). Its CUDA wheels are a large download that fails outright on
+REM machines with no matching toolchain, so the default install filters it out
+REM of the project's own pins and the launch step says how to add it. --full
+REM keeps it.
 set "TRIMMED=%TEMP%\morkyn-requirements-%RANDOM%.txt"
 "%VPY%" -c "import io,sys; src=io.open('requirements.txt',encoding='utf-8'); io.open(sys.argv[1],'w',encoding='utf-8').writelines([l for l in src if 'llama-cpp-python' not in l and '--extra-index-url' not in l])" "%TRIMMED%"
 if errorlevel 1 goto trim_failed
@@ -238,6 +238,14 @@ if errorlevel 1 goto pip_failed
 
 REM --- run -------------------------------------------------------------------
 :launch
+REM Without llama-cpp-python every local turn falls back (playtest #63): say so first.
+"%VPY%" -c "import llama_cpp" >nul 2>&1
+if errorlevel 1 (
+    echo.
+    echo   The local model engine ^(llama-cpp-python^) is not installed.
+    echo   Local models will not run; a cloud API in Settings still works.
+    echo   To add it, run this script once with --full:  start.bat --full
+)
 set "PATH=%VENV%\Scripts;%PATH%"
 echo.
 if not exist "%REPO_DIR%\Morkyn.bat" goto launch_direct

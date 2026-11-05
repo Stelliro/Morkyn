@@ -10,8 +10,8 @@
 # Offline    : skips the update check and starts what is already on disk.
 #
 # Options:
-#   --full         also install llama-cpp-python (only needed for the built-in
-#                  GGUF server; MLE and cloud APIs do not need it)
+#   --full         also install llama-cpp-python, the local model engine. MLE
+#                  (the default engine) needs it; only cloud APIs do not
 #   --update       apply an available update without asking
 #   --no-update    skip the update check entirely
 #   --port N       listen on port N (default 8000)
@@ -218,11 +218,11 @@ if [ "$NEED_DEPS" -eq 1 ]; then
     REQ="requirements.txt"
     TRIMMED=""
     if [ "$WANT_FULL" -eq 0 ]; then
-        # llama-cpp-python is only needed for the built-in GGUF server, and its
-        # CUDA wheels are a large download that fails outright on machines with
-        # no matching toolchain. MLE and cloud APIs need none of it, so the
-        # default install filters it out of the project's own pins rather than
-        # keeping a second copy of the version numbers here. --full keeps it.
+        # llama-cpp-python is the local model engine (MLE loads the GGUF with it
+        # in-process, and the llama.cpp server uses it too). Its CUDA wheels are a
+        # large download that fails outright on machines with no matching
+        # toolchain, so the default install filters it out of the project's own
+        # pins and the run step below says how to add it. --full keeps it.
         TRIMMED="$(mktemp)"
         "$VPY" -c 'import io,sys; src=io.open("requirements.txt",encoding="utf-8"); io.open(sys.argv[1],"w",encoding="utf-8").writelines([l for l in src if "llama-cpp-python" not in l and "--extra-index-url" not in l])' "$TRIMMED" || die "could not prepare the dependency list"
         REQ="$TRIMMED"
@@ -234,6 +234,16 @@ if [ "$NEED_DEPS" -eq 1 ]; then
         exit 1
     fi
     [ -n "$TRIMMED" ] && rm -f "$TRIMMED"
+fi
+
+# --- the local engine ----------------------------------------------------------
+# Without llama-cpp-python every turn on the default engine falls back to canned
+# prose (playtest #63): say so before the game starts, not after the first turn.
+if ! "$VPY" -c 'import llama_cpp' >/dev/null 2>&1; then
+    say ""
+    warn "the local model engine (llama-cpp-python) is not installed."
+    warn "local models will not run; a cloud API in Settings still works."
+    warn "to add it, run this script once with --full:  ./start.sh --full"
 fi
 
 # --- run ---------------------------------------------------------------------
