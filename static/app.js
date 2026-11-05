@@ -16049,12 +16049,19 @@ function openTabWindow(tab) {
     nativePopouts.add(key);
     poppedOutTabs.add(key);
     markPoppedTabs();
-    shell.open_popout(key, "", width, height).catch(() => {
+    const floatInstead = () => {
+      // No native window here (Linux: a second web window eats memory, issue 166): float the panel.
       nativePopouts.delete(key);
       if (!floatPanels[key]) poppedOutTabs.delete(key);
       markPoppedTabs();
       openTabFloat(key);
-    });
+    };
+    shell
+      .open_popout(key, "", width, height)
+      .then((opened) => {
+        if (opened === false) floatInstead();
+      })
+      .catch(floatInstead);
     return null;
   }
   if (popoutWindows[key] && !popoutWindows[key].closed) {

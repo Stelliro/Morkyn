@@ -43,6 +43,7 @@ BG = "#0b0810"  # tokens.css --bg (dusk), so no white flash before the page pain
 
 POPOUT_TITLES = {
     "player": "Player",
+    "character": "Character",
     "inventory": "Inventory",
     "bible": "World Bible",
     "search": "Search",
@@ -301,10 +302,13 @@ class Shell:
     def status(self) -> dict[str, Any]:
         out = self.sup.status()
         out["window_mode"] = self.window_mode
+        out["native_popouts"] = native_popouts_supported()
         out["show_running"] = self.window_mode != "app" or self.showing == "boot"
         return out
 
     def open_popout(self, tab: str, title: str = "", width: int = 1100, height: int = 900) -> bool:
+        if not native_popouts_supported():
+            return False  # the page floats the panel instead
         key = str(tab or "player")
         win = self.popouts.get(key)
         if win is not None:
@@ -394,6 +398,7 @@ class Shell:
         self.main.events.shown += lambda: paint_frame(self.main, self.frame_colors)
 
         def started() -> None:
+            watch_window_memory(self.sup.log)
             if self.window_mode == "app":
                 try:
                     self.main.maximize()
@@ -496,6 +501,74 @@ class ShellApi:
         return True
 
 
+WINDOW_MEMORY_WARN_MB = 1536
+
+
+def linux_chromium_flags(existing: str, platform: str = sys.platform, keep_vulkan: str = "") -> str:
+    """Chromium flags for the window on Linux: Vulkan rendering off.
+
+    On a Wayland desktop without GBM, Qt WebEngine's Chromium falls back to
+    Vulkan and the window process grows by about 230 MB a second until the
+    machine's low-memory guard kills it (Pop!_OS COSMIC, issue 166, 2026-11-05).
+    The OpenGL and software paths stay flat. MORKYN_KEEP_VULKAN=1 leaves the
+    default alone.
+    """
+    if not str(platform).startswith("linux") or str(keep_vulkan or "").strip():
+        return existing
+    flag = "--disable-features=Vulkan"
+    if flag in str(existing or "").split():
+        return existing
+    return f"{existing or ''} {flag}".strip()
+
+
+def native_popouts_supported(platform: str = sys.platform, force: str = "") -> bool:
+    """Whether a tab may open as a second native window.
+
+    On Linux a second Qt WebEngine window makes the window process grow to
+    several GB within seconds (Pop!_OS COSMIC, Wayland without GBM; software
+    rendering too), so the page floats the panel instead. MORKYN_NATIVE_POPOUTS=1
+    forces the native window for trying other desktops. Issue 166, 2026-11-05.
+    """
+    if str(force or os.getenv("MORKYN_NATIVE_POPOUTS", "") or "").strip():
+        return True
+    return not str(platform).startswith("linux")
+
+
+def window_rss_mb() -> int | None:
+    """This process's resident memory in MB from /proc; None where there is no /proc."""
+    try:
+        with open("/proc/self/status", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) // 1024
+    except Exception:
+        return None
+    return None
+
+
+def watch_window_memory(log: Any, *, every: float = 30.0, warn_mb: int = WINDOW_MEMORY_WARN_MB) -> threading.Thread | None:
+    """Warn once in the launcher log when the window process passes warn_mb (issue 166)."""
+    if window_rss_mb() is None:
+        return None
+
+    def run() -> None:
+        while True:
+            time.sleep(every)
+            rss = window_rss_mb()
+            if rss is None:
+                return
+            if rss > warn_mb:
+                log(
+                    f"The game window is using {rss} MB, more than it should. If it keeps climbing, "
+                    f"close the game and report it with data/logs/launcher.log."
+                )
+                return
+
+    thread = threading.Thread(target=run, name="window-memory", daemon=True)
+    thread.start()
+    return thread
+
+
 def _keep_paste_working(webview: Any) -> None:
     """The system web view turns off Ctrl+V and the context menu unless debug is on. Keep them; leave dev tools off."""
     try:
@@ -589,6 +662,10 @@ def main(argv: list[str]) -> int:
     window_mode = opts["window"] or load_prefs()["window_mode"]
     if opts["console"]:
         return run_console(opts, open_browser=window_mode != "none")
+    # Before pywebview imports Qt: Qt WebEngine reads these when it starts.
+    os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = linux_chromium_flags(
+        os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", ""), keep_vulkan=os.getenv("MORKYN_KEEP_VULKAN", "")
+    )
     try:
         import webview
     except ImportError:
