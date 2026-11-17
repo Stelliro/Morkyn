@@ -128,7 +128,7 @@ class UnquotedLocRunsToTheNextFlag(unittest.TestCase):
 
     def test_op_list_asks_for_a_code_or_a_quoted_name(self):
         # Said in words since playtest #39: a code, or a name in quotes.
-        self.assertIn("LOC and a known place's code or a place name in quotes", DSL_SYSTEM_PROMPT)
+        self.assertIn("LOC followed by a known place's code or a place name in quotes", DSL_SYSTEM_PROMPT)
 
 
 class AngleBracketPlaceholders(unittest.TestCase):

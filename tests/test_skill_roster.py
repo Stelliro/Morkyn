@@ -264,7 +264,10 @@ class TestTheNarratorIsShownTheCatalogue(unittest.TestCase):
         prompts = (ROOT / "app" / "prompts.py").read_text(encoding="utf-8", errors="replace")
         named = set(re.findall(r"world_state\.([a-z_]+)", prompts))
         self.assertTrue(named)
-        known = HANDOFF_BASE_CONTEXT_KEYS | HANDOFF_OPTIONAL_CONTEXT_KEYS
+        # Keys prompts._visible_world writes on world_state itself (pay_asked, town) are built
+        # after the filter from what it let through.
+        built = set(re.findall(r'^\s+world\["([a-z_]+)"\]\s*=', prompts, re.M))
+        known = HANDOFF_BASE_CONTEXT_KEYS | HANDOFF_OPTIONAL_CONTEXT_KEYS | built
         missing = sorted(named - known - known_dead)
         self.assertFalse(missing, f"prompts.py names keys the packet never carries: {missing}")
 

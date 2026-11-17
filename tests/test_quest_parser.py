@@ -260,7 +260,10 @@ class TestApplyThroughTheTurn(unittest.TestCase):
             _turn(done, quest_changes={"updates": [{"quest": code, "action": "complete", "evidence": "Carter pays you the forty silver"}]}),
             "Hand over the silk",
         )
-        self.assertEqual(state["quest_report"]["updated"], [{"code": code, "action": "complete"}])
+        (update,) = state["quest_report"]["updated"]
+        self.assertEqual((update["code"], update["action"]), (code, "complete"))
+        # The report also says what was paid, exact in the world's coins.
+        self.assertEqual(update["paid"]["money_units"], 4000)
         with db.connect() as conn:
             row = conn.execute("SELECT status FROM quests WHERE code = ?", (code,)).fetchone()
             gold_after = conn.execute("SELECT purse_units FROM player WHERE id = 1").fetchone()["purse_units"]

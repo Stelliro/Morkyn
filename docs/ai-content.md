@@ -103,6 +103,10 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   black (#167). A second native window still balloons, so Pop out still floats on Linux.
 - linux_chromium_flags merges Vulkan into a --disable-features list the player already set (Chromium reads only the
   last such switch), instead of adding a second switch that dropped theirs.
+- quest_parser.judge_offer: a "You ..." line inside speech marks that the prose does not give to the player is the
+  speaker's offer (_spoken_to_player, shared with _players_words_only), not the player's ask retold.
+- The suite's known failures are down to the two httpx loader errors (test_tts, test_bare_assert_files); ten stale
+  tests now follow the decided behaviour.
 
 **0.11.6 (2026-11-06, work in progress)**
 - A job with no stated pay is paid from the giver's purse band (quests.default_pay_units: share per band x steps x

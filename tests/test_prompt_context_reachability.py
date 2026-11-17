@@ -66,15 +66,30 @@ def _cited_world_state_keys() -> set[str]:
     return {m for m in re.findall(r"world_state\.([a-z_]+)", PROMPTS_SRC)}
 
 
+def _keys_the_prompt_builder_writes() -> set[str]:
+    """Keys prompts._visible_world puts on world_state itself from what the filter let through
+    (`pay_asked` from the open offers, `town` from the movement contract): they are built after
+    the filter, so they are not in its lists and still arrive."""
+    return set(re.findall(r'^\s+world\["([a-z_]+)"\]\s*=', PROMPTS_SRC, re.M))
+
+
 class TestCitedKeysSurvive(unittest.TestCase):
     def test_every_cited_world_state_key_is_allowed_through(self):
-        unreachable = sorted(_cited_world_state_keys() - ALLOWED - DELIBERATELY_DROPPED)
+        unreachable = sorted(
+            _cited_world_state_keys() - ALLOWED - DELIBERATELY_DROPPED - _keys_the_prompt_builder_writes()
+        )
         self.assertEqual(
             unreachable,
             [],
             "the system prompt cites these but the handoff filter drops them, "
             f"so they arrive null: {unreachable}",
         )
+
+    def test_what_the_built_keys_are_made_from_survives(self):
+        built = _keys_the_prompt_builder_writes()
+        self.assertTrue({"pay_asked", "town"} <= built, built)
+        for source in ("open_offers", "active_quests", "movement_contract"):
+            self.assertIn(source, ALLOWED)
 
     def test_world_time_specifically_survives(self):
         # The one that was actually broken. Named on purpose so a future
