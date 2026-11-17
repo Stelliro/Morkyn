@@ -519,10 +519,25 @@ def linux_chromium_flags(existing: str, platform: str = sys.platform, keep_vulka
     if not str(platform).startswith("linux") or str(keep_vulkan or "").strip():
         return existing
     words = str(existing or "").split()
-    added = [flag for flag in ("--disable-features=Vulkan", "--disable-gpu-compositing") if flag not in words]
-    if not added:
+    changed = False
+    # Chromium keeps only the last --disable-features switch, so Vulkan joins the
+    # player's own list there instead of arriving as a second switch that drops it.
+    prefix = "--disable-features="
+    lists = [index for index, word in enumerate(words) if word.startswith(prefix)]
+    if not lists:
+        words.append(prefix + "Vulkan")
+        changed = True
+    else:
+        features = [name for name in words[lists[-1]][len(prefix):].split(",") if name]
+        if "Vulkan" not in features:
+            words[lists[-1]] = prefix + ",".join([*features, "Vulkan"])
+            changed = True
+    if "--disable-gpu-compositing" not in words:
+        words.append("--disable-gpu-compositing")
+        changed = True
+    if not changed:
         return existing
-    return " ".join([str(existing or "").strip(), *added]).strip()
+    return " ".join(words)
 
 
 def native_popouts_supported(platform: str = sys.platform, force: str = "") -> bool:

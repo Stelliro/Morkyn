@@ -25,6 +25,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Fixed
 - [CLAUDE] The Linux game window no longer opens black. 0.11.6 turned Vulkan off to stop the memory leak, and on a Wayland desktop without GBM (Pop!_OS COSMIC) Chromium's GPU compositor then could not hand its frames to the window ("Compositor returned null texture"), so it stayed black (Stell, 2026-11-06). The window now also starts with `--disable-gpu-compositing` on Linux: the page is composited in software, shows, and still holds about 600 MB (playtest #167) - morkyn_app.py (linux_chromium_flags), tests/test_window_vulkan_flag.py.
+- [CLAUDE] The Linux window keeps a player's own `--disable-features=` list. With one already in `QTWEBENGINE_CHROMIUM_FLAGS`, the game added a second `--disable-features=Vulkan` switch; Chromium reads only the last one, so the player's own disabled features came back on. Vulkan now joins the last list there (`--disable-features=Foo` becomes `--disable-features=Foo,Vulkan`), and a list that already names Vulkan is left alone (code review, 2026-11-18) - morkyn_app.py (linux_chromium_flags), tests/test_window_vulkan_flag.py.
 
 ## [0.11.6] - 2026-11-06
 

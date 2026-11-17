@@ -30,6 +30,18 @@ class VulkanFlagTests(unittest.TestCase):
         self.assertEqual(morkyn_app.linux_chromium_flags("--disable-gpu-compositing", platform="linux"),
                          "--disable-gpu-compositing --disable-features=Vulkan")
 
+    def test_vulkan_joins_a_disable_features_list_the_player_already_set(self):
+        # Chromium keeps only the last --disable-features switch: a second one dropped the player's own.
+        flags = morkyn_app.linux_chromium_flags("--disable-features=Foo --no-sandbox", platform="linux")
+        self.assertEqual(flags, "--disable-features=Foo,Vulkan --no-sandbox --disable-gpu-compositing")
+        self.assertEqual(morkyn_app.linux_chromium_flags(flags, platform="linux"), flags)
+        listed = "--disable-features=Foo,Vulkan,Bar --disable-gpu-compositing"
+        self.assertEqual(morkyn_app.linux_chromium_flags(listed, platform="linux"), listed)
+        # With two lists, the last one is the one Chromium reads.
+        self.assertEqual(
+            morkyn_app.linux_chromium_flags("--disable-features=Vulkan --disable-features=Foo", platform="linux"),
+            "--disable-features=Vulkan --disable-features=Foo,Vulkan --disable-gpu-compositing")
+
     def test_other_platforms_and_the_escape_hatch_leave_the_flags_alone(self):
         self.assertEqual(morkyn_app.linux_chromium_flags("--no-sandbox", platform="win32"), "--no-sandbox")
         self.assertEqual(morkyn_app.linux_chromium_flags("--no-sandbox", platform="darwin"), "--no-sandbox")
