@@ -109,6 +109,8 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   ALTER TABLE (a SQLite authorizer on the init connection; db.backup_save keeps the newest three) (TODO g13).
 - user_store._read_secrets asks is_file before reading, so a missing secrets.bin is no longer a swallowed error on
   every settings read (TODO g21).
+- tests/test_no_other_games_names_in_shipped_content.py: no other game's names in content/, static/, config/, the
+  preset / pool / template modules or the README (TODO g1).
 - The suite's known failures are down to the two httpx loader errors (test_tts, test_bare_assert_files); ten stale
   tests now follow the decided behaviour.
 
