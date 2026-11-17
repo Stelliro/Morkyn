@@ -105,6 +105,8 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   last such switch), instead of adding a second switch that dropped theirs.
 - quest_parser.judge_offer: a "You ..." line inside speech marks that the prose does not give to the player is the
   speaker's offer (_spoken_to_player, shared with _players_words_only), not the player's ask retold.
+- user_store._read_secrets asks is_file before reading, so a missing secrets.bin is no longer a swallowed error on
+  every settings read (TODO g21).
 - The suite's known failures are down to the two httpx loader errors (test_tts, test_bare_assert_files); ten stale
   tests now follow the decided behaviour.
 

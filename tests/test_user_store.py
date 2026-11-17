@@ -54,6 +54,19 @@ class TheKeyIsKeptPerUserAndNotInPlainText(unittest.TestCase):
         user_store.set_secret("api_key", "")
         self.assertEqual(user_store.get_secret("api_key"), "")
 
+    def test_no_secrets_file_is_asked_about_not_tried(self):
+        # TODO g21: reading a file that is not there raised and was caught 26 times a turn,
+        # filling the turn ledger's swallowed list.
+        from unittest import mock
+
+        from app import user_store
+
+        missing = _TMP / "user" / "nothing-here" / "secrets.bin"
+        with mock.patch.object(user_store, "_secrets_path", return_value=missing), \
+                mock.patch.object(Path, "read_bytes", side_effect=AssertionError("read a missing file")):
+            self.assertEqual(user_store._read_secrets(), {})
+            self.assertEqual(user_store.get_secret("api_key"), "")
+
     def test_saved_settings_survive_another_save_and_hold_no_key(self):
         from app import llm, user_store
         from app.db import connect, init_db

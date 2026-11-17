@@ -132,6 +132,10 @@ def _secrets_path() -> Path:
 
 def _read_secrets() -> dict[str, str]:
     path = _secrets_path()
+    # No keys saved yet is the usual case: asked first, so the turn ledger's
+    # swallowed list is not the same missing-file error 26 times a turn (TODO g21).
+    if not path.is_file():
+        return {}
     try:
         raw = path.read_bytes()
     except OSError:
