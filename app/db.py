@@ -69,6 +69,59 @@ def rows_to_dicts(rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
     return [row_to_dict(row) or {} for row in rows]
 
 
+SAVE_BACKUPS_KEPT = 3
+
+
+def backup_save(path: Path | None = None) -> Path | None:
+    """Copy the save to ``<name>.bak-<date>-<time>`` beside it; the newest SAVE_BACKUPS_KEPT are kept.
+
+    TODO g13: a schema change rewrote old saves in place (npcs.dead), and there was
+    nothing to go back to. SQLite's own backup copies what is committed, so it is safe
+    while this process holds the save open. Never raises: a start must not fail on it.
+    """
+    import contextlib
+    import time
+
+    src = Path(path) if path is not None else db_path()
+    try:
+        if not src.is_file() or src.stat().st_size == 0:
+            return None
+        dest = src.with_name(f"{src.name}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+        with contextlib.closing(sqlite3.connect(src, timeout=5)) as source, \
+                contextlib.closing(sqlite3.connect(dest)) as out:
+            source.backup(out)
+        older = sorted(src.parent.glob(f"{src.name}.bak-*"))[:-SAVE_BACKUPS_KEPT]
+        for old in older:
+            old.unlink(missing_ok=True)
+        return dest
+    except (OSError, sqlite3.Error):
+        return None
+
+
+def _backup_before_first_alter(conn: sqlite3.Connection) -> None:
+    """A played save is copied the moment a migration is about to alter one of its tables.
+
+    SQLite asks the authorizer when it prepares a statement, before anything is changed;
+    the first ALTER TABLE takes the copy and the rest of the migration goes ahead. A save
+    that needs no change is never copied, and a new or unplayed save has nothing to lose.
+    """
+    try:
+        row = conn.execute("SELECT value FROM pacing WHERE key = 'turn'").fetchone()
+        played = row is not None and int(str(row[0] or "0").strip() or 0) > 0
+    except (sqlite3.Error, ValueError):
+        played = False
+    if not played:
+        return
+    done: list[Path | None] = []
+
+    def authorize(action, _arg1, _arg2, _db, _source):
+        if action == sqlite3.SQLITE_ALTER_TABLE and not done:
+            done.append(backup_save())
+        return sqlite3.SQLITE_OK
+
+    conn.set_authorizer(authorize)
+
+
 def init_db() -> None:
     conn = connect()
     try:
@@ -692,6 +745,7 @@ def init_db() -> None:
             """
         )
 
+        _backup_before_first_alter(conn)
         try:
             _migrate_columns(conn)
         except sqlite3.OperationalError as exc:
