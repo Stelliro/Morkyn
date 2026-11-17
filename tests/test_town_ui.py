@@ -49,6 +49,7 @@ TOWN_FUNCTIONS = (
     "townTargetName",
     "townCanEnter",
     "townWalkRefusal",
+    "setTravelBanner",
     "townArrowWalk",
     "townCanvasMenu",
 )
@@ -73,8 +74,11 @@ const store = new Map();
 globalThis.window = {
   localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) },
   setTimeout,
+  clearTimeout,
 };
-const banner = { textContent: "" };
+let travelBannerRevert = 0;
+function updateTravelStatus() {}
+const banner = { textContent: "", classList: { toggle() {} } };
 const canvasStub = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 300 }) };
 globalThis.document = {
   querySelector: (sel) => (sel === "#mapTravelBanner" ? banner : sel === "#settlementCanvas" ? canvasStub : null),
@@ -150,13 +154,14 @@ class StreetsLogicInNode(unittest.TestCase):
             self.assertIn((x, y), roads)
         self.assertIsNone(out["none"])
 
-    def _arrow(self, roads, side, player, dx, dy, neighbours=(), ready=True):
+    def _arrow(self, roads, side, player, dx, dy, neighbours=(), ready=True, locked=False):
         cells = [{"cx": 10, "cy": 10, "side": side, "known": True}]
         cells += [dict(c) for c in neighbours]
         return self._run(
             f"townData = {{ player: {json.dumps(player)}, cells: {json.dumps(cells)} }};\n"
             f"townData.cells[0]._mask = Uint8Array.from({json.dumps(_mask(side, roads))});\n"
             f"travelReady = {json.dumps(ready)};\n"
+            f"movementLocked = {json.dumps(locked)};\n"
             f"townArrowWalk({dx}, {dy});\n"
             "process.stdout.write(JSON.stringify({walks, banner: banner.textContent}));"
         )
@@ -182,19 +187,24 @@ class StreetsLogicInNode(unittest.TestCase):
         out = self._arrow(roads, side, {"cx": 10, "cy": 10, "fx": 11, "fy": 6}, 1, 0, neighbours=[east])
         self.assertEqual(out["walks"], [{"cx": 11, "cy": 10, "fx": 0, "fy": 13}])
 
-    def test_leaving_the_cell_waits_for_the_scene(self):
+    def test_leaving_the_cell_does_not_wait_for_the_scene_only_confinement_refuses(self):
+        # Playtest #70: the next cell of the same town is a walk, not long travel.
         side = 12
         roads = {(x, 6): 3 for x in range(0, 12)}
         east = {"cx": 11, "cy": 10, "side": 12, "known": True}
-        out = self._arrow(roads, side, {"cx": 10, "cy": 10, "fx": 11, "fy": 6}, 1, 0, neighbours=[east], ready=False)
+        you = {"cx": 10, "cy": 10, "fx": 11, "fy": 6}
+        out = self._arrow(roads, side, you, 1, 0, neighbours=[east], ready=False)
+        self.assertEqual(out["walks"], [{"cx": 11, "cy": 10, "fx": 0, "fy": 6}])
+        out = self._arrow(roads, side, you, 1, 0, neighbours=[east], locked=True)
         self.assertEqual(out["walks"], [])
-        self.assertIn("scene", out["banner"])
+        self.assertIn("confined", out["banner"])
 
-    def _menu(self, plot, *, cell=(10, 10), ready=True):
+    def _menu(self, plot, *, cell=(10, 10), ready=True, locked=False):
         return self._run(
             "mapViewMode = 'settlement'; settlementZoom = 'streets'; settlementData = { town: { zoomable: true } };\n"
             "townData = { player: { cx: 10, cy: 10, fx: 1, fy: 1 }, cells: [] };\n"
             f"travelReady = {json.dumps(ready)};\n"
+            f"movementLocked = {json.dumps(locked)};\n"
             f"hitStub = {{ cell: {{ cx: {cell[0]}, cy: {cell[1]} }}, fx: 3, fy: 3, plot: {json.dumps(plot)} }};\n"
             "const spec = townCanvasMenu({ clientX: 0, clientY: 0 });\n"
             "const items = spec ? spec.items.map((i) => ({ text: i.text, danger: !!i.danger })) : null;\n"
@@ -218,9 +228,13 @@ class StreetsLogicInNode(unittest.TestCase):
         self.assertIn("Go to the house", texts)
         self.assertNotIn("Go in", texts)
 
-    def test_menu_offers_no_immediate_walk_out_of_the_cell_while_the_scene_holds(self):
+    def test_menu_offers_the_walk_to_the_next_cell_mid_scene_but_not_while_confined(self):
+        # Playtest #70: a held scene does not stop a walk inside the town; confinement does.
         plot = {"id": "C1.1.0.5", "k": "shop", "label": "bakery", "name": "Far Bakery"}
         out = self._menu(plot, cell=(11, 10), ready=False)
+        self.assertIn("Walk here now", [i["text"] for i in out["items"]])
+        self.assertEqual(out["walks"], [{"plot_id": "C1.1.0.5"}])
+        out = self._menu(plot, cell=(11, 10), locked=True)
         self.assertNotIn("Walk here now", [i["text"] for i in out["items"]])
         self.assertEqual(out["walks"], [])
 
