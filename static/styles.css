@@ -6357,7 +6357,7 @@ button.chipBtn.activeChip {
   padding: 0 8px;
 }
 
-/* The way out of town under the Streets map (playtest #71). */
+/* The way out of town under the Streets map (playtest 71). */
 .townLeaveBar {
   display: flex;
   flex-wrap: wrap;
@@ -6372,7 +6372,6 @@ button.chipBtn.activeChip {
 
 .townLeaveNote {
   min-width: 0;
-  color: var(--muted);
 }
 
 /* Capped and scrolled, so a long place list never squeezes the map square. */

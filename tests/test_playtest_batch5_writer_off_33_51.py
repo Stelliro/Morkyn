@@ -225,7 +225,11 @@ class NpcNewMustBeShown(_WriterOff):
     def test_unshown_name_is_bound_to_the_one_figure(self):
         kept = self._collect("ab_B_g1_opening_draft")
         self.assertEqual([n["name"] for n in kept], ["Lin Zhuo"])
-        self.assertIn("lone figure in a tattered cloak", kept[0]["summary"])
+        # Bound to the figure; its sentence ("... watching you with a wary gaze") is the
+        # scene, not the person, so it is not kept as her summary (playtest #74).
+        self.assertEqual(kept[0]["_bound_hint"], "A lone figure")
+        self.assertEqual(kept[0]["_figure_alias"], "lone figure")
+        self.assertEqual(kept[0]["summary"], "")
 
     def test_unshown_name_with_no_figure_for_it_is_dropped(self):
         # ab/B/g2 final opening prose: a man and a lone figure, no stagecoach guard, no Kendra.
@@ -236,7 +240,9 @@ class NpcNewMustBeShown(_WriterOff):
         # ab/A/g1: "The trader at the post, a woman with a sharp gaze..."
         kept = self._collect("ab_A_g1_opening_draft", LIVE["ab_A_g1_t0"]["narration"])
         self.assertEqual([n["name"] for n in kept], ["Mira"])
-        self.assertIn("trader at the post", kept[0]["summary"])
+        # Of the two figures, the woman in the trader's sentence, not the cloaked one (#74 for the summary).
+        self.assertEqual(kept[0]["_bound_hint"], "a woman")
+        self.assertEqual(kept[0]["summary"], "")
 
     def test_named_and_known_people_are_kept(self):
         _seed("known", [(1, "Here", 0, "")], 1, [(1, "A", "Old Brann", "smith", 1)])

@@ -22,8 +22,12 @@ class OneRoot(unittest.TestCase):
     def test_a_frozen_build_roots_beside_the_exe(self):
         from app import paths
 
-        with mock.patch.object(sys, "frozen", True, create=True), mock.patch.object(sys, "executable", r"C:\Games\Morkyn\Morkyn.exe"):
-            self.assertEqual(paths.app_root(), Path(r"C:\Games\Morkyn"))
+        # A path of this machine's own kind: a Windows path is one odd file name on Linux and macOS.
+        folder = Path(r"C:\Games\Morkyn") if sys.platform == "win32" else Path("/opt/games/Morkyn")
+        exe = str(folder / ("Morkyn.exe" if sys.platform == "win32" else "Morkyn"))
+        with mock.patch.object(sys, "frozen", True, create=True), mock.patch.object(sys, "executable", exe), \
+                mock.patch.dict("os.environ", {"MORKYN_HOME": ""}):
+            self.assertEqual(paths.app_root(), folder)
 
     def test_every_module_takes_its_root_from_paths(self):
         import re

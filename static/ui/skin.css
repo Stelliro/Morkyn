@@ -1350,7 +1350,8 @@ a.mainMenuGhost:hover {
 }
 
 .townPlotMeta,
-.townPlotHours {
+.townPlotHours,
+.townLeaveNote {
   color: var(--muted);
 }
 
