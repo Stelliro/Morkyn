@@ -847,26 +847,28 @@ def _said_by_player(quote: str, narration: str) -> bool:
     return False
 
 
-def _players_words_only(evidence: str, offer_line: str, player_input: str, narration: str = "") -> bool:
-    """The parser's quote and offer line are the player's own words, or the prose retelling them ("You ...")."""
-    own = _ws(str(player_input or "")).lower()
+def _spoken_to_player(line: str, narration: str) -> bool:
+    """A "You ..." line that stands inside speech marks in the prose: someone telling the
+    player the job ('"You haul the things that sink," she said', 8B run 89, T3), not the
+    prose retelling the player's act. The parser joins and re-punctuates the line; its
+    opening clause is what the prose holds."""
     # One apostrophe: the prose's "You’ll work it off" against the parser's
     # "You'll work it off" (8B run 124, T2).
     prose = _ws(str(narration or "")).lower().replace("’", "'").replace("‘", "'")
+    flat = _ws(str(line or "")).strip(" \"'“”.,;:!?").lower().replace("’", "'").replace("‘", "'")
+    head = re.split(r"[,.;:!?—–-]", flat, maxsplit=1)[0].strip()
+    at = prose.find(head) if len(head) >= 12 else -1
+    return at >= 0 and sum(prose[:at].count(mark) for mark in ('"', "“", "”")) % 2 == 1
 
-    def _spoken_to_player(flat: str) -> bool:
-        flat = flat.replace("’", "'").replace("‘", "'")
-        # "You haul the things that sink," she said: someone telling the player
-        # the job, not the prose retelling the player's act (8B run 89, T3).
-        # The parser joins and re-punctuates the line; its opening clause is what the prose holds.
-        head = re.split(r"[,.;:!?—–-]", flat, maxsplit=1)[0].strip()
-        at = prose.find(head) if len(head) >= 12 else -1
-        return at >= 0 and sum(prose[:at].count(mark) for mark in ('"', "“", "”")) % 2 == 1
+
+def _players_words_only(evidence: str, offer_line: str, player_input: str, narration: str = "") -> bool:
+    """The parser's quote and offer line are the player's own words, or the prose retelling them ("You ...")."""
+    own = _ws(str(player_input or "")).lower()
 
     def _players(text: str) -> bool:
         flat = _ws(str(text or "")).strip(" \"'“”.,;:!?").lower()
         return (
-            not flat or flat in own or (bool(re.match(r"^\W*you\b", flat)) and not _spoken_to_player(flat))
+            not flat or flat in own or (bool(re.match(r"^\W*you\b", flat)) and not _spoken_to_player(flat, narration))
             or _said_by_player(flat, narration)
         )
 
@@ -920,7 +922,12 @@ def judge_offer(
 
     own_flat = bare(player_input)
     for sentence in pool:
-        players = bare(sentence) in own_flat or re.match(r"^\W*you\b", sentence, re.I)
+        # A "You ..." line someone says to the player is theirs, not the prose retelling
+        # the player: '"You've been tasked with escorting a shipment of silk," Carter says.'
+        players = bare(sentence) in own_flat or (
+            re.match(r"^\W*you\b", sentence, re.I)
+            and not (_spoken_to_player(sentence, narration) and not _said_by_player(sentence, narration))
+        )
         if _ACCEPTS_WORK_RE.search(sentence) or (not players and _JOB_RE.search(_offer_text(sentence))):
             return {"ok": True, "why": "quote", "checked": sentence[:240]}
     if offer_line and evidence_found(offer_line, narration, player_input):

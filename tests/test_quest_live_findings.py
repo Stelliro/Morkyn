@@ -70,8 +70,12 @@ class TestAQuestNeedsAnOffer(unittest.TestCase):
 
     def test_a_paid_request_and_an_assignment_are(self):
         self.assertTrue(quest_parser.evidence_offers_work("bring my brother home from the mill", INN))
-        text = "You've been tasked with escorting a shipment of silk from here to the western border."
+        # Said to the player, it is the speaker's line; as the prose's own "You ..." it retells the player.
+        text = '"You\'ve been tasked with escorting a shipment of silk from here to the western border," the carter says.'
         self.assertTrue(quest_parser.evidence_offers_work("tasked with escorting a shipment of silk", text))
+        told = 'You say, "You\'ve been tasked with escorting a shipment of silk from here to the border, I hear."'
+        self.assertFalse(quest_parser.evidence_offers_work("tasked with escorting a shipment of silk", told))
+        self.assertFalse(quest_parser.evidence_offers_work("ask for a job hauling crates", "You ask for a job hauling crates."))
 
     def test_the_player_taking_the_job_counts(self):
         self.assertTrue(quest_parser.evidence_offers_work("I'll take the job", "", "That sounds fair. I'll take the job."))
