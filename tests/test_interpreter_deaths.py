@@ -84,7 +84,7 @@ T11_WHICH = {
 
 # --- cc87dd29 T13: the prose has Beth alive, the model summary has her killed -
 T13 = (
-    "You approach Dr. Beth [[B]] cautiously, your power armor clanking with every step. Beth [[B]] looks you over "
+    "You approach Dr. Beth [[B]] cautiously, your plate armor clanking with every step. Beth [[B]] looks you over "
     "warily, her expression wary and her posture tense. As you speak, she raises an eyebrow, clearly skeptical of your "
     "intentions. She crosses her arms, considering your proposal.\n\n"
     "Dr. Beth [[B]] looks you over, clearly skeptical of your intentions.\n\n"
@@ -102,7 +102,7 @@ T6 = (
     "other cutting through the heart of the forest.\n\n"
     "You push deeper into the forest, the towering trees swallowing up the path behind you. The crisp morning breeze "
     "carries a hint of smoke from distant fires. You keep your grip on your bike gloves, prepared for anything. The "
-    "radiation sensors on your X-01 power armor flash a warning - supplies are running low, and the thought of facing "
+    "radiation sensors on your heavy plate armor flash a warning - supplies are running low, and the thought of facing "
     "these mutated scavengers sends a chill down your spine.\n\n"
     "You follow the forest trail, the crunch of fallen leaves underfoot a constant reminder of the unknown dangers that "
     "lurk in the shadows. As you ponder your next move, you catch sight of a flicker of movement in the distance - a "

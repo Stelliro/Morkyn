@@ -51,7 +51,7 @@ M1_T4 = (
     "The sun climbs higher in the sky as you stand outside the Radiation Fenced Sanctuary [[L1]]. You scan the horizon "
     "for any sign of movement. In the distance, you spot a group of two ghouls shambling towards you, attracted by the "
     "Sanctuary's glow. They look weak and diseased, but there are a lot of them.\n\n"
-    "All you have are your bare hands and your power armor. This is going to hurt.\n\n"
+    "All you have are your bare hands and your plate armor. This is going to hurt.\n\n"
     "The ghouls are still far away. With a deep breath, you steel yourself for the fight ahead. The air is crisp and "
     "cool, with a faint tang of ozone from the radiation. Shafts of sunlight pierce the grass, casting long shadows "
     "across the empty plains.\n\n"

@@ -311,6 +311,11 @@ belong to, with the date).
   newest three, taken before a migration alters a played save).
 - **Other games' names are scrubbed everywhere but Stell's own quotes** (2026-11-18): "scrub the names".
   Comments, tests and docs use made-up stand-ins (rendclaw, New Harrow); new ones do the same.
+- **Items are designed on the fly, never picked from a list** (2026-11-18): "i want the game engine and llm to
+  design items on the fly rather than identifying pre-existing items". No built-in catalogue of named items,
+  weapons or armour, and no other setting's gear names anywhere ("power armour" was removed from tests and
+  docs the same day). The model names and describes a thing for this world; the engine rolls or clamps its
+  numbers (app/gear.py) and files it. Word lists that only sort a name into a body slot are not a catalogue.
 - **The Settlement map view is for the settlement you are in** (2026-10-23): "when the player is
   not in a town or settlemnet the player can still view the settlement tab". It was built for
   #19 as "the settlement you are in, or one you know"; outside a settlement it is not offered.

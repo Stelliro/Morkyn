@@ -255,7 +255,7 @@ class TestTheAttackAsk(unittest.TestCase):
         ctx = _scene(("G", "Brann"), addressed=["G"], gear=("Laser rifle", {"ranged": 1}))
         check, _ = A.decide("i put a bullet in his head", ctx, None, Truthful({"i put a bullet in his head": {"Brann"}}))
         self.assertEqual(check["skill_code"], "ranged")
-        ctx = _scene(("G", "Brann"), addressed=["G"], gear=("Power armor", {"defense": 2}))
+        ctx = _scene(("G", "Brann"), addressed=["G"], gear=("Plate armor", {"defense": 2}))
         check, _ = A.decide("i slit his throat", ctx, None, Truthful({"i slit his throat": {"Brann"}}))
         self.assertEqual(check["skill_code"], "melee")
 

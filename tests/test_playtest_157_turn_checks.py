@@ -71,7 +71,7 @@ T13_INPUT = (
     "particular; nobody has to answer. Also present, listening (may react, does not answer for them): Beth [[B]]."
 )
 T13_PROSE = (
-    "You approach Dr. Beth [[B]] cautiously, your power armor clanking with every step. Beth [[B]] looks you over "
+    "You approach Dr. Beth [[B]] cautiously, your plate armor clanking with every step. Beth [[B]] looks you over "
     "warily, her expression wary and her posture tense. As you speak, she raises an eyebrow, clearly skeptical of "
     "your intentions. She crosses her arms, considering your proposal."
 )

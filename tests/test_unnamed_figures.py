@@ -42,14 +42,14 @@ def tearDownModule():
             os.environ[key] = value
 
 
-T2_LINE = "i get in my power armor, grab my minigun, and set off to New Harrow to fight a Rendclaw"
+T2_LINE = "i get in my plate armor, grab my minigun, and set off to New Harrow to fight a Rendclaw"
 # cc87dd29 T2 as shipped (final_turn.narration, codes stripped): the Rendclaw
 # is a target two miles west, never in the scene.
 T2_PROSE = (
     "You stride purposefully towards New Harrow, the minigun cradled in your armored fist, when a sudden ping from "
-    "your power armor's readouts pulls you up short. A new message blinks into existence: \"New target detected. "
+    "your plate armor's readouts pulls you up short. A new message blinks into existence: \"New target detected. "
     "2 miles west. Priority high.\" Your gaze swings automatically to the west, tracking the direction of the "
-    "threat.\n\nYou trudge onwards, the minigun held ready in your armored grip, when suddenly the power armor's "
+    "threat.\n\nYou trudge onwards, the minigun held ready in your armored grip, when suddenly the plate armor's "
     "readouts ping a priority alert. A flashing arrow points 2 miles west, towards a new Rendclaw target lurking in "
     "the ruins. The decision presses - continue to New Harrow or investigate this closer threat first?"
 )
@@ -386,7 +386,7 @@ class AttackOnTheGhoul(unittest.TestCase):
 # Recorded narration sentences (cc87dd29, live/integ-r3, live/final) the
 # branch's first reader put to the figure ask: scenery, every one.
 SCENERY_OBJECTS = (
-    "The radiation sensors on your X-01 power armor flash a warning - supplies are running low, and the thought of "
+    "The radiation sensors on your heavy plate armor flash a warning - supplies are running low, and the thought of "
     "facing these mutated scavengers sends a chill down your spine.",
     "An ironbound door is your only way in, and it is sealed shut.",
     "As you stand over the two halves of the dismembered doctor, you hear a scream from inside the clinic.",
@@ -898,7 +898,7 @@ UNNAMED2_T1_LINE = "I creep into the ruined subway tunnel where a pack of ghouls
 UNNAMED2_T1_PROSE = (
     "Morning mist drifts across the cracked asphalt of the old highway as you creep into the ruined subway tunnel "
     "entrance. The rusted metal door hangs partway off its hinges. Through the gap, you see a pack of ghouls feasting "
-    "on a bloated corpse. Their milky eyes stare in your direction as you move silently in your X-01 power armor "
+    "on a bloated corpse. Their milky eyes stare in your direction as you move silently in your heavy plate armor "
     "[[I2]]. They are not hungry enough to abandon their meal to attack you.\n\nAs you slip past, a faint voice calls "
     "out from deeper in the shadows, \"You're going the wrong way. The other tunnel leads to the old power plant. It's "
     "got salvageable tech inside, if you know how to use it.\"\n\nCarlos Khan [[A]] steps into the pale morning light, "

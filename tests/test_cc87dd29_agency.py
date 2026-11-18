@@ -68,13 +68,13 @@ T14_INPUT = "i say hi to Beth [[B]]"
 
 T2_P1 = (
     "You stride purposefully towards New Harrow [[A]], the minigun cradled in your armored fist, when a sudden ping "
-    "from your power armor's readouts pulls you up short. A new message blinks into existence: \"New target detected. "
+    "from your plate armor's readouts pulls you up short. A new message blinks into existence: \"New target detected. "
     "2 miles west. Priority high.\" Your gaze swings automatically to the west, tracking the direction of the threat. "
     "Through the armor's visor, the distant wasteland seems to shimmer and shift, as if the very air is charged with "
     "unseen forces."
 )
 T2_P2 = (
-    "You trudge onwards, the minigun held ready in your armored grip, when suddenly the power armor's readouts ping a "
+    "You trudge onwards, the minigun held ready in your armored grip, when suddenly the plate armor's readouts ping a "
     "priority alert. A flashing arrow points 2 miles west, towards a new Rendclaw target lurking in the ruins. The "
     "decision presses - continue to New Harrow [[A]] or investigate this closer threat first?"
 )
@@ -83,12 +83,12 @@ T2_P3 = (
     "investigate the new target. The rusted fence looms ahead, sagging gates swinging in the post-apocalyptic breeze."
 )
 T2_P4 = (
-    "The power armor's readouts flicker, a priority alert ping interrupting your march towards New Harrow [[A]]. A "
+    "The plate armor's readouts flicker, a priority alert ping interrupting your march towards New Harrow [[A]]. A "
     "blinking arrow points 2 miles west, where a new target waits. The minigun swings up to aim, the decision pressing "
     "- continue to the city or turn aside for this closer threat first? The rusted fence looms ahead, a barrier to the "
     "Strip beyond. Your armored form casts a long shadow on the cracked asphalt, the sun glinting off your suit."
 )
-T2_INPUT = "i get in my power armor, grab my minigun, and set off to New Harrow to fight a Rendclaw"
+T2_INPUT = "i get in my plate armor, grab my minigun, and set off to New Harrow to fight a Rendclaw"
 
 # Baseline replay T1 ("I go into the clinic."), the draft before the act drop.
 B1_DRAFT = (

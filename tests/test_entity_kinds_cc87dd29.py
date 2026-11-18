@@ -1,6 +1,6 @@
 """Hermes 3 8B run cc87dd29 (Linux .deb playtest): people and places of the wrong kind.
 
-#155 T2: "i get in my power armor, grab my minigun, and set off to New Harrow to
+#155 T2: "i get in my plate armor, grab my minigun, and set off to New Harrow to
 fight a Rendclaw" filed the city as NPC A "New Harrow" (role "minigun cradled"),
 read from "New Harrow, the minigun cradled in your armored fist".
 #155 T14 (the reverse): a new person was linked with a place code, "Jonah [[L1]]".
@@ -47,13 +47,13 @@ def tearDownModule():
             os.environ[key] = value
 
 
-T2_LINE = "i get in my power armor, grab my minigun, and set off to New Harrow to fight a Rendclaw"
+T2_LINE = "i get in my plate armor, grab my minigun, and set off to New Harrow to fight a Rendclaw"
 # The shipped T2 prose before the engine minted New Harrow and tagged it [[A]].
 T2_PROSE = (
     "You stride purposefully towards New Harrow, the minigun cradled in your armored fist, when a sudden ping from "
-    "your power armor's readouts pulls you up short. A new message blinks into existence: \"New target detected. "
+    "your plate armor's readouts pulls you up short. A new message blinks into existence: \"New target detected. "
     "2 miles west. Priority high.\" Your gaze swings automatically to the west, tracking the direction of the "
-    "threat.\n\nThe power armor's readouts flicker, a priority alert ping interrupting your march towards New Harrow. "
+    "threat.\n\nThe plate armor's readouts flicker, a priority alert ping interrupting your march towards New Harrow. "
     "A blinking arrow points 2 miles west, where a new target waits."
 )
 T2_QUOTE = "New target detected. 2 miles west. Priority high."
@@ -434,7 +434,7 @@ class TheAsksAreTraced(unittest.TestCase):
         with mock.patch("app.llm._chat_content", side_effect=_reply):
             entity_kinds.settle_kinds(turn, T2_LINE)
         self.assertEqual(turn["_entity_kinds"], {"new harrow": "place"})
-        # figure_kind (app/unnamed.py): "a sudden ping from your power armor's
+        # figure_kind (app/unnamed.py): "a sudden ping from your plate armor's
         # readouts pulls you up short" is asked about once, answered no.
         self.assertEqual([u["phase"] for u in usage], ["entity_kind", "figure_kind", "quote_speaker"])
         self.assertEqual([(t["phase"], t["event"]) for t in trace],

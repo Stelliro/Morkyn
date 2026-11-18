@@ -58,7 +58,7 @@ T3_LINE = "i shoot Dr. Vasilis"
 # The final T3 prose, exactly as the turn trace has it (turn-6b5a9245-000004-player.json).
 T3 = (
     'Dr. Wyatt [[C]] waves you over. He calls, "before you go, there\'s one more test. I need you to shoot straight."\n\n'
-    "You raise your arm, the X-01 power armor responding with ease. The ship boots ground your stance. You aim at the "
+    "You raise your arm, the heavy plate armor responding with ease. The ship boots ground your stance. You aim at the "
     "distant target and pull the trigger.\n\n"
     "The round flies true, but at the last moment, something seems to deflect it. It passes harmlessly wide of the mark.\n\n"
     'Dr. Wyatt [[C]] nods, satisfied. "Not bad," he says. "You\'ve got the skill, even if your aim can use some work." '
