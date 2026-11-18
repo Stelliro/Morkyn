@@ -217,14 +217,15 @@ class ThePlayersCodeIsTheDestination(unittest.TestCase):
 
     def test_t83_as_recorded_the_store_filed_outside_the_capital_is_reached_by_its_door_place(self):
         # The recorded save: L5 stands in Outside Capital City (since T16) and the draft's MOVE was L5.
-        # The venue gate ends the journey at the place the store stands in; that is the record, not the draft.
+        # A typed code walks to the place the store stands in and goes in (Stell, 2026-11-18); at 19:25 the
+        # store is closed, so the journey ends at its door place.
         _world(store_in="Outside Capital City", minute=1165)
         result = {"narration": T83_PROSE, "player": {"move_to_location_code": "L5", "move_to_location": None}}
         with _notes():
             report = _turn(result, T83_LINE, letter="B) in Salt")
         self.assertEqual(_here(), "Outside Capital City")
         self.assertEqual(report.get("rule"), "player_code", report)
-        self.assertIn("entered from Outside Capital City", str(report.get("reason") or ""))
+        self.assertIn("closed now", str(report.get("reason") or ""))
 
     def test_t63_the_code_beats_the_place_the_draft_minted(self):
         # Recorded draft: MOVE "Bartholomew's Inn" and a LOC for it; the save went to Saltmarrow by the inn.
@@ -239,9 +240,8 @@ class ThePlayersCodeIsTheDestination(unittest.TestCase):
             report = _turn(result, T63_LINE)
         self.assertEqual(report.get("rule"), "player_code", report)
         self.assertEqual(_decisions(ledger, "player_code_travel")[0]["replaced"], "Bartholomew's Inn")
-        # From outside the town the shop is entered from the town it stands in (the venue gate).
-        self.assertEqual(_here(), "Saltmarrow")
-        self.assertIn("entered from Saltmarrow", str(report.get("reason") or ""))
+        # From outside the town a typed code walks to the town and straight in (Stell, 2026-11-18).
+        self.assertEqual(_here(), "Dunstan's General Store")
         # Standing in the town, the same line walks in.
         _world(here="Saltmarrow")
         result = {"narration": T63_PROSE, "player": {"move_to_location": "Bartholomew's Inn"},

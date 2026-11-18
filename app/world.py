@@ -10698,7 +10698,9 @@ def gate_venue_move(conn, from_location_id: int, to_location_id: int, *, via: in
         }
     if check.get("reason") == "closed":
         return {
-            "location_id": from_id,
+            # Reached through the place it stands in, the journey still ends at
+            # the closed door there, not back where it began.
+            "location_id": standing or from_id,
             "note": {
                 "kind": "venue_closed",
                 "venue": venue_name,
@@ -11517,6 +11519,12 @@ def _player_code_travel(result: dict[str, Any], player_patch: dict[str, Any], ro
     player_patch["move_to_location"] = None
     player_patch["move_to_location_code"] = code
     result["map_walk"] = None
+    # Stell (2026-11-18): "go straight into the shop". A typed code for a place
+    # inside another walks to that place and goes in, in the one turn; opening
+    # hours and a town plot's own door still decide at the gate.
+    parent_id = int(venues._field(row, "parent_id", 0) or 0)
+    if parent_id:
+        player_patch["_enter_via"] = parent_id
     turn_ledger.note("movement", "player_code_travel", code=code, destination=name, replaced=replaced)
     report = {"status": "repaired", "rule": "player_code", "from": current_code, "destination": name, "code": code}
     if replaced:

@@ -304,6 +304,13 @@ belong to, with the date).
   hard failure/success values". Every check shows its roll and the chance of success in the game, and resolves on a
   four-step scale (hard / soft failure, soft / hard success) the engine decides and hands to the narrator. On the list as
   docs/TODO_NEXT.md g22.
+- **A typed place code goes straight into the shop** (2026-11-18): asked whether `#L2` from outside a town
+  should walk to the town and go in, Stell: "go straight into the shop". One turn; opening hours still apply
+  (a closed shop leaves the player in its town).
+- **Save backups beside the save are wanted** (2026-11-18): "yes to backups" (`world.db.bak-<date>-<time>`,
+  newest three, taken before a migration alters a played save).
+- **Other games' names are scrubbed everywhere but Stell's own quotes** (2026-11-18): "scrub the names".
+  Comments, tests and docs use made-up stand-ins (rendclaw, New Harrow); new ones do the same.
 - **The Settlement map view is for the settlement you are in** (2026-10-23): "when the player is
   not in a town or settlemnet the player can still view the settlement tab". It was built for
   #19 as "the settlement you are in, or one you know"; outside a settlement it is not offered.

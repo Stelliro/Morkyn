@@ -246,13 +246,18 @@ class AJourneyToAVenueEndsAtItsDoorPlace(unittest.TestCase):
         with _notes() as ledger:
             report = _turn(result, T50_LINE, letter="C) outside", confirm="No.")
         self.assertEqual(_decisions(ledger, "player_code_travel")[0]["code"], "L3")
+        # A typed code goes to the town and in (Stell, 2026-11-18); at 00:02 the hall is closed, so the
+        # journey ends in Thornhallow at its door.
         self.assertEqual(_here(), "Thornhallow")
-        self.assertEqual(report.get("landed"), "Thornhallow", report)
-        systems = [j for j in _journal("system") if "player_code" in j]
-        self.assertTrue(systems, _journal("system"))
-        self.assertIn("toward the Chandlers' Guild hall", systems[-1])
-        self.assertIn("entered from Thornhallow", systems[-1])
-        self.assertNotIn("moved the player to the Chandlers' Guild hall", systems[-1])
+        self.assertEqual(report.get("refused"), "venue_closed", report)
+        self.assertNotEqual(_here(), "the Chandlers' Guild hall")
+
+    def test_t50_in_opening_hours_the_hall_is_entered_from_the_ruins(self):
+        _world(here="Ruins", minute=600)
+        with _notes():
+            report = _turn({"narration": T50_PROSE, "player": {}}, T50_LINE, letter="C) outside", confirm="No.")
+        self.assertEqual(_here(), "the Chandlers' Guild hall")
+        self.assertEqual(report.get("rule"), "player_code", report)
 
     def test_t51_standing_in_thornhallow_the_same_hall_is_entered(self):
         # Recorded: T51 went Thornhallow -> the guild hall (still correct). Clock set inside its hours.

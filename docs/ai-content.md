@@ -117,6 +117,8 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   from a part's leftover words (turn_dsl._is_flag_overflow); _loss_shown ignores a loss word inside the item's
   name; _unasked_unshown_move drops a move to a place named only in the player's speech.
 - Other games' names scrubbed from comments, recorded-turn tests and showcase docs (rendclaw, New Harrow).
+- A typed place code enters a venue through its parent in one turn (_player_code_travel sets _enter_via); a
+  closed venue reached that way lands at the parent.
 - The suite's known failures are down to the two httpx loader errors (test_tts, test_bare_assert_files); ten stale
   tests now follow the decided behaviour.
 
