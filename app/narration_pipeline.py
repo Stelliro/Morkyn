@@ -1719,6 +1719,15 @@ def _is_player_line(span: str, quotes: list[str]) -> bool:
         qkey = _speech_key(quote)
         if not runs and len(qkey.split()) >= 2 and qkey in key:
             return True
+        # A piece of the typed line said word for word is still the player's:
+        # the prose split "I track well and I throw fire. I accept the job: I
+        # will drive the bandits off the crossroads. What will the wardens pay
+        # me when it is done?" over two quotations, the second half shares no
+        # five-word run of content words, and the scene was cut at it as a
+        # line put to the player, losing the guard's offer (magic stage
+        # 2026-11-18, T7).
+        if len(key.split()) >= 4 and f" {key} " in f" {qkey} ":
+            return True
     return False
 
 
@@ -1963,6 +1972,13 @@ def _drop_invented_spans(unit: str, keep) -> tuple[str, list[str]]:
 SILENT_TURN_PREFIXES = ("__opening_scene_request__", "__continue_scene_request__", "__wait_request__")
 
 
+# A sentence whose subject is someone else doing something to the player: "The
+# guard eyes you", "An old woman studies you".
+_OTHER_ACTS_ON_YOU_RE = re.compile(
+    r"(?:the|a|an)\s+[a-z]+(?:\s+[a-z]+)?\s+(?:[a-z]+ly\s+)?[a-z]+s\s+(?:at\s+)?you\b", re.I
+)
+
+
 def _names_someone(unit: str) -> bool:
     """The sentence brings in a person other than the player: a he/she/they or a name past its first word."""
     text = str(unit or "").strip()
@@ -2082,6 +2098,11 @@ def drop_invented_player_speech(
                     re.search(r"\byou\b", u, re.I) for u in units[:first_quote]
                 ) and not any(
                     re.search(r"\b(?:he|she|they|his|her|their|him|them)\b", _outside_quotes(u), re.I)
+                    # Someone else acting on the player is no thought of
+                    # theirs: 'The guard eyes you appraisingly ... "A bold
+                    # claim ..."' is the guard's answer, and dropping it lost
+                    # his job offer (magic stage 2026-11-18, T7).
+                    or _OTHER_ACTS_ON_YOU_RE.match(_outside_quotes(u).strip())
                     for u in units[:first_quote]
                 ):
                     lead = first_quote

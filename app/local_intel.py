@@ -1204,6 +1204,20 @@ def typed_accept(text: str) -> bool:
     return bool(_ACCEPT_RE.search(line) or SIGN_ON_RE.search(line) or _PLAIN_ACCEPT_RE.search(line))
 
 
+def _row_field(row: Any, key: str) -> Any:
+    """An optional field of an offer row (sqlite row or dict), None when the row has no such column.
+
+    Asked by name, not by try/except: the rows passed here often have no
+    "description" or "giver", and every miss was logged as a swallowed KeyError
+    (factions stage 2026-11-18, T10 and T16-T18).
+    """
+    try:
+        keys = row.keys()
+    except AttributeError:
+        return None
+    return row[key] if key in keys else None
+
+
 def _offer_words(row: Any) -> set[str]:
     return {w for w in re.findall(r"[a-z]{4,}", str(row["title"] or "").lower()) if w not in _OFFER_STOP and w not in JOB_WORDS}
 
@@ -1238,10 +1252,7 @@ def typed_offer_choice(rows: list[Any], text: str) -> Any | None:
         # for "Clear the Wreckage", the wreck "from the Stormbreaker" (8B run 56, T3).
         for row in rows:
             title_words = re.findall(r"[a-z]+", str(row["title"] or "").lower())
-            try:
-                described = str(row["description"] or "")
-            except (KeyError, IndexError):
-                described = ""
+            described = str(_row_field(row, "description") or "")
             about = _offer_words(row) | set(re.findall(r"[a-z]{4,}", described.lower()))
             if title_words and len(title_words[0]) >= 3 and any(
                 about & set(re.findall(r"[a-z]{4,}", m.group("obj")))
@@ -1260,10 +1271,7 @@ def typed_offer_choice(rows: list[Any], text: str) -> Any | None:
         # A word of the title outweighs the giver's name: "Oswin, I'll take
         # the job. Where's the ship" means the ship job, whoever is addressed.
         score = 2 * len(_offer_words(row) & words)
-        try:
-            giver = str(row["giver"] or "")
-        except (KeyError, IndexError):
-            giver = ""
+        giver = str(_row_field(row, "giver") or "")
         first = giver.split()[0].lower() if giver.split() else ""
         if first and re.search(rf"\b{re.escape(first)}\b", low):
             score += 1

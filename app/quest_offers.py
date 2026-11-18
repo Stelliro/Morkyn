@@ -1028,6 +1028,35 @@ def _act_names_the_job(player_input: str, words: set[str], narration: str) -> st
     return yours[-1] if yours else ""
 
 
+# "you <verb>" where the player is the one acting; "to see you." is not.
+_YOU_ACT_RE = re.compile(r"(?<!\bto\s)(?<!\bat\s)(?<!\bsee\s)\byou\s+([a-z]+)(?:\s+([a-z]+ing)\b)?", re.I)
+# Talking and going are not work on a job's task.
+_NOT_WORK_VERBS = frozenset({
+    "say", "ask", "reply", "answer", "tell", "add", "mutter", "call", "nod", "shrug", "smile", "agree", "promise",
+    "set", "walk", "head", "leave", "go", "travel", "stride", "start", "begin", "continue", "keep", "make", "turn",
+    "pause", "rise", "stand", "follow", "move", "step", "return", "arrive", "reach", "approach", "hear", "see",
+    "notice", "feel", "have", "are", "were", "can", "could", "will", "would", "must", "might", "know", "think",
+    "wonder", "hope", "want", "plan", "decide", "intend", "try", "need", "don", "do",
+})
+
+
+def _you_work_in(sentence: str) -> bool:
+    """The sentence shows the player doing something other than talking, going or sensing."""
+    for match in _YOU_ACT_RE.finditer(str(sentence or "")):
+        verb = match.group(1).lower()
+        gerund = (match.group(2) or "").lower()
+        if verb in {"start", "begin", "keep", "continue"} and gerund:
+            verb = gerund[:-3]
+            if verb in _NOT_WORK_VERBS or gerund in {"walking", "traveling", "travelling", "heading", "striding"}:
+                continue
+            return True
+        stem = re.sub(r"(?:es|s)$", "", verb) if len(verb) > 4 else verb
+        if verb in _NOT_WORK_VERBS or stem in _NOT_WORK_VERBS:
+            continue
+        return True
+    return False
+
+
 def build_progress_prompt(candidate: dict[str, Any], narration: str, player_input: str = "") -> tuple[str, str]:
     import json
 
@@ -1129,6 +1158,23 @@ def run_progress_pass(
         report["checks"].append({"title": candidate["title"], "finished": bool(finished), "why": why})
         quest = candidate["quest"]
         if not finished:
+            if candidate.get("from_act") and not _you_work_in(candidate["sentence"]):
+                # The sentence came from the player's act, not from prose that
+                # shows work on the job, and in it the player only talks, goes
+                # or does nothing: it is good for asking "finished?", but it
+                # holds no deed. The deed ask then named the player's plan as
+                # done: "Delivered letter, left town" on "you say, nodding at
+                # the parchment", "Walked" on Nicol stepping out, "Tracked to
+                # mansion" on "You set out along the forked track" (factions
+                # stage 2026-11-18, T11, T16, T17). "You start searching
+                # through the debris" is work and still asks (sonnet100 T24).
+                # A finish still needs the check's yes.
+                from app import turn_ledger
+
+                report["checks"][-1]["deed_refused"] = "no_work_shown"
+                turn_ledger.note("quest", "deed_not_shown", title=candidate["title"],
+                                 sentence=candidate["sentence"][:200])
+                continue
             if isinstance(data, dict):
                 deed, problem, answer = ask_deed(candidate, narration, player_input, ask=ask)
                 report["checks"][-1]["deed"] = deed or ""

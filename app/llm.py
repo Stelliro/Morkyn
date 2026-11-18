@@ -18478,6 +18478,11 @@ def _quest_parser_inputs(context: dict[str, Any] | None) -> dict[str, list[dict[
                         "code": str(npc.get("code") or ""),
                         "name": str(npc.get("name") or ""),
                         "role": str(npc.get("role") or ""),
+                        # At the player's place: only these can be "the scribe" in the prose.
+                        "here": bool(current) and (
+                            loc is current
+                            or (bool(loc.get("code")) and str(loc.get("code")) == str(current.get("code") or ""))
+                        ),
                     }
                 )
     return {

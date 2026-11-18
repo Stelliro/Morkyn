@@ -1498,6 +1498,12 @@ def adjust_npc_trust(conn, npc_code: str, delta: int, *, reason: str = "") -> di
     row = conn.execute("SELECT id, trust, name, attitude FROM npcs WHERE code = ?", (code,)).fetchone()
     if not row:
         return None
+    # Trust is a relationship value: with relationships switched off it does not
+    # move (people stage 2026-11-18, T1: a persuasion success wrote trust 0 -> 3).
+    if not _play_system_enabled(conn, "relationships_enabled", True):
+        turn_ledger.note("npc", "trust_not_moved", code=code, delta=int(delta), reason=reason,
+                         why="relationships_off")
+        return None
     before = int(row["trust"] or 0)
     after = max(-100, min(100, before + int(delta)))
     conn.execute("UPDATE npcs SET trust = ? WHERE id = ?", (after, int(row["id"])))
@@ -2202,6 +2208,15 @@ def _play_system_enabled(conn, key: str, default: bool = True) -> bool:
     except Exception:
         return default
     return _setup_flag_enabled(options, key, default)
+
+
+def _relationships_on() -> bool:
+    """The relationships switch, read on a connection of its own."""
+    try:
+        with connect().closing() as conn:
+            return _play_system_enabled(conn, "relationships_enabled", True)
+    except Exception:
+        return True
 
 
 def _abilities_with_growth_now(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -16603,6 +16618,18 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
             if role.lower() in _PLACEHOLDER_ROLES or _is_player_title_word(conn, role):
                 turn_ledger.note("npc", "role_kept", name=str(existing["name"] or ""), kept=stored_role, given=role)
                 role = stored_role
+        # A re-declared person keeps how they feel and their rank against the
+        # op's defaults: NPC_NEW "Delia" (no ATTITUDE, so "neutral") reset her
+        # from friendly to neutral after a kind word (factions stage
+        # 2026-11-18, T7). The shell path above already keeps a stored
+        # attitude against "neutral"; an attitude the op names still lands.
+        stored_attitude = str(existing["attitude"] or "").strip()
+        if attitude.strip().lower() in {"", "neutral"} and stored_attitude and stored_attitude.lower() != "neutral":
+            turn_ledger.note("npc", "attitude_kept", name=str(existing["name"] or ""), kept=stored_attitude,
+                             given=attitude)
+            attitude = stored_attitude
+        if not str(npc.get("rank") or npc.get("overall_rank") or "").strip():
+            rank = ""
         conn.execute(
             """
             UPDATE npcs
@@ -22417,7 +22444,59 @@ def _introduced_people(
             break
         found.append(one)
         known.append(one["name"])
+    for one in _self_named_people(rest, known, not_people):
+        if len(found) >= 3:
+            break
+        found.append(one)
+        known.append(one["name"])
     return found
+
+
+# Someone giving their own name in their own line: '"I am Fulbert Kemp," he says'.
+_SELF_NAMED_RE = re.compile(
+    r"(?:^|[.!?,;]\s+|\b(?:[Yy]es|[Aa]ye|[Ww]ell|[Oo]h)\W+)"
+    r"(?:I\s+am|I['’]m|[Mm]y\s+name\s+is|[Mm]y\s+name['’]s|[Nn]ame['’]s|[Cc]all\s+me)\s+"
+    r"(?P<name>[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)\b(?!\s+(?:Street|Lane|Road|House|Hall|Inn))"
+)
+
+
+def _self_named_people(
+    text: str, known_names: list[str], not_people: set[str] | frozenset[str] = frozenset()
+) -> list[dict[str, str]]:
+    """New people who say their own name in a line the prose gives someone other than the player.
+
+    The introduction readers above look outside speech only, so '"I am Fulbert
+    Kemp," he says' was never filed, and Fulbert spoke for two turns with no
+    row (map stage 2026-11-18, T6-T7). A line tagged as the player's is skipped,
+    and a known name (the player's own among them) is no one new.
+    """
+    from app.narration_pipeline import _PLAYER_SPEECH_VERB_RE, quoted_spans, speech_units
+
+    blocked = {str(n).strip().lower() for n in not_people}
+    known = {str(n or "").strip().lower() for n in known_names if str(n or "").strip()}
+    known |= {_without_title(k) for k in known} - {""}
+    flat = re.sub(r"\s+", " ", re.sub(r"\s*\[\[[^\]]*\]\]", "", str(text or ""))).strip()
+    out: list[dict[str, str]] = []
+    for unit in speech_units(flat):
+        spans = quoted_spans(unit)
+        if not spans:
+            continue
+        outside = re.sub(r'"[^"]*"|“[^”]*”', " ", unit)
+        if _PLAYER_SPEECH_VERB_RE.search(outside):
+            continue
+        for span in spans:
+            for match in _SELF_NAMED_RE.finditer(span):
+                name = match.group("name").strip()
+                low = name.lower()
+                if low in known or any(low.split()[0] == k.split()[0] for k in known if k):
+                    continue
+                if name.split()[0] in _NOT_A_NAME_START or low in blocked or is_fragment_place_name(name):
+                    continue
+                if not is_plausible_person_name(name):
+                    continue
+                if all(f["name"] != name for f in out):
+                    out.append({"name": name, "role": ""})
+    return out
 
 
 def _introduced_person_first(
@@ -30991,7 +31070,13 @@ def play_turn(
                         f"if the player keeps pushing talk, reputation falls."
                     )
                     code = str(npc_ref.get("code") or "").strip()
-                    if code and attitude:
+                    if code and attitude and not _relationships_on():
+                        # The reaction still leans the prose; with relationships
+                        # off nothing about the person is written (people stage
+                        # 2026-11-18, T1: attitude wary -> neutral, trust 0 -> 3).
+                        turn_ledger.note("npc", "social_check_not_written", code=code, attitude=attitude,
+                                         why="relationships_off")
+                    elif code and attitude:
                         try:
                             from app.db import connect as _c
 

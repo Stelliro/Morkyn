@@ -2583,6 +2583,37 @@ def load_quest_context(conn, turn: int = 0) -> dict[str, list[dict[str, Any]]]:
     return {"npcs": npcs, "locations": locations, "existing": existing}
 
 
+def _file_step_places(conn, item: dict[str, Any]) -> None:
+    """A new job's step names a place the engine has no row for: file it, so the job can be finished.
+
+    "Carry a letter to Farnhill Manor" was filed with the place only as text, so
+    the target stayed empty and the walk to Farnhill Manor found nowhere to go
+    (staged run 2026-11-18, factions T16). The place is made the way any named
+    place is (``world._upsert_location``: a known name is reused, a shop's name
+    stands in town), and the step gets its code.
+    """
+    from app import turn_ledger, world
+
+    for step in item.get("steps") or []:
+        name = str(step.get("location_name") or "").strip()
+        if step.get("location_code") or not name or not world.is_plausible_place_name(name):
+            continue
+        if world.is_fragment_place_name(name):
+            continue
+        try:
+            place_id = world._upsert_location(conn, name, f"Where the job {item.get('title') or ''} leads.".strip())
+        except Exception as exc:
+            turn_ledger.note("quest", "step_place_not_filed", place=name, error=str(exc)[:120])
+            continue
+        row = conn.execute("SELECT code, name FROM locations WHERE id = ?", (int(place_id),)).fetchone()
+        if row is None:
+            continue
+        step["location_code"] = str(row["code"] or "")
+        step["location_name"] = str(row["name"] or name)
+        turn_ledger.note("quest", "step_place_filed", place=step["location_name"], code=step["location_code"],
+                         title=str(item.get("title") or ""))
+
+
 def apply_quest_changes(
     conn,
     changes: dict[str, Any],
@@ -2685,6 +2716,7 @@ def apply_quest_changes(
             turn_ledger.note("quest", "offer_retold", quest=str(told.get("code") or told["quest_id"]), title=told["title"])
         for item in accepted["new"]:
             target_id = None
+            _file_step_places(conn, item)
             first_code = item["steps"][0].get("location_code") if item["steps"] else ""
             if first_code:
                 row = conn.execute("SELECT id FROM locations WHERE code = ?", (first_code,)).fetchone()

@@ -211,7 +211,8 @@ class TestTheParserHook(unittest.TestCase):
             "open_offers": [{"code": "Q9", "title": "A parcel to carry"}],
         }
         inputs = llm._quest_parser_inputs(context)
-        self.assertEqual(inputs["npcs"], [{"code": "A1", "name": "Carter", "role": "carter"}])
+        # "here": the Carter stands at the player's place (the role "the carter" may name him).
+        self.assertEqual(inputs["npcs"], [{"code": "A1", "name": "Carter", "role": "carter", "here": True}])
         self.assertEqual(inputs["locations"], [{"code": "L1", "name": "Market"}])
         self.assertEqual(inputs["open_offers"][0]["code"], "Q9")
 

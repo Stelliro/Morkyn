@@ -1003,12 +1003,15 @@ def spoken_lines(narration: str, rows: list[dict[str, Any]], player_input: str =
     flat = re.sub(r"\s+", " ", str(narration or "")).strip()
     out: list[dict[str, str]] = []
     last_named = ""
+    by_role = _unique_role_forms(rows)
     for unit in speech_units(flat):
         outside = _QUOTE_RE.sub(" ", unit)
         # "He looks at Mara's hand ... 'She can't talk.'" is Tam's line: a
         # possessive or an object is not who speaks, and is not who "he" is in
         # the next line either (Saltmarrow #78, T48 stored it as Mara's).
         named = [code for pos, code in _names_in(outside, rows) if not _object_mention(outside, pos)]
+        if not named and by_role:
+            named = [code for pos, code in _roles_in(outside, by_role) if not _object_mention(outside, pos)]
         # A word in scare quotes is not speech: 'the word "aunt" stops it' was
         # stored as Tam's line (T29). Speech ends on punctuation or runs on.
         spans = [s for s in quoted_spans(unit) if _spoken_span(s)]
@@ -1023,6 +1026,39 @@ def spoken_lines(narration: str, rows: list[dict[str, Any]], player_input: str =
         if named:
             last_named = named[-1]
     return out
+
+
+def _unique_role_forms(rows: list[dict[str, Any]]) -> dict[str, str]:
+    """{role: code} for each role exactly one person here holds.
+
+    The prose often names a person on record by their trade: "The scribe
+    looks up from her work. 'A courier, eh? ...'" was Delia [[B]], the only
+    scribe there, and her job offer was filed with no giver (factions stage
+    2026-11-18, T4). A role two people share names neither. Rows marked
+    ``here`` False (another place) are not counted.
+    """
+    seen: dict[str, list[str]] = {}
+    for row in rows or []:
+        if not isinstance(row, dict) or row.get("here") is False:
+            continue
+        role = re.sub(r"\s+", " ", str(row.get("role") or "")).strip().lower()
+        code = str(row.get("code") or "").strip()
+        if not code or not role or len(role) < 3 or role in {"local", "unknown", "person", "npc", "none"}:
+            continue
+        seen.setdefault(role, [])
+        if code not in seen[role]:
+            seen[role].append(code)
+    return {role: codes[0] for role, codes in seen.items() if len(codes) == 1}
+
+
+def _roles_in(text: str, by_role: dict[str, str]) -> list[tuple[int, str]]:
+    """(position, code) for "the <role>" in ``text``; a new "a <role>" is someone else."""
+    hits: list[tuple[int, str]] = []
+    for role, code in by_role.items():
+        for match in re.finditer(rf"\bthe\s+{re.escape(role)}\b", text, re.I):
+            hits.append((match.start(), code))
+    hits.sort()
+    return hits
 
 
 _NEW_FIGURE_RE = re.compile(
@@ -1092,11 +1128,29 @@ def next_state(
     named_in_prose = {code for _pos, code in _names_in(str(narration or ""), rows)}
 
     revealed: list[str] = []
+    # Someone the player's line only talks about, not to, is not brought in by
+    # the draft's CAST alone: "And Warden Thistle, what sort of captain is he
+    # to serve under?" to Aldwyn moved the target to Thistle (people stage
+    # 2026-11-18, T4). The prose has to show them: speaking, or named outside
+    # the speech.
+    asked_about = {code for _pos, code in _names_in(str(player_input or ""), rows)}
+    asked_about -= set(_codes((resolution or {}).get("addressed")))
+    shown_outside = {code for _pos, code in _names_in(_QUOTE_RE.sub(" ", str(narration or "")), rows)}
     # CAST interacting is the draft saying "this one now faces the player".
     for code in cast_interacting:
+        if code in asked_about and code not in speakers and code not in shown_outside:
+            try:
+                from app import turn_ledger
+
+                turn_ledger.note("npc", "cast_of_one_only_asked_about", code=code)
+            except Exception:
+                pass
+            continue
         if code not in before and code not in revealed:
             revealed.append(code)
     for code in cast_present:
+        if code in asked_about and code not in speakers and code not in shown_outside:
+            continue
         if code not in before and code not in revealed and (code in speakers or code in named_in_prose):
             revealed.append(code)
     if same_place:
