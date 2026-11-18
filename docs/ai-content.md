@@ -113,6 +113,8 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   preset / pool / template modules or the README (TODO g1).
 - With httpx installed the full suite is green on Linux (5,572 tests); test_tts isolates the per-user store per
   test (MORKYN_USER_DIR), test_entity_name_auth expects bad place names dropped.
+- Full staged run on the 8B with the Clerk on, 205 turns, findings only:
+  docs/showcase/hermes-staged-full-clerk-on-findings-2026-11-18.md.
 - People stage (Clerk on): turn_dsl._tokenize_line unglues 'OP:LABEL:value' (op word and capital part labels).
 - Factions stage on the 8B (docs/showcase/hermes-factions-stage-findings-2026-11-18.md): NPC_NEW takes no name
   from a part's leftover words (turn_dsl._is_flag_overflow); _loss_shown ignores a loss word inside the item's
