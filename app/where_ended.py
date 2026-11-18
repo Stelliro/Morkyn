@@ -652,6 +652,21 @@ def settle(conn, result: dict[str, Any], report: dict[str, Any], player_input: s
     if status == "repaired" and rule == "venue_requested" and choice["kind"] == "here":
         return _hold(conn, result, report, choice, "move_held_where_ended_confirmed")
 
+    # The draft's own MOVE on a line that asks to go nowhere, over a checked
+    # "still here" and no forced move in the prose, is the move the player did
+    # not ask for (Stell, 2026-10-24, #46/#76: offered, not made). staged run
+    # 2026-11-18, items T7: "I pick up the bread." with "still in Mosswake
+    # Gate" confirmed, and the draft's MOVE stood.
+    if status == "model" and choice["kind"] == "here" and int(choice.get("id") or 0) == int(record.get("here_id") or 0):
+        from app.world import _narration_text, line_asks_to_go
+
+        dest = _destination_row(conn, patch)
+        moves = (int(dest["id"]) != int(record.get("here_id") or 0)) if dest is not None else bool(
+            str(patch.get("move_to_location") or patch.get("move_to_location_code") or "").strip()
+        )
+        if moves and not line_asks_to_go(conn, player_input) and not forced_move_shown(_narration_text(result)):
+            return _hold(conn, result, report, choice, "move_held_where_ended_confirmed")
+
     # The draft's own MOVE, a walk into a building, a map walk: their rules
     # stand. A different answer is kept for measurement.
     dest = _destination_row(conn, patch) if status in {"model", "repaired"} else None

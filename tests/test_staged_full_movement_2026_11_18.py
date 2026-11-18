@@ -277,5 +277,210 @@ class ATypedCodeOutsideTheGridLeavesTheTown(_TownWorld):
         self.assertFalse([n for n in ledger.notes if n.get("decision") == "travel_unresolved"])
 
 
+# ---------------------------------------------------------------------------
+# 2. The marker and the location row drift apart
+# ---------------------------------------------------------------------------
+
+MAP_T12_LINE = "I leave the lodging house and walk out of {town} by the south gate, then head south along the road."
+
+
+class TheLocationFollowsTheMarkerOut(_TownWorld):
+    def _outside_row(self) -> dict | None:
+        with connect().closing() as conn:
+            row = conn.execute("SELECT * FROM locations WHERE name = ?", ("Outside " + self.town_name,)).fetchone()
+            return dict(row) if row else None
+
+    def test_map_cmd_a_map_step_out_of_town_moves_the_location_outside(self):
+        # map cmd_02 / cmd_03: the marker left the city by the map, town_position was cleared and the save
+        # stayed in the town's row.
+        self._stand_in_town(position=True)
+        start = (int(self.cell["x"]), int(self.cell["y"]))
+        x, y = self._outside()
+        with connect().closing() as conn:
+            chart = get_map(None, conn=conn)
+            chart["player"] = {"x": x, "y": y}
+            _save_map_payload(chart, conn=conn)
+            report = tm.sync_after_world_move(conn, chart, start)
+            conn.commit()
+        self.assertEqual(report["status"], "left")
+        self.assertIsNone(_pos())
+        self.assertEqual(_here()["name"], "Outside " + self.town_name)
+        self.assertEqual(int(_here()["parent_id"] or 0), 0, "outside the town is not a part of it")
+
+    def test_the_story_walks_own_sync_still_leaves_the_location_to_the_turn(self):
+        self._stand_in_town(position=True)
+        start = (int(self.cell["x"]), int(self.cell["y"]))
+        x, y = self._outside()
+        with connect().closing() as conn:
+            chart = get_map(None, conn=conn)
+            chart["player"] = {"x": x, "y": y}
+            _save_map_payload(chart, conn=conn)
+            tm.sync_after_world_move(conn, chart, start, move_location=False)
+            conn.commit()
+        self.assertEqual(int(_here()["id"]), self.settle)
+
+    def test_map_t12_out_of_the_town_by_its_name_is_a_leave(self):
+        # Recorded: town_walk to the nearest (east) gate, the save kept in the town, while the where-ended
+        # check confirmed "outside".
+        self._stand_in_town(position=True)
+        with connect().closing() as conn:
+            plan = tm.plan_turn(conn, MAP_T12_LINE.format(town=self.city["name"]))["plan"]
+        self.assertEqual(plan["rule"], "town_leave", plan.get("rule"))
+        self.assertEqual(str(plan["target"].get("edge") or "S"), "S")
+
+    def test_a_typed_leave_ends_outside_the_town_not_in_its_row(self):
+        self._stand_in_town(position=True)
+        with connect().closing() as conn:
+            town_turn = tm.plan_turn(conn, "I leave town through the gate.")
+        if not town_turn.get("plan") or town_turn["plan"].get("partial"):
+            self.skipTest("the nearest gate is beyond one turn's walk in this city")
+        result = {"narration": "You pass under the arch and out onto the open road.", "player": {},
+                  "_town_turn": town_turn}
+        with _notes():
+            report = _turn(result, "I leave town through the gate.")
+        self.assertTrue((report.get("town") or {}).get("left"), report)
+        self.assertIsNone(_pos())
+        self.assertEqual(_here()["name"], "Outside " + self.town_name)
+        self.assertIsNone(tg._locate(get_map(None), *tm.player_cell(get_map(None))))
+
+
+# ---------------------------------------------------------------------------
+# 3. A move the player did not ask for
+# ---------------------------------------------------------------------------
+
+MAP_T1_LINE = (
+    "I walk up to the gate warden on duty, greet them, and ask which road leads out of town and what lies along it."
+)
+FACTIONS_T1_LINE = (
+    'I walk up to the gate warden on duty under the arch and say, "Morning. I hear the wardens and the merchants '
+    'guild are fighting over tolls. Who is in the right?"'
+)
+MAGIC_T4_LINE = "I crouch by the gate road and use Tracking to read the wheel ruts and bootprints for signs of the bandits."
+FACTIONS_T2_PROSE = (
+    "You stand on Hare Lane, the cobbled road leading south out of Seal Court. Nicol [[A]], the rag picker, works "
+    'nearby at a pile of rags and bones. "Where is the merchants guild hall? I want to hear their side of the toll '
+    'quarrel," you ask him. He shrugs and turns back to his sorting, leaving you to make your way towards the '
+    "center of town."
+)
+ITEMS_T7_LINE = "I pick up the bread."
+ITEMS_T7_PROSE = (
+    "You are walking through the creaking gates of Mosswake, the sun barely up. The guard on duty here is Captain "
+    "Agnes, a stern woman with a sword at her side and a wary eye for travelers.\n\nAs you enter, your boot strikes "
+    "something - an old loaf of bread half-buried in the dirt. You stoop to pick it up: hard-crusted rye that "
+    "crumbles slightly as you grasp it."
+)
+MAP_T8_PROSE = (
+    "The city is quiet at this early hour, the air crisp and cool as you breathe in deeply.\n\nTurning onto Mill, "
+    "you find yourself facing Wulfric's knife shop. The glass panes glint in the pale light of dawn, reflecting the "
+    "world around it. You push open the heavy door and step inside.\n\nThe shop is dimly lit by flickering "
+    "torchlight, casting long shadows across the floor. Shelves line the walls, filled with rows upon rows of "
+    "knives in all shapes and sizes."
+)
+
+
+class AQuestionOrATalkLineIsNoMove(_TownWorld):
+    def _plan(self, line: str) -> dict | None:
+        with connect().closing() as conn:
+            return (tm.plan_turn(conn, line) or {}).get("plan")
+
+    def test_map_t1_asking_which_road_leads_out_of_town_is_no_leave(self):
+        self._stand_in_town(position=True)
+        plan = self._plan(MAP_T1_LINE)
+        self.assertNotIn((plan or {}).get("rule"), ("town_leave", "town_walk"), plan)
+
+    def test_factions_t1_walking_up_to_the_gate_warden_is_no_walk_to_the_gate(self):
+        self._stand_in_town(position=True)
+        plan = self._plan(FACTIONS_T1_LINE)
+        self.assertFalse(plan and (plan.get("target") or {}).get("gate"), plan)
+
+    def test_magic_t4_crouching_by_the_gate_road_is_no_walk(self):
+        self._stand_in_town(position=True)
+        self.assertIsNone(self._plan(MAGIC_T4_LINE))
+
+    def test_a_walk_to_the_gate_still_walks(self):
+        self._stand_in_town(position=True)
+        plan = self._plan("I head to the north gate.")
+        self.assertIsNotNone(plan)
+        self.assertTrue((plan.get("target") or {}).get("gate"), plan)
+
+    def test_a_gate_followed_by_a_function_word_is_still_the_gate(self):
+        for line in ("I walk out the east gate and onto the road.", "I go through the gate, then south."):
+            self.assertTrue(tm._leave_asked(tm._player_words(line)), line)
+        for line in ("I walk to the gate warden.", "I sit by the gate road."):
+            self.assertFalse(tm._TO_GATE_RE.search(tm._player_words(line)), line)
+
+    def test_a_reported_question_keeps_the_players_own_move(self):
+        words = tm._player_words("I ask where the inn is, then head there.")
+        self.assertNotIn("inn is", words)
+        self.assertTrue(world.travel_intent(words))
+        self.assertFalse(tm._leave_asked(tm._player_words(MAP_T1_LINE)))
+
+
+class ProseThatLeavesItToThePlayer(unittest.TestCase):
+    def test_factions_t2_leaving_you_to_make_your_way_is_no_departure(self):
+        self.assertFalse(world._player_departs(FACTIONS_T2_PROSE))
+
+    def test_a_walk_the_prose_shows_is_still_one(self):
+        self.assertTrue(world._player_departs("You make your way towards the center of town."))
+        self.assertTrue(world._player_departs("He waves you on, and you walk to the guild hall."))
+
+
+class APlaceholderIsNoPlace(unittest.TestCase):
+    def test_items_t7_move_none_present_is_no_move(self):
+        turn = __import__("app.turn_dsl", fromlist=["parse_dsl_turn"]).parse_dsl_turn(
+            "===NAR===\n" + ITEMS_T7_PROSE + "\n===OPS===\nMOVE: None present\n", ITEMS_T7_LINE
+        )
+        player = turn.get("player") or {}
+        self.assertFalse(player.get("move_to_location"), player)
+        self.assertFalse(player.get("move_to_location_code"), player)
+
+
+class AShopIsNotTheInnAtHand(unittest.TestCase):
+    def _plan(self, k: str, vk: str) -> dict:
+        return {"kind": "walk", "enter": False, "blocked": False, "partial": False, "reached": True, "open": True,
+                "target": {"plot": "C1.0.0.1", "k": k, "vk": vk}}
+
+    def test_map_t8_a_knife_shop_shown_at_an_inns_door_does_not_enter_the_inn(self):
+        self.assertFalse(tm._prose_goes_in_at_the_door(None, self._plan("service", "inn"), MAP_T8_PROSE))
+
+    def test_the_same_prose_at_a_shops_door_goes_in(self):
+        self.assertTrue(tm._prose_goes_in_at_the_door(None, self._plan("shop", "weaponsmith"), MAP_T8_PROSE))
+
+
+def _plain_world() -> dict[str, int]:
+    """A save with no town grid in play: L1 Mosswake Gate (the player), L2 Stookworth."""
+    os.environ["AI_RPG_DB"] = str(_TMP / f"plain_{id(object())}.db")
+    init_db()
+    world.start_playthrough({"player_name": "Ashen Courier", "start_location": "Mosswake Gate",
+                             "special_ability_origin": "none"})
+    with connect().closing() as conn:
+        gate = int(conn.execute("SELECT id FROM locations WHERE name = 'Mosswake Gate'").fetchone()[0])
+        conn.execute("UPDATE locations SET code = 'L1' WHERE id = ?", (gate,))
+        conn.execute("DELETE FROM locations WHERE id != ?", (gate,))
+        cur = conn.execute("INSERT INTO locations (code, name, summary, visit_count) VALUES ('L2', 'Stookworth', '', 1)")
+        conn.execute("UPDATE player SET current_location_id = ? WHERE id = 1", (gate,))
+        tm.clear_position(conn)
+        conn.commit()
+    return {"gate": gate, "town": int(cur.lastrowid)}
+
+
+class AConfirmedStillHereHoldsTheDraftsMove(unittest.TestCase):
+    def test_items_t7_picking_up_bread_with_still_here_confirmed_moves_nobody(self):
+        ids = _plain_world()
+        result = {"narration": ITEMS_T7_PROSE, "player": {"move_to_location_code": "L2"}}
+        with _notes() as ledger:
+            report = _turn(result, ITEMS_T7_LINE, letter="A) still in", confirm="Yes, you are")
+        self.assertEqual(int(_here()["id"]), ids["gate"], report)
+        self.assertTrue([n for n in ledger.notes if n.get("decision") == "move_held_where_ended_confirmed"])
+
+    def test_a_line_that_asks_to_go_keeps_the_drafts_move(self):
+        ids = _plain_world()
+        result = {"narration": "You walk the road north and reach Stookworth by noon.",
+                  "player": {"move_to_location_code": "L2"}}
+        with _notes():
+            report = _turn(result, "I walk north to Stookworth.", letter="A) still in", confirm="Yes, you are")
+        self.assertEqual(int(_here()["id"]), ids["town"], report)
+
+
 if __name__ == "__main__":
     unittest.main()

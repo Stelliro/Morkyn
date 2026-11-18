@@ -53,10 +53,20 @@ _HEADING_STEP = {"N": (0, -1), "E": (1, 0), "S": (0, 1), "W": (-1, 0)}
 _NAMED_KINDS = frozenset({"shop", "service", "temple", "office", "barracks", "gate"})
 _DOOR_KINDS = frozenset({"shop", "service", "temple"})
 
+# "gate" as the head of its noun phrase: at a clause end, or before a function
+# word. Followed by another noun it only names that noun ("the gate warden",
+# "the gate road"): staged run 2026-11-18, map T1 and factions T1 "walk up to
+# the gate warden" and magic T4 "crouch by the gate road" walked the player to
+# a gate. A closed set of grammar words, not a list of nouns.
+_GATE_HEAD = (
+    r"gates?\b(?=\s*(?:$|[.,;:!?\"“”)\-]|(?:and|or|but|then|so|to|toward|towards|into|in|on|at|by|of|for|from|with|"
+    r"without|before|after|while|where|when|until|again|now|here|there|myself|alone|"
+    r"\w+ly)\b))"
+)
 # Leaving the town: "leave town", "out of the city", "out the north gate".
 _LEAVE_RE = re.compile(
     r"\b(?:leave|leaving|exit|exiting|out\s+of)\s+(?:the\s+)?(?:town|city|village|hamlet|settlement|walls)\b"
-    r"|\b(?:out|through|via)\s+(?:the\s+)?(?:(?:north|south|east|west)(?:ern)?\s+)?gates?\b",
+    r"|\b(?:out|through|via)\s+(?:the\s+)?(?:(?:north|south|east|west)(?:ern)?\s+)?" + _GATE_HEAD,
     re.I,
 )
 # Words just before a leave that say the player is not leaving: playtest #71,
@@ -72,7 +82,7 @@ _LEAVE_NOT_RE = re.compile(
 _STEP_EDGE = {(0, -1): "N", (1, 0): "E", (0, 1): "S", (-1, 0): "W"}
 # Walking up to a gate without going out of it.
 _TO_GATE_RE = re.compile(
-    r"\b(?:to|for|toward|towards|by|at)\s+(?:the\s+)?(?:(?:north|south|east|west)(?:ern)?\s+)?gates?\b", re.I
+    r"\b(?:to|for|toward|towards|by|at)\s+(?:the\s+)?(?:(?:north|south|east|west)(?:ern)?\s+)?" + _GATE_HEAD, re.I
 )
 _GATE_COMPASS_RE = re.compile(r"\b(?P<compass>north|south|east|west)(?:ern)?\s+gates?\b", re.I)
 # A line that heads somewhere even when the intent table does not call it travel.
@@ -998,6 +1008,44 @@ def arrive_at_plot(conn, plot_ref: str, *, turn: int = 0) -> dict[str, Any] | No
     return new_pos
 
 
+def _location_in_city(conn, city: dict[str, Any]) -> bool:
+    """The player's location row is this city: its own row, one of its plots, or a place filed under it."""
+    here = _current_location(conn)
+    if here is None:
+        return False
+    city_id = str(city.get("id") or "")
+    if str(here.get("city_id") or "") == city_id:
+        return True
+    settle = settlement_row(conn, city, create=False)
+    seen: set[int] = set()
+    parent = int(here.get("parent_id") or 0)
+    while parent and parent not in seen:
+        if parent == settle:
+            return True
+        seen.add(parent)
+        row = conn.execute("SELECT parent_id, city_id FROM locations WHERE id = ?", (parent,)).fetchone()
+        if row is None:
+            return False
+        if str(row["city_id"] or "") == city_id:
+            return True
+        parent = int(row["parent_id"] or 0)
+    return False
+
+
+def outside_code(conn, city: dict[str, Any]) -> str:
+    """The code of the engine's "Outside <town>" place (where_ended.outside_place), made once."""
+    from app import where_ended
+
+    settle = settlement_row(conn, city, create=True)
+    if not settle:
+        return ""
+    row = conn.execute("SELECT name FROM locations WHERE id = ?", (settle,)).fetchone()
+    name = str((row["name"] if row else "") or city.get("name") or "").strip()
+    if not name:
+        return ""
+    return where_ended.outside_place(conn, {"name": where_ended.OUTSIDE_PREFIX + name, "top_id": settle}, "")
+
+
 def mark_inside(conn, plot_ref: str) -> None:
     """The player went through the door of the plot they stand at."""
     pos = get_position(conn)
@@ -1023,7 +1071,19 @@ def sync_after_world_move(conn, chart: dict[str, Any] | None, came_from: tuple[i
     if located is None:
         if pos:
             clear_position(conn)
-            return {"status": "left"}
+            report: dict[str, Any] = {"status": "left"}
+            if move_location:
+                # The location follows the marker out (staged run 2026-11-18,
+                # map cmd_02/cmd_03: steps out by the map left the save in town).
+                city = city_by_id(chart, str(pos.get("city_id") or ""))
+                code = outside_code(conn, city) if city is not None and _location_in_city(conn, city) else ""
+                if code:
+                    conn.execute(
+                        "UPDATE player SET current_location_id = (SELECT id FROM locations WHERE code = ?) WHERE id = 1",
+                        (code,),
+                    )
+                    report["location"] = code
+            return report
         return {"status": "outside"}
     placed = enter_town(conn, chart, tuple(came_from), move_location=move_location, turn=turn)
     return {"status": "entered" if placed else "skipped", "position": placed}
@@ -1047,6 +1107,27 @@ def reconcile_marker(conn) -> bool:
 # ---------------------------------------------------------------------------
 # Typed targets (TownGrid.md 5.1)
 # ---------------------------------------------------------------------------
+
+
+def _leave_by_name(words: str, city: dict[str, Any]) -> re.Match | None:
+    """A leave that names the town itself: "walk out of Stookworth" (staged run 2026-11-18, map T12).
+
+    "leave town" was read, the town's own name was not, so the line's "by the
+    south gate" walked the player to the nearest (east) gate and kept them in.
+    """
+    name = str(city.get("name") or "").strip()
+    if not name or not words:
+        return None
+    pattern = re.compile(
+        r"\b(?:leave|leaving|leaves|exit|exiting|exits|out\s+of)\s+(?:the\s+(?:town|city|village)\s+of\s+)?"
+        + re.escape(name) + r"\b",
+        re.I,
+    )
+    for match in pattern.finditer(words):
+        if _LEAVE_NOT_RE.search(words[max(0, match.start() - 48): match.start()]):
+            continue
+        return match
+    return None
 
 
 def _leave_asked(words: str) -> re.Match | None:
@@ -1737,10 +1818,12 @@ def plan_town_move(conn, chart: dict[str, Any], city: dict[str, Any], text: str,
     from app import world as W
 
     doorway = W.venue_move_intent(words)
-    moving = (
-        W.travel_intent(words) or bool(doorway) or bool(_GO_RE.search(words)) or bool(_leave_asked(words))
-        or bool(_TO_GATE_RE.search(words))
-    )
+    # A gate named after "by" / "at" is where something is, not a walk: it
+    # moves the player only beside a movement word (staged run 2026-11-18,
+    # magic T4 "I crouch by the gate road and use Tracking").
+    goes = W.travel_intent(words) or bool(_GO_RE.search(words))
+    leave_by_name = _leave_by_name(words, city)
+    moving = goes or bool(doorway) or bool(_leave_asked(words)) or bool(leave_by_name)
     if not moving:
         return None
     source = _CellSource(conn, chart, generate=generate)
@@ -1752,8 +1835,8 @@ def plan_town_move(conn, chart: dict[str, Any], city: dict[str, Any], text: str,
     here_i = _pos_index(pos, side)
     inside = str(pos.get("inside") or "")
 
-    leave = _leave_asked(words)
-    to_gate = None if leave or _LEAVE_RE.search(words) else _TO_GATE_RE.search(words)
+    leave = _leave_asked(words) or leave_by_name
+    to_gate = None if leave or _LEAVE_RE.search(words) or not goes else _TO_GATE_RE.search(words)
     if leave:
         # The same exit planner as the Leave control and a map pick: in an
         # open town the nearest road out, in a walled one a gate (#71).
@@ -2261,6 +2344,11 @@ def _shown_entry_plot(view: _CityView, here_town: dict[str, Any], here_i: int, s
             same = str(plot.get("vk") or "") == kind
             if kind and kind != "general_store" and not same:
                 continue
+            if not same and _shop_word_only(shown) and plot.get("k") != "shop":
+                # "a shop" is a shop, not the inn at hand (staged run
+                # 2026-11-18, map T8: "Wulfric's knife shop" filed the player
+                # in Quarrel's Lodging House, a few steps east).
+                continue
             # "The store" may be any shop at hand, but a general store there is
             # the one meant (#57), before a nearer tavern.
             hits.append((0 if same or not kind else 1, d, int(plot["n"]), plot))
@@ -2268,6 +2356,11 @@ def _shown_entry_plot(view: _CityView, here_town: dict[str, Any], here_i: int, s
         return None
     hits.sort(key=lambda h: h[:3])
     return int(view.pos["cx"]), int(view.pos["cy"]), hits[0][3]
+
+
+def _shop_word_only(shown: dict[str, Any]) -> bool:
+    """The prose went into "a shop" / "the store" with no trade of its own."""
+    return str(shown.get("kind") or "") in ("", "general_store") and str(shown.get("noun") or "") in ("shop", "store")
 
 
 # A door the prose walks through unasked is at most this many minutes away.
@@ -2301,6 +2394,9 @@ def _prose_goes_in_at_the_door(view: _CityView, plan: dict[str, Any], narration:
             hit = _plot_named(view, _norm(name), known=False) or _plot_like(view, name)
             return hit is not None and str(hit[2].get("id") or "") == plot_ref
         kind = str(shown.get("kind") or "")
+        if _shop_word_only(shown) and kind != str(target.get("vk") or ""):
+            # "a shop" is a shop, not an inn (staged run 2026-11-18, map T8).
+            return str(target.get("k") or "") == "shop"
         return not kind or kind == str(target.get("vk") or "") or str(shown.get("noun") or "") in ("shop", "store")
     plain = venues.strip_speech(text)
     last_in = None
@@ -2740,11 +2836,16 @@ def apply_town_turn(conn, town_turn: dict[str, Any] | None, result: dict[str, An
         report["left"] = True
         if step:
             report["out"] = [cx + step[0], cy + step[1]]
-        # Out of a building and out of town: the location is the town itself,
-        # as after a world-map exit. story_walk_skips sees "left" and keeps the
-        # story walk from heading back to this row's anchor, inside the town
-        # (playtest #71: the player was walked back in at the south gate).
-        if pos.get("inside") and settle_code:
+        # Out of town: the location is the engine's "Outside <town>" place,
+        # the same row the where-ended check moves a player to, so the row
+        # and the marker agree (staged run 2026-11-18, factions T11-T18: the
+        # cell was forest and the save stayed in the town). story_walk_skips
+        # sees "left" and keeps the story walk from heading back in (#71).
+        out_code = outside_code(conn, city) if _location_in_city(conn, city) or pos.get("inside") else ""
+        if out_code:
+            player_patch["move_to_location_code"] = out_code
+            report["outside"] = out_code
+        elif pos.get("inside") and settle_code:
             player_patch["move_to_location_code"] = settle_code
         return report
     target_plot = str((plan.get("target") or {}).get("plot") or "")

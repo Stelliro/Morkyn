@@ -462,6 +462,9 @@ def _identity_part(value: str, own_op: str, own_fields: frozenset[str] | set[str
 _PLACEHOLDER_VALUES = frozenset({
     "", "none", "null", "n/a", "na", "-", "--", "nothing", "not present", "not applicable",
     "no change", "none needed", "empty",
+    # staged run 2026-11-18, items T7: "MOVE: None present" moved the player
+    # to a place called "None present" on "I pick up the bread".
+    "none present", "none here", "no move", "nowhere",
 })
 _BAND_OPS = frozenset({"GOLD", "XP", "HP", "KARMA"})
 # The item ops: a name in quotes, then QTY and a band (F194: the band's own

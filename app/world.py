@@ -7335,7 +7335,21 @@ def _travel_scoring_text(player_input: str) -> str:
     # prove useful in the long run" made a talk turn a travel turn, and the
     # draft was told the walk ends somewhere it never planned).
     text = _THING_GOES_INTO_RE.sub(" ", " ".join(kept))
+    # A reported question is a question too (staged run 2026-11-18, map T1:
+    # "... and ask which road leads out of town and what lies along it" walked
+    # the player out of the South Gate).
+    text = _REPORTED_QUESTION_RE.sub(lambda m: m.group("ask") + " ", text)
     return _MOVE_NOUN_RE.sub(" ", _MOVE_IDIOM_RE.sub(" ", strip_negated_clauses(text)))
+
+
+# "ask (him) which road leads out of town", "asking where the hall is": the
+# asked words, to the end of their clause. The asking verb is kept.
+_REPORTED_QUESTION_RE = re.compile(
+    r"(?P<ask>\b(?:ask|asks|asked|asking|enquire|enquires|enquired|inquire|inquires|inquired|wonder|wonders|wondered)"
+    r"(?:\s+(?!(?:which|where|what|how|whether|if|who|whom|when|why|about)\b)[\w'@#-]+){0,3})"
+    r"\s+(?:which|where|what|how|whether|if|who|whom|when|why|about)\b[^.!?;,\"“”]*",
+    re.I,
+)
 
 
 # A thing going into a pocket or pack is not the player going anywhere (7B run
@@ -10754,8 +10768,11 @@ def gate_venue_move(conn, from_location_id: int, to_location_id: int, *, via: in
 # "You head for the gate", "you follow her out": the player going somewhere.
 # Subject-bound on purpose: _TRAVEL_ARRIVAL_RE reads "arms crossed over her
 # chest" as travel, which is harmless on a travel turn and wrong here.
+# "you to <verb>" is a walk left to the player, not one taken (staged run
+# 2026-11-18, factions T2: "He shrugs ..., leaving you to make your way
+# towards the center of town" kept the draft's MOVE into the guild hall).
 _PLAYER_DEPARTS_RE = re.compile(
-    r"\byou\b[^.!?\"\u201c]{0,40}?\b(?:walk|head|leave|left|set\s+(?:off|out)|make\s+your\s+way|follow|"
+    r"\byou\b(?!\s+to\b)(?:(?!\byou\s+to\b)[^.!?\"\u201c]){0,40}?\b(?:walk|head|leave|left|set\s+(?:off|out)|make\s+your\s+way|follow|"
     r"step(?:s|ped)?\s+(?:out|into|through|onto)|move\s+on|travel|ride|rode|climb|descend|hurry|depart|"
     r"wander|stride|march|slip\s+out|push\s+on|arriv|reach|enter|cross\s+(?:into|over\s+to)|emerge)\w*"
     r"|\bfind\s+yourself\b",
@@ -27832,7 +27849,11 @@ def apply_turn(
         _apply_player(conn, result.get("player") or {})
         try:
             # The engine's place outside the town is not a part of it (#46).
-            if not (isinstance(movement_report, dict) and movement_report.get("rule") == "where_ended_outside"):
+            # Nor is the one a walk out of the town's grid ends at (town_moves.outside_code).
+            if not (isinstance(movement_report, dict) and (
+                movement_report.get("rule") == "where_ended_outside"
+                or (isinstance(movement_report.get("town"), dict) and movement_report["town"].get("left"))
+            )):
                 _adopt_new_place_into_town(conn, here_before, max_place_before, player_input)
         except Exception:
             pass
