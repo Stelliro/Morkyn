@@ -657,6 +657,23 @@ def _tokenize_line(line: str) -> tuple[str, list[str], dict[str, str]]:
     parts = [p for p in parts if p]
     if not parts:
         return "", [], {}
+    # 'NPC_NEW:ROLE:warden NAME:Brida Orme' (people stage T1, 2026-11-18): no
+    # space after the colons made the op "NPC_NEW:ROLE:WARDEN", so the line was
+    # no op at all and both guards who gave their names went unnamed. A known
+    # op word, or a part label in capitals, glued to its value by a colon is
+    # that word and its value.
+    head = re.match(r"^([A-Za-z_]+):(\S.*)$", parts[0])
+    if head and normalize_opcode(head.group(1)):
+        parts[0:1] = [head.group(1) + ":", head.group(2)]
+        glue_keys = set(_FLAG_KEYS) | _OPCODE_FLAG_KEYS.get(normalize_opcode(head.group(1)), set())
+        unglued: list[str] = [parts[0]]
+        for part in parts[1:]:
+            glued = re.match(r"^([A-Z_]+):(\S.*)$", part)
+            if glued and glued.group(1) in glue_keys:
+                unglued += [glued.group(1) + ":", glued.group(2)]
+            else:
+                unglued.append(part)
+        parts = unglued
     opcode = parts[0].upper()
     positionals: list[str] = []
     flags: dict[str, str] = {}

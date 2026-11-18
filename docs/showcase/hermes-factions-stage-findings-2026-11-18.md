@@ -22,6 +22,14 @@ the lines that matter are in tests/test_factions_stage_2026_11_18.py.
 | T11 | "broken knife blade" went from 1 to 0 while held in hand | A word of the item's own name ("broken") read as the loss | world._loss_shown skips a loss word that is part of the name |
 | T16 | Player moved two places away on a line that left a rabbit and spoke | A place named only in the player's speech kept the model's MOVE | world._unasked_unshown_move drops it unless the prose names or reaches the place or the speech invites someone there |
 
+## People stage of the full staged run (same day, Clerk on, 5 turns)
+
+Stopped the full run at its second stage. T1 `NPC_NEW:ROLE:warden NAME:Brida Orme` (no space after the colons)
+was no op, so the guards who named themselves were filed as Guard 1 / Guard 2; "Brida Orme, ..." then minted a
+second row (T2), the talk target pointed at a merged-away code (T3) that was reused for a new person (T4). Fixed
+at the parser (glued colons). Still open from it: T1 moved the player to Greenwell, a town the guard only
+pointed toward; a talk target can outlive the row it names when two rows are merged.
+
 ## Open (logged, not fixed)
 
 - Money: T2 the toll asked and paid in one line cost nothing (`price_question_no_payment`); T7 one "tarnished

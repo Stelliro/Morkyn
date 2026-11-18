@@ -71,6 +71,23 @@ class FlagOverflowIsNotAName(unittest.TestCase):
         self.assertIn("but the road is clear", fixed["narration"])
 
 
+class GluedColonsAreStillTheOp(unittest.TestCase):
+    """People stage T1 (same day, Clerk on): 'NPC_NEW:ROLE:warden NAME:Brida Orme' was no op at all, so the
+    two guards who gave their names were filed as Guard 1 and Guard 2 and the name bound to nobody."""
+
+    OPS = "NPC_NEW:ROLE:warden NAME:Brida Orme\nNPC_NEW:ROLE:guard NAME:Kit Tolley\nFOCUS:event\n"
+
+    def test_both_guards_are_filed_under_the_names_they_gave(self):
+        turn = turn_dsl.parse_dsl_turn("===NAR===\nYou meet the guards.\n===OPS===\n" + self.OPS, "x")
+        self.assertEqual([(n["name"], n["role"]) for n in turn["npcs"]], [("Brida Orme", "warden"), ("Kit Tolley", "guard")])
+
+    def test_a_colon_inside_a_value_is_left_alone(self):
+        op, args, flags = turn_dsl._tokenize_line('NPC_NOTE: A "keeps the ledger: every page"')
+        self.assertEqual((op, args, flags), ("NPC_NOTE:", ["A", "keeps the ledger: every page"], {}))
+        op, args, flags = turn_dsl._tokenize_line("NPC_NEW: Brida ROLE warden note:scribe")
+        self.assertEqual(flags.get("ROLE", "").split()[0], "warden")
+
+
 class AWordOfTheNameIsNotALoss(unittest.TestCase):
     def test_holding_the_broken_knife_blade_does_not_lose_it(self):
         self.assertFalse(world._loss_shown(
