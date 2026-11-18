@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,9 @@ _ENV = {
     "AI_RPG_IDEA_BANK": str(_TMP / "idea_bank"),
     "AI_RPG_LAUNCHER_PREFS": str(_TMP / "launcher_prefs.json"),
     "AI_RPG_TTS_VOICE_DIR": str(_TMP / "tts-voices"),
+    # Speech settings and the key live in the per-user store; without this the
+    # run reads whatever an earlier run left in the shared test store.
+    "MORKYN_USER_DIR": str(_TMP / "user"),
     # The gate test needs "llm busy" to block "tts" regardless of the machine's GPU.
     "AI_RPG_GPU_FORCE_SERIAL": "1",
 }
@@ -46,6 +50,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 import app.gpu_gate as gpu_gate  # noqa: E402
 import app.tts as tts  # noqa: E402
+from app import user_store  # noqa: E402
 from app.db import connect, db_path, init_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.world import get_state  # noqa: E402
@@ -159,6 +164,9 @@ class TtsCase(unittest.TestCase):
         _clear_tts_env()
         with connect() as conn:
             conn.execute("DELETE FROM settings WHERE key = ?", (tts.TTS_CONFIG_KEY,))
+        # The speech settings and the key moved to the per-user store (2026-10-22):
+        # a test starts with neither, like the save's row above.
+        shutil.rmtree(_TMP / "user", ignore_errors=True)
         tts._piper_voice_cache.clear()
         _restore_piper_module()
         self.client = TestClient(app)
@@ -947,6 +955,7 @@ class TestProbe(TtsCase):
         self.assertIn("Read narration aloud", body["detail"], "not enabled yet: the detail says so")
         with connect() as conn:
             conn.execute("DELETE FROM settings WHERE key = ?", (tts.TTS_CONFIG_KEY,))
+        user_store.set_secret("tts_api_key", "")
         tts.update_tts_config({"provider": "openai"})
         with mock.patch.object(tts, "_http", side_effect=AssertionError("no request without a key")):
             body = self.client.post("/api/tts-status").json()
@@ -1007,21 +1016,21 @@ class TestSecretsStayHome(TtsCase):
         state = self.client.get("/api/state")
         self.assertEqual(state.status_code, 200)
         self.assertNotIn("sk-secret", state.text)
-        self.assertEqual(state.json()["settings"]["tts_config"]["api_key"], "")
+        self.assertFalse(state.json()["settings"]["tts_config"].get("api_key"))
         # Blanked inside get_state() itself: turns, slot loads and the agent API all embed it.
-        self.assertEqual(get_state()["settings"]["tts_config"]["api_key"], "")
+        self.assertFalse(get_state()["settings"]["tts_config"].get("api_key"))
         self.assertNotIn("sk-secret", json.dumps({"state": get_state()}))
         os.environ.pop("AI_RPG_AGENT_TOKEN", None)
         agent = self.client.get("/api/agent/state")
         self.assertEqual(agent.status_code, 200)
         self.assertNotIn("sk-secret", agent.text)
-        self.assertEqual(agent.json()["settings"]["tts_config"]["api_key"], "")
+        self.assertFalse(agent.json()["settings"]["tts_config"].get("api_key"))
         export = self.client.get("/api/export")
         self.assertEqual(export.status_code, 200)
         self.assertNotIn("sk-secret", export.text)
         rows = [row for row in export.json()["tables"]["settings"] if row["key"] == tts.TTS_CONFIG_KEY]
         self.assertEqual(len(rows), 1, "the row itself still rides along in the export")
-        self.assertEqual(json.loads(rows[0]["value"])["api_key"], "")
+        self.assertFalse(json.loads(rows[0]["value"]).get("api_key"))
         # The key is still stored and still used; only the copies that leave are blanked.
         self.assertEqual(tts.resolve_tts_api_key(), "sk-secret-ABCD1234")
         self.assertTrue(self.client.get("/api/tts-config").json()["api_key_set"])

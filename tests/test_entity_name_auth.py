@@ -49,10 +49,10 @@ def test_repair_rewrites_bad_npc_and_location_in_narration():
         {"current_location": {"name": "Mosswake Gate", "code": "L1"}},
     )
     npc_name = fixed["npcs"][0]["name"]
-    loc_name = fixed["locations"][0]["name"]
     assert "System pings" not in npc_name
     assert is_plausible_person_name(npc_name)
-    assert loc_name == "Mosswake Gate"
+    # A sentence-like place name is dropped, not renamed (Saltmarrow #33/#76).
+    assert fixed["locations"] == []
     assert "System pings" not in fixed["narration"]
     assert npc_name in fixed["narration"]
 
@@ -108,7 +108,8 @@ def test_repair_scenery_npc_and_does_not_spam_name_before_every_verb():
     npc_name = fixed["npcs"][0]["name"]
     assert "window" not in npc_name.lower()
     assert is_plausible_person_name(npc_name)
-    assert fixed["locations"][0]["name"] == "Cinder Market"
+    # A sentence-like place name is dropped, not renamed (Saltmarrow #33/#76).
+    assert fixed["locations"] == []
     # Physical window kept as object; person uses renamed
     assert "window is your only view" in fixed["narration"].lower()
     # The repair tags the entity, so the text reads "Dockbin [[A]] stands".

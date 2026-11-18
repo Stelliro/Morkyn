@@ -111,6 +111,8 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   every settings read (TODO g21).
 - tests/test_no_other_games_names_in_shipped_content.py: no other game's names in content/, static/, config/, the
   preset / pool / template modules or the README (TODO g1).
+- With httpx installed the full suite is green on Linux (5,572 tests); test_tts isolates the per-user store per
+  test (MORKYN_USER_DIR), test_entity_name_auth expects bad place names dropped.
 - The suite's known failures are down to the two httpx loader errors (test_tts, test_bare_assert_files); ten stale
   tests now follow the decided behaviour.
 
