@@ -78,13 +78,14 @@ def _clean(name: Any) -> str:
     return clean_name(name)
 
 
-def people_here(context: dict[str, Any] | None) -> list[dict[str, Any]]:
+def people_here(context: dict[str, Any] | None, limit: int | None = MAX_PEOPLE) -> list[dict[str, Any]]:
     """The living people the engine has in this scene, the one the line addresses first.
 
     From the engine's records only: the conversation resolution (addressed,
     present, listening, with its names), the place's keeper and the people at
     the place. Each is the full roster record when the engine has one (for the
-    opposition's rank and stats). The dead are never here.
+    opposition's rank and stats). The dead are never here. ``limit``: at most
+    that many (None: everyone).
     """
     ctx = context if isinstance(context, dict) else {}
     try:
@@ -147,7 +148,76 @@ def people_here(context: dict[str, Any] | None) -> list[dict[str, Any]]:
         except (TypeError, ValueError):
             pass
         out.append(entry)
-    return out[:MAX_PEOPLE]
+    return out if limit is None else out[:limit]
+
+
+def blow_codes(line: str) -> list[str]:
+    """The person codes the blow itself writes ("@B", "[[B]]"), in order, from the player's own line.
+
+    The blow's own clauses when the line holds other acts too ("I shout at @E
+    to get back, then stab at the wolf" writes no code in its blow; a clause
+    is a blow by the trigger tables or a blow verb in it, attack_line.hostile_act);
+    the whole line when it is one act ("I hit @B once more, an elbow to the
+    temple") or every clause holds a blow. A code is the player naming the
+    person outright: it wins over any target the engine inferred (staged run
+    2026-11-18).
+    """
+    own = re.split(r"\n\s*\n", str(line or ""), maxsplit=1)[0]
+    clauses = [c.strip() for c in _LINE_CLAUSE_RE.split(own) if c and c.strip()]
+    if len(clauses) < 2:
+        return line_codes(own)
+    try:
+        from app.attack_line import hostile_act
+    except Exception:
+        return line_codes(own)
+
+    def blow(clause: str) -> bool:
+        # The trigger tables' blow, or a blow verb anywhere in the clause: "punch @B in the jaw" is no
+        # trigger match (a code is no object word to them), "I push past @C" holds no blow.
+        if _blow_clause(clause):
+            return True
+        words = clause.split()
+        return any(hostile_act(" ".join(words[k:])) for k in range(len(words)))
+
+    blows = [c for c in clauses if blow(c)]
+    if 0 < len(blows) < len(clauses):
+        return line_codes(" ".join(blows))
+    return line_codes(own)
+
+
+def coded_targets(model_input: str, context: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The living people here whose code the blow writes (blow_codes), in the line's order."""
+    codes = blow_codes(model_input)
+    if not codes:
+        return []
+    by_code = {str(p.get("code") or "").upper(): p for p in people_here(context, limit=None)}
+    return [by_code[c] for c in codes if c in by_code]
+
+
+_ASK_CODE_RE = re.compile(r"@([A-Z]{1,3})(?![\w])|\[\[([A-Z]{1,3})\]\]")
+
+
+def named_line(line: str, labels: dict[str, str]) -> str:
+    """The line with each person code the engine knows written as that person's name, for an ask.
+
+    "I hit @B once more" asked "Does the player try to hurt or kill Guard 1?"
+    was answered no for every person (staged run 2026-11-18, fighting T11-T12,
+    items T17): the model is not told that @B is Guard 1. "I hit Guard 1 once
+    more" says it. A code with no label stays as written.
+    """
+
+    text = str(line or "")
+    # "@J Lambert Nayler": the code beside the name it stands for is the name once.
+    for code, label in labels.items():
+        if label:
+            text = re.sub(rf"(?:@{re.escape(code)}(?!\w)|\[\[{re.escape(code)}\]\])\s+(?={re.escape(label)}(?!\w))", "",
+                          text, flags=re.I)
+
+    def swap(match: re.Match[str]) -> str:
+        code = (match.group(1) or match.group(2) or "").upper()
+        return labels.get(code) or match.group(0)
+
+    return _ASK_CODE_RE.sub(swap, text)
 
 
 def _places_here(context: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -198,11 +268,21 @@ def find_target(line: str, people: list[dict[str, Any]], ask: Ask, report: dict[
         return None
     from app.unnamed import ask_label
 
+    # The codes in the line as names the model can read: "I hit Guard 1", not "I hit @B". A person
+    # the line tags is asked about by that same name ("the guard" only when no other guard is here).
+    labels: dict[str, str] = {}
+    for person in everyone:
+        code = str(person.get("code") or "").strip().upper()
+        label = ask_label(person, everyone)
+        if code and label and code not in labels:
+            labels[code] = label
+    tagged = set(line_codes(line))
+    line = named_line(line, labels)
     for person in people:
         # A numbered figure is asked about as the line names it: "the ghoul",
         # when Ghoul 1 is the only ghoul here (app/unnamed.py).
-        name = ask_label(person, people)
         code = str(person.get("code") or "")
+        name = labels.get(code.upper()) if code.upper() in tagged else ask_label(person, people)
         if not name:
             continue
         if _ask(ask, report, PHASE_ATTACK, ask_attack(name, line), code) is not True:
@@ -1812,6 +1892,20 @@ def decide(
                 inferred["opposition"] = None
                 inferred["not_at"] = [str(ref.get("code")).upper()]
                 return None, report
+            # The blow writes the code of someone here: that person is whom it is at, whoever the
+            # trigger's opposition was (staged run 2026-11-18, magic T10: "I attack @E: I cast Ember
+            # Lance at him" was rolled on Guard 2; items T18 "I attack @J again" on Guard 1).
+            coded = coded_targets(model_input, context)
+            if coded and str(ref.get("code") or "").upper() not in {str(p.get("code") or "").upper() for p in coded}:
+                if ref.get("code"):
+                    report["not_the_lines"] = {"code": str(ref.get("code")), "name": _clean(ref.get("name"))}
+                    inferred["not_at"] = [str(ref.get("code")).upper()]
+                check = attack_check(coded[0], inferred, context)
+                check["replaces_inferred"] = True
+                report["target"] = check["attack"]
+                report["skill"] = check["skill_code"]
+                report["from"] = "code"
+                return check, report
             # The blow names a creature the last prose shows here that no one present is (fantasy100
             # T76, "the direwolf" found crouched on a ledge, closing on no one): filed and aimed at,
             # before the trigger's person or the asks take the blow.
@@ -1873,12 +1967,19 @@ def decide(
         if ask is None:
             report["skipped"] = "no_model"
             return None, report
-        # The people the line can mean, the figures of the kind it names first.
-        figures = kind_figures(line, people)
+        # The people the line can mean, the figures of the kind it names first. A blow that writes
+        # the code of someone here means that person, and only they are asked about (staged run
+        # 2026-11-18, fighting T11: "I hit @B once more" asked about four people).
+        coded = coded_targets(model_input, context)
+        figures = [] if coded else kind_figures(line, people)
         places = _places_here(context)
         here = people
-        people = [*figures, *[p for p in people if line_may_target(line, p, people=here, places=places, shown=shown,
-                                                                   prose=prose) and p not in figures]]
+        if coded:
+            here = [*coded, *[p for p in people if p not in coded]]
+            people = list(coded)
+        else:
+            people = [*figures, *[p for p in people if line_may_target(line, p, people=here, places=places, shown=shown,
+                                                                       prose=prose) and p not in figures]]
         if report["attack_roll"] and inferred is not None:
             # Whom the line was read as not at: the fight the intent reader built on them is not this blow's.
             cleared = [str(p.get("code") or "").upper() for p in here if p not in people and p.get("code")]

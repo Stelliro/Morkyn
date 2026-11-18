@@ -2404,12 +2404,14 @@ def _combat_action_kind(player_input: str) -> str:
 
 
 def _combat_target_candidates(state: dict[str, Any], player_input: str, refs: dict[str, list[str]]) -> list[dict[str, Any]]:
-    all_npcs = _all_npcs_from_state(state)
-    if refs.get("npcs"):
-        referenced = {code.upper() for code in refs.get("npcs", [])}
-        return [npc for npc in all_npcs if str(npc.get("code") or "").upper() in referenced]
-    query = _tokens(player_input)
     local_npcs = _local_npcs_from_state(state)
+    if refs.get("npcs"):
+        # The people the line tags, and only where the player is: a tagged person filed at another
+        # place is no one here to hit (staged run 2026-11-18, fighting T14: @B at Mosswake Gate, the
+        # player on the road, and B still lost health). No one else stands in for them either.
+        referenced = {code.upper() for code in refs.get("npcs", [])}
+        return [npc for npc in local_npcs if str(npc.get("code") or "").upper() in referenced]
+    query = _tokens(player_input)
     scored = [(_score_text(query, npc.get("code"), npc.get("name"), npc.get("summary"), npc.get("role")), index, npc) for index, npc in enumerate(local_npcs)]
     if any(score for score, _index, _npc in scored):
         scored.sort(key=lambda item: (item[0], -item[1]), reverse=True)
@@ -2432,7 +2434,9 @@ def _clear_combat_target(state: dict[str, Any], player_input: str, refs: dict[st
     from app.attack_intent import kind_figures, line_may_target, shown_kinds
 
     local = _local_npcs_from_state(state)
-    figures = kind_figures(player_input, local)
+    # A code the line writes names its person outright; a kind word ("the guard") never outranks it
+    # (staged run 2026-11-18, fighting T15: "I attack @B" hit Guard 3, a guard here, with B away).
+    figures = [] if refs.get("npcs") else kind_figures(player_input, local)
     if figures:
         return figures[0]
     candidates = _combat_target_candidates(state, player_input, refs)
@@ -2441,6 +2445,12 @@ def _clear_combat_target(state: dict[str, Any], player_input: str, refs: dict[st
     shown = shown_kinds(state.get("last_narration"), player_input, people=local)
     prose = str(state.get("last_narration") or "")
     if refs.get("npcs"):
+        # With two people tagged, the one the blow's own clause tags comes first ("I push past @C and
+        # punch @J"), not the one the roster lists first.
+        from app.attack_intent import blow_codes
+
+        aimed = blow_codes(player_input)
+        candidates = sorted(candidates, key=lambda npc: (str(npc.get("code") or "").upper() not in aimed))
         # A code the line names is the target when the blow is at them: "I shout at @E to get
         # back, then stab at the dire wolf's neck" names E where it warns her (base100 T27).
         if line_may_target(player_input, candidates[0], people=local, places=state.get("locations") or [], shown=shown,
@@ -2470,7 +2480,19 @@ def _clear_combat_target(state: dict[str, Any], player_input: str, refs: dict[st
     return target
 
 
+def _own_line(player_input: str) -> str:
+    """The player's own line: the first paragraph of the model input, without the engine's notes after it.
+
+    The notes ("Resolved player references: ... an unnamed guard [[B]] ...", "__action_blocked__")
+    are the engine's words, not the player's: read as the line they tagged every person present and
+    named their kinds, so a fight was aimed at whoever the roster or a kind word put first (staged run
+    2026-11-18, items T17: "I punch @J" resolved on Guard 1).
+    """
+    return re.split(r"\n\s*\n", str(player_input or ""), maxsplit=1)[0]
+
+
 def _ensure_combat_profiles_for_input(state: dict[str, Any], player_input: str) -> bool:
+    player_input = _own_line(player_input)
     intent, _secondary = _turn_intent(player_input)
     if intent != "combat" or not _setup_flag_enabled(_playthrough_options(state), "fighting_enabled", True):
         return False
@@ -2839,6 +2861,7 @@ def _combat_target_summary(npc: dict[str, Any]) -> dict[str, Any]:
 
 
 def _build_mechanics_context(state: dict[str, Any], player_input: str) -> dict[str, Any]:
+    player_input = _own_line(player_input)
     intent, _secondary = _turn_intent(player_input)
     mechanics = {
         "version": MECHANICS_CONTEXT_VERSION,
@@ -7142,11 +7165,14 @@ def _explicit_turn_references(player_input: str) -> dict[str, list[str]]:
         if not code or code in refs["all"]:
             continue
         refs["all"].append(code)
-        if code.startswith("L"):
+        # A place, item or event code is its letter and a number (L2, I6, E1); a bare letter is a
+        # person's code: @E is Wulfstan, @L a merchant, @I a traveller (staged run 2026-11-18, magic
+        # T10: "I attack @E" read as an event, so the fight fell to a bystander).
+        if re.fullmatch(r"L\d+", code):
             refs["locations"].append(code)
-        elif code.startswith("I"):
+        elif re.fullmatch(r"I\d+", code):
             refs["items"].append(code)
-        elif code.startswith("E"):
+        elif re.fullmatch(r"E\d+", code):
             refs["events"].append(code)
         else:
             refs["npcs"].append(code)
@@ -30156,6 +30182,57 @@ def _combat_off_ability_not_held(mechanics_context: Any, report: dict[str, Any] 
     return out
 
 
+def _combat_off_unmade_blow(mechanics_context: Any, report: dict[str, Any] | None, blocked: bool) -> dict[str, Any] | None:
+    """The mechanics with the fight block set to not_combat when its blow is not made this turn, or None.
+
+    _build_mechanics_context resolves a fight with its own d20 from the line's
+    words alone; the attack reader and the energy gate decide whether the blow
+    happens. Two cases take the block off:
+
+    - the body cannot act (``blocked``: the action spend refused the physical
+      act; the narrator is told to show it fail). The rolls were already
+      dropped (Saltmarrow #119), the fight block was not, and the target still
+      lost health (staged run 2026-11-18, fighting T14: Guard 1 7 -> 6, T15).
+    - the attack reader asked about the block's target and was told the line
+      does not hurt them, and no rolled attack is at them (items T43: "No" for
+      Guard 1, no dice row, yet his health went 14 -> 10). One roll decides an
+      attack (#129); a fight with none behind it is no fight.
+
+    Noted in the ledger. A block with no resolution, or one an attack check
+    rolled on the same person, is left as it is.
+    """
+    if not isinstance(mechanics_context, dict):
+        return None
+    combat = mechanics_context.get("combat") if isinstance(mechanics_context.get("combat"), dict) else {}
+    status = str(combat.get("status") or "")
+    if status in {"", "not_combat"}:
+        return None
+    target = combat.get("target") if isinstance(combat.get("target"), dict) else {}
+    code = str(target.get("code") or "").strip().upper()
+    why = ""
+    if blocked:
+        why = "action_blocked"
+    elif code and status == "resolved_player_attack" and isinstance(report, dict):
+        from app.attack_intent import PHASE_ATTACK, attack_target
+        from app.interpreter import yes_no
+
+        checks = mechanics_context.get("resolved_checks") if isinstance(mechanics_context.get("resolved_checks"), list) else []
+        rolled_on = any(isinstance(c, dict) and attack_target(c) == code and c.get("natural") is not None for c in checks)
+        told_no = any(
+            isinstance(a, dict) and a.get("phase") == PHASE_ATTACK and str(a.get("code") or "").upper() == code
+            and not a.get("error") and yes_no(a.get("reply")) is False
+            for a in report.get("asks") or []
+        )
+        if told_no and not rolled_on and not report.get("target"):
+            why = "asked_no_attack"
+    if not why:
+        return None
+    out = dict(mechanics_context)
+    out["combat"] = {"status": "not_combat", "action_kind": "not_combat"}
+    turn_ledger.note("check", "combat_off_unmade_blow", why=why, code=code, was=status)
+    return out
+
+
 def _attack_creature_minter(context: dict[str, Any], trace: list[dict[str, Any]], usage: list[dict[str, Any]],
                             line: str = "") -> Any:
     """The engine's hand for attack_intent.decide: file the creature the last turn's prose shows (unnamed.mint_shown).
@@ -30717,6 +30794,8 @@ def play_turn(
                 if key in clerk_pack
             }
             context["mechanics_context"] = mechanics_context
+    # The attack reader's report for this line (its asks), read once the checks are rolled (below).
+    turn_attack_report: dict[str, Any] | None = None
     try:
         from app.skill_checks import (
             infer_check_from_action,
@@ -30753,6 +30832,7 @@ def play_turn(
                     attack_report: dict[str, Any] = {}
                     attack = _attack_check_for_line(model_input, context, inferred, pre_draft_usage, pre_draft_trace,
                                                     report_out=attack_report)
+                    turn_attack_report = attack_report
                     off = _combat_off_ability_not_held(mechanics_context, attack_report)
                     if off is not None:
                         mechanics_context = off
@@ -31027,6 +31107,19 @@ def play_turn(
                 context["mechanics_context"] = mechanics_context
     except Exception:
         skill_check_results = []
+
+    # The fight block stands only on a blow that is made: not when the body cannot act this turn,
+    # nor on someone the attack reader asked about and was told the line does not hurt.
+    if input_kind == "player" and isinstance(mechanics_context, dict):
+        try:
+            off = _combat_off_unmade_blow(mechanics_context, turn_attack_report,
+                                          bool((action_spend_pack or {}).get("blocked")))
+        except Exception as exc:
+            turn_ledger.note("check", "combat_off_unmade_blow_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+            off = None
+        if off is not None:
+            mechanics_context = off
+            context["mechanics_context"] = mechanics_context
 
     if dead_talk:
         mechanics_context = dict(context.get("mechanics_context") or {})

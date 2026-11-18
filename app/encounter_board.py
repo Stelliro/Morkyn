@@ -34,7 +34,13 @@ def empty_board() -> dict[str, Any]:
         "allies": [],
         "foes": [],
         "seen_moves": [],
+        "quiet_turns": 0,
     }
+
+
+# Turns in a row with no blow either way (no attack of the player's, no one joining, the player
+# not hurt) that end a fight: a yield, a truce, talk after the last blow. One quiet turn is a pause.
+QUIET_TURNS_TO_CLOSE = 2
 
 
 def _clean_name(value: Any) -> str:
@@ -283,6 +289,9 @@ def merge_encounter(board: dict[str, Any] | None, packet: dict[str, Any]) -> dic
         return current
 
     player = packet.get("player") if isinstance(packet.get("player"), dict) else {}
+    # The player's health as the board last held it: a fall this turn is a blow taken.
+    before = _find(current["allies"], "player", str(player.get("name") or ""))
+    health_before = before.get("health") if isinstance(before, dict) and before.get("health_known") else None
     if player.get("name"):
         ally = _find(current["allies"], "player", str(player.get("name") or ""))
         if ally is None:
@@ -312,6 +321,16 @@ def merge_encounter(board: dict[str, Any] | None, packet: dict[str, Any]) -> dic
         if isinstance(row, dict) and (row.get("code") or row.get("name")):
             named.append(row)
 
+    # A foe the engine has filed at another place is not in this fight any more (staged run
+    # 2026-11-18, fighting T41-T50: Guard 1 and Guard 3, on the road, kept the gate fight open).
+    # A foe recorded dead is down. Both come from the records (record_encounter_turn).
+    away = {str(code or "").strip().upper() for code in packet.get("away") or [] if code}
+    dead = {str(code or "").strip().upper() for code in packet.get("dead") or [] if code}
+    had_foes = bool(current["foes"])
+    if away:
+        current["foes"] = [foe for foe in current["foes"] if str(foe.get("code") or "").strip().upper() not in away]
+
+    joined_now = False
     if fighting or current.get("active"):
         for row in named:
             if _find(current["allies"], str(row.get("code") or ""), str(row.get("name") or "")):
@@ -332,6 +351,7 @@ def merge_encounter(board: dict[str, Any] | None, packet: dict[str, Any]) -> dic
                 continue
             if _find(current["allies"], str(row.get("code") or ""), name):
                 continue
+            joined_now = True
             foe = _find(current["foes"], str(row.get("code") or ""), name)
             if foe is None:
                 foe = _person(row, side="theirs")
@@ -385,6 +405,10 @@ def merge_encounter(board: dict[str, Any] | None, packet: dict[str, Any]) -> dic
         if person is not None:
             _refresh_health(person, row)
             _apply_profile(person, row)
+    for foe in current["foes"]:
+        if str(foe.get("code") or "").strip().upper() in dead:
+            foe["health"] = 0
+            foe["health_known"] = True
 
     if current.get("active"):
         _learn_from_narration(current, narration)
@@ -393,12 +417,31 @@ def merge_encounter(board: dict[str, Any] | None, packet: dict[str, Any]) -> dic
             current["scale_note"] = "Only people you are actually fighting are listed. The rest of the crowd stays off this board."
         else:
             current["scale_note"] = ""
+        # A turn with no blow either way: the player made no attack, no one stepped in, the
+        # player's health did not fall. Two in a row end the fight (a yield, a truce, talk).
+        ally = _find(current["allies"], "player", str(player.get("name") or ""))
+        health_now = ally.get("health") if isinstance(ally, dict) and ally.get("health_known") else None
+        hurt = health_before is not None and health_now is not None and int(health_now) < int(health_before)
+        if fighting or joined_now or hurt:
+            current["quiet_turns"] = 0
+        else:
+            current["quiet_turns"] = int(current.get("quiet_turns") or 0) + 1
         if status == "needs_target" and not current["foes"]:
             current["outcome"] = "You swung, and no one person is locked as the target yet."
         elif all(person.get("health_known") and int(person.get("health") or 0) <= 0 for person in current["foes"]) and current["foes"]:
             current["active"] = False
             current["closed_turn"] = turn
             current["outcome"] = "The other side cannot keep fighting."
+        elif had_foes and not current["foes"] and not fighting:
+            current["active"] = False
+            current["closed_turn"] = turn
+            current["outcome"] = "No one you were fighting is here now."
+        elif int(current.get("quiet_turns") or 0) >= QUIET_TURNS_TO_CLOSE:
+            current["active"] = False
+            current["closed_turn"] = turn
+            current["outcome"] = "No blows for a while: the fight is over."
+    if not current.get("active"):
+        current["quiet_turns"] = 0
 
     current["updated_turn"] = turn
     if not current.get("active") and not current.get("closed_turn"):
@@ -461,6 +504,29 @@ def record_encounter_turn(
         ]
     except Exception:
         party = []
+    # Who is filed at another place, and who is recorded dead: the board drops or downs them.
+    away: list[str] = []
+    dead: list[str] = []
+    try:
+        away = [
+            str(row["code"] or "")
+            for row in conn.execute(
+                """
+                SELECT n.code FROM npcs n, player p
+                WHERE p.id = 1 AND n.location_id IS NOT NULL AND p.current_location_id IS NOT NULL
+                  AND n.location_id != p.current_location_id
+                """
+            ).fetchall()
+        ]
+    except Exception:
+        away = []
+    try:
+        dead = [str(row["code"] or "") for row in conn.execute(
+            "SELECT code FROM npcs WHERE COALESCE(died_turn, 0) > 0").fetchall()]
+    except Exception:
+        dead = []
+    party_codes = {str(member.get("code") or "").upper() for member in party}
+    away = [code for code in away if code and code.upper() not in party_codes]
     abilities = []
     try:
         abilities = [
@@ -501,6 +567,8 @@ def record_encounter_turn(
             "present": present,
             "target": target_row,
             "named_foes": [],
+            "away": away,
+            "dead": dead,
             "known_abilities": abilities,
             "narration": narration,
             "player_input": player_input,
