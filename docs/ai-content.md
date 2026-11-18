@@ -113,6 +113,13 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   preset / pool / template modules or the README (TODO g1).
 - With httpx installed the full suite is green on Linux (5,572 tests); test_tts isolates the per-user store per
   test (MORKYN_USER_DIR), test_entity_name_auth expects bad place names dropped.
+- Fixes from that run (tests/test_staged_full_*_2026_11_18.py): fights read only the player's own line and the
+  tagged code wins (world._own_line, attack_intent.blow_codes), fights end (encounter_board quiet_turns); a typed
+  plot code walks to the door (town_moves.arrive_at_plot), leaving town moves the place to "Outside <town>";
+  with the Clerk on the old gold/item readers stand down for what it decided (world._clerk_applied_summary),
+  one line is one transaction (clerk_read._one_transaction), held-out things are filed (clerk_scene._handed_it);
+  a from-act deed needs the player shown working (quest_offers), new jobs file their place
+  (quest_parser._file_step_places), relationships off holds trust (world._relationships_on).
 - Full staged run on the 8B with the Clerk on, 205 turns, findings only:
   docs/showcase/hermes-staged-full-clerk-on-findings-2026-11-18.md.
 - People stage (Clerk on): turn_dsl._tokenize_line unglues 'OP:LABEL:value' (op word and capital part labels).

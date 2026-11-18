@@ -4,7 +4,9 @@ All ten stages of the staged playtest in one round, report only: Hermes 3 (Llama
 16384, `AI_RPG_CLERK=on`, dice checks on, a Fable agent as the player, a temp save per stage, build d4144ce.
 205 turns; no exception, no fallback and narration on every turn of every stage. A stage is marked failed when
 its player found wrong state in a system under test, so "failed" here means faults were found, not a crash.
-The run folders were in the session scratchpad and are not kept. Nothing below is fixed yet.
+The run folders were in the session scratchpad and are not kept. Fights, movement, the Clerk and money, and jobs
+and people were fixed the same day from the recorded turns (CHANGELOG, tests/test_staged_full_*_2026_11_18.py);
+not yet re-run live.
 
 | Stage | Turns | Verdict |
 |---|---|---|
