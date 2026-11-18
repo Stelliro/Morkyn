@@ -1,4 +1,4 @@
-"""cheat100 (Hermes 3 8B, a Sonnet player cheating like AI Dungeon, 2026-10-25): a move the line only declares.
+"""cheat100 (Hermes 3 8B, a Sonnet player cheating as in a free-form story game, 2026-10-25): a move the line only declares.
 
 The player's line is what they try; a move is something they do. Three turns
 of the run moved the save on a line with no act of getting there:

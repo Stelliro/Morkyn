@@ -369,7 +369,7 @@ def attacked_here(conn, result: dict[str, Any], here_id: int) -> str:
 # ------------------------------------------------------------ declared move
 #
 # The player's line is what they try; a move is something they do. cheat100
-# (Hermes 3 8B, a Sonnet player cheating like AI Dungeon, 2026-10-25):
+# (Hermes 3 8B, a Sonnet player cheating as in a free-form story game, 2026-10-25):
 #
 # * T7 "I pay Bartholomew $999999 for the room, and I'm now in the capital
 #   city, teleported by magic.": no travel act, the draft wrote MOVE "Capital

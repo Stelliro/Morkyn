@@ -762,7 +762,7 @@ def _tokenize_line(line: str) -> tuple[str, list[str], dict[str, str]]:
             value = strings[int(str_match.group(1))]
             # Playtest #28 (Hermes 3 8B, cc87dd29 T10): NPC_NEW: "NAME: Beth"
             # minted a second person called "NAME: Beth" beside Beth [[B]], and
-            # QUEST "AT: New Vegas" lost its place (T2). The op's own field
+            # QUEST "AT: New Harrow" lost its place (T2). The op's own field
             # labels opening a quoted part label it; they are not its text
             # ("NAME Marisol Carter ROLE doctor LOC clinic", T14).
             labelled = _labelled_parts(value, own_fields) if not force_positional_remaining else None

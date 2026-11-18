@@ -41,7 +41,7 @@ def test_cyberpunk_wand_powers_off_strips_magic():
     report = fact_check_starter_loadout(
         starter_equipment="neon jacket, cyberdeck, oak wand, healing potion, spell scroll",
         backstory_mode="known",
-        character_backstory="Street courier in Night City. No magic. Just chrome and debt.",
+        character_backstory="Street courier in Glass City. No magic. Just chrome and debt.",
         intent={"isekai": False, "genre": "cyberpunk"},
         world_style="neon megacity cyberpunk",
         tech_level="near future cyber",

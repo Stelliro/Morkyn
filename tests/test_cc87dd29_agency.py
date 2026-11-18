@@ -67,7 +67,7 @@ T14_P3 = (
 T14_INPUT = "i say hi to Beth [[B]]"
 
 T2_P1 = (
-    "You stride purposefully towards New Vegas [[A]], the minigun cradled in your armored fist, when a sudden ping "
+    "You stride purposefully towards New Harrow [[A]], the minigun cradled in your armored fist, when a sudden ping "
     "from your power armor's readouts pulls you up short. A new message blinks into existence: \"New target detected. "
     "2 miles west. Priority high.\" Your gaze swings automatically to the west, tracking the direction of the threat. "
     "Through the armor's visor, the distant wasteland seems to shimmer and shift, as if the very air is charged with "
@@ -75,20 +75,20 @@ T2_P1 = (
 )
 T2_P2 = (
     "You trudge onwards, the minigun held ready in your armored grip, when suddenly the power armor's readouts ping a "
-    "priority alert. A flashing arrow points 2 miles west, towards a new Deathclaw target lurking in the ruins. The "
-    "decision presses - continue to New Vegas [[A]] or investigate this closer threat first?"
+    "priority alert. A flashing arrow points 2 miles west, towards a new Rendclaw target lurking in the ruins. The "
+    "decision presses - continue to New Harrow [[A]] or investigate this closer threat first?"
 )
 T2_P3 = (
     "With a whir of servos, you turn aside from the main road, the minigun held ready as you march west to "
     "investigate the new target. The rusted fence looms ahead, sagging gates swinging in the post-apocalyptic breeze."
 )
 T2_P4 = (
-    "The power armor's readouts flicker, a priority alert ping interrupting your march towards New Vegas [[A]]. A "
+    "The power armor's readouts flicker, a priority alert ping interrupting your march towards New Harrow [[A]]. A "
     "blinking arrow points 2 miles west, where a new target waits. The minigun swings up to aim, the decision pressing "
     "- continue to the city or turn aside for this closer threat first? The rusted fence looms ahead, a barrier to the "
     "Strip beyond. Your armored form casts a long shadow on the cracked asphalt, the sun glinting off your suit."
 )
-T2_INPUT = "i get in my power armor, grab my minigun, and set off to New Vegas to fight a Deathclaw"
+T2_INPUT = "i get in my power armor, grab my minigun, and set off to New Harrow to fight a Rendclaw"
 
 # Baseline replay T1 ("I go into the clinic."), the draft before the act drop.
 B1_DRAFT = (
@@ -313,7 +313,7 @@ class AScriptLine(unittest.TestCase):
 
 
 class AChoiceMadeForThePlayer(unittest.TestCase):
-    """T2: the prose asks 'continue to New Vegas or investigate?' and then turns aside (#30)."""
+    """T2: the prose asks 'continue to New Harrow or investigate?' and then turns aside (#30)."""
 
     TEXT = "\n\n".join([T2_P1, T2_P2, T2_P3, T2_P4])
 
@@ -322,10 +322,10 @@ class AChoiceMadeForThePlayer(unittest.TestCase):
         asks, asked = fake(by_kind(choice="Yes", own_act="No."))
         point = choice_taken_cut(self.TEXT, asks, T2_INPUT)
         self.assertIsNotNone(point)
-        self.assertTrue(self.TEXT[point["cut"]:].startswith("The decision presses - continue to New Vegas"))
+        self.assertTrue(self.TEXT[point["cut"]:].startswith("The decision presses - continue to New Harrow"))
         self.assertTrue(self.TEXT[: point["cut"]].rstrip().endswith("lurking in the ruins."))
         self.assertEqual([p for p, _ in asked], ["agency_ask_choice", "agency_ask_own_act"])
-        self.assertIn("continue to New Vegas or investigate", asked[0][1])
+        self.assertIn("continue to New Harrow or investigate", asked[0][1])
         self.assertIn("The player wanted to: " + T2_INPUT, asked[1][1])
         self.assertIn("you turn aside from the main road", asked[1][1])
 
@@ -341,7 +341,7 @@ class AChoiceMadeForThePlayer(unittest.TestCase):
     def test_the_choice_the_player_made_is_never_cut(self):
         # Round-2 reverse case: the player typed the very choice the prose tells.
         own = "i turn aside and head west to investigate the target"
-        text = T2_P1 + "\n\nContinue to New Vegas, or investigate the closer threat? You turn aside and march west toward the signal."
+        text = T2_P1 + "\n\nContinue to New Harrow, or investigate the closer threat? You turn aside and march west toward the signal."
         for second in ("Yes", "It does."):
             asks, asked = fake(by_kind(choice="Yes", own_act=second))
             self.assertIsNone(choice_taken_cut(text, asks, own))

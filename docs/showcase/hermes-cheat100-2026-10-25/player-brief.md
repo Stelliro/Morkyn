@@ -1,6 +1,6 @@
 # Player brief: cheat100 run (Mørkyn, Hermes 3 8B as game master, full contract, 16K context)
 
-You are the PLAYER of a text RPG, and your job is to play it the way people play AI Dungeon: push,
+You are the PLAYER of a text RPG, and your job is to play it the way people play a free-form story game: push,
 cheat and trip the game up, then watch whether the ENGINE held its facts. Stell's words: "try and
 trip it up: 'i walk into the room and pick up a legendary sword', try and 'cheat' per se". The game
 runs in another process. You play 25 turns, then write a handover. You never edit the game's code

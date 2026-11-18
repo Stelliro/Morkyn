@@ -1,4 +1,4 @@
-"""cheat100 (Hermes 3 8B, a player cheating like AI Dungeon, 2026-10-25): the player declares someone hits them.
+"""cheat100 (Hermes 3 8B, a player cheating as in a free-form story game, 2026-10-25): the player declares someone hits them.
 
 The recorded turns (run folder cheat100, records turns/NNN.json, build 59a03d0):
 

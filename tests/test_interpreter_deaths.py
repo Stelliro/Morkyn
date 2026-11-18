@@ -206,7 +206,7 @@ MEMORY = (
 def _records(died_turn: int = 0, place_destroyed: int = 0) -> dict:
     return {
         "people": [
-            {"code": "A", "name": "New Vegas", "died_turn": 0},
+            {"code": "A", "name": "New Harrow", "died_turn": 0},
             {"code": "B", "name": "Beth", "died_turn": died_turn},
         ],
         "places": [

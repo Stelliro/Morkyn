@@ -116,6 +116,7 @@ Newest first. One line per release; the full record is CHANGELOG.md.
 - Factions stage on the 8B (docs/showcase/hermes-factions-stage-findings-2026-11-18.md): NPC_NEW takes no name
   from a part's leftover words (turn_dsl._is_flag_overflow); _loss_shown ignores a loss word inside the item's
   name; _unasked_unshown_move drops a move to a place named only in the player's speech.
+- Other games' names scrubbed from comments, recorded-turn tests and showcase docs (rendclaw, New Harrow).
 - The suite's known failures are down to the two httpx loader errors (test_tts, test_bare_assert_files); ten stale
   tests now follow the decided behaviour.
 

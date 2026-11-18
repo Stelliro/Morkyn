@@ -1,4 +1,4 @@
-"""trade-atomic (cheat100, Hermes 3 8B played by Sonnet like AI Dungeon, 2026-10-25): a trade applied one-sided.
+"""trade-atomic (cheat100, Hermes 3 8B played by Sonnet as a free-form story game, 2026-10-25): a trade applied one-sided.
 
 The first slice of m0 (CLAUDE.md "Transactions are settled before the draft"): a sale or barter in the
 player's line is applied as one unit or held, at the one place both halves meet

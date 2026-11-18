@@ -1,8 +1,8 @@
 """Hermes 3 8B run cc87dd29 (Linux .deb playtest): people and places of the wrong kind.
 
-#155 T2: "i get in my power armor, grab my minigun, and set off to New Vegas to
-fight a Deathclaw" filed the city as NPC A "New Vegas" (role "minigun cradled"),
-read from "New Vegas, the minigun cradled in your armored fist".
+#155 T2: "i get in my power armor, grab my minigun, and set off to New Harrow to
+fight a Rendclaw" filed the city as NPC A "New Harrow" (role "minigun cradled"),
+read from "New Harrow, the minigun cradled in your armored fist".
 #155 T14 (the reverse): a new person was linked with a place code, "Jonah [[L1]]".
 #28 T10: NPC_NEW: "NAME: Beth" minted a second person "NAME: Beth" beside Beth [[B]];
 T14 NPC_NEW: "NAME Marisol Carter ROLE doctor LOC clinic" and T8 "NAME Eli Abbott"
@@ -47,18 +47,18 @@ def tearDownModule():
             os.environ[key] = value
 
 
-T2_LINE = "i get in my power armor, grab my minigun, and set off to New Vegas to fight a Deathclaw"
-# The shipped T2 prose before the engine minted New Vegas and tagged it [[A]].
+T2_LINE = "i get in my power armor, grab my minigun, and set off to New Harrow to fight a Rendclaw"
+# The shipped T2 prose before the engine minted New Harrow and tagged it [[A]].
 T2_PROSE = (
-    "You stride purposefully towards New Vegas, the minigun cradled in your armored fist, when a sudden ping from "
+    "You stride purposefully towards New Harrow, the minigun cradled in your armored fist, when a sudden ping from "
     "your power armor's readouts pulls you up short. A new message blinks into existence: \"New target detected. "
     "2 miles west. Priority high.\" Your gaze swings automatically to the west, tracking the direction of the "
-    "threat.\n\nThe power armor's readouts flicker, a priority alert ping interrupting your march towards New Vegas. "
+    "threat.\n\nThe power armor's readouts flicker, a priority alert ping interrupting your march towards New Harrow. "
     "A blinking arrow points 2 miles west, where a new target waits."
 )
 T2_QUOTE = "New target detected. 2 miles west. Priority high."
-T2_QUEST_OP = ('QUEST: "Find and fight a Deathclaw in New Vegas", "giver: yourself", "step: find and fight a '
-               'Deathclaw", "AT: New Vegas", "REWARD: the satisfaction of a successful fight and experience".')
+T2_QUEST_OP = ('QUEST: "Find and fight a Rendclaw in New Harrow", "giver: yourself", "step: find and fight a '
+               'Rendclaw", "AT: New Harrow", "REWARD: the satisfaction of a successful fight and experience".')
 T10_OPS = (
     "===NAR===\nYou lunge towards Beth, grabbing her arms with one hand and her legs with the other.\n\n"
     "===OPS===\n"
@@ -183,10 +183,10 @@ class FieldLabelIsNotPartOfAValue(unittest.TestCase):
 
         turn = parse_dsl_turn("===NAR===\nYou set off.\n\n===OPS===\n" + T2_QUEST_OP + "\n")
         mark = turn["quest_marks"][0]
-        self.assertEqual(mark["location"], "New Vegas")
+        self.assertEqual(mark["location"], "New Harrow")
         self.assertEqual(mark["giver"], "yourself")
-        self.assertEqual(mark["step"], "find and fight a Deathclaw")
-        self.assertEqual(mark["title"], "Find and fight a Deathclaw in New Vegas")
+        self.assertEqual(mark["step"], "find and fight a Rendclaw")
+        self.assertEqual(mark["title"], "Find and fight a Rendclaw in New Harrow")
 
     def test_name_label_on_ops_that_open_on_a_name(self):
         from app.turn_dsl import parse_dsl_turn
@@ -254,7 +254,7 @@ class TheAskDecidesNotTheOps(unittest.TestCase):
         _fresh_world()
 
     def test_t2_real_ops_ask_once_and_file_no_one(self):
-        """The real T2 draft: New Vegas is a place, and the armour's readout seeds no stranger."""
+        """The real T2 draft: New Harrow is a place, and the armour's readout seeds no stranger."""
         from app import entity_kinds
 
         asker = _Asker(kind="place", speaker="No")
@@ -262,7 +262,7 @@ class TheAskDecidesNotTheOps(unittest.TestCase):
         kind_calls = asker.asked("entity_kind")
         self.assertEqual(len(kind_calls), 1)  # the QUEST AT op did not decide on its own
         self.assertEqual(kind_calls[0][1], entity_kinds.KIND_SYSTEM)
-        self.assertTrue(kind_calls[0][2].endswith('In this text, is "New Vegas" a person or a place?'))
+        self.assertTrue(kind_calls[0][2].endswith('In this text, is "New Harrow" a person or a place?'))
         self.assertIn(T2_LINE, kind_calls[0][2])
         speaker = asker.asked("quote_speaker")
         self.assertEqual(len(speaker), 1)
@@ -322,10 +322,10 @@ class TheAskDecidesNotTheOps(unittest.TestCase):
         with _Using(asker):
             kinds = entity_kinds.settle_kinds(turn, T2_LINE, ask=False)
         self.assertEqual(asker.calls, [])
-        self.assertEqual(kinds, {"new vegas": "place"})
+        self.assertEqual(kinds, {"new harrow": "place"})
         with db.connect().closing() as conn:
             seeded = world._ensure_npcs_from_narration(conn, turn, T2_PROSE, 1)
-        self.assertNotIn("New Vegas", [n.get("name") for n in seeded])
+        self.assertNotIn("New Harrow", [n.get("name") for n in seeded])
 
     def test_an_unread_reply_keeps_the_old_reading(self):
         from app import db, entity_kinds, world
@@ -337,9 +337,9 @@ class TheAskDecidesNotTheOps(unittest.TestCase):
             self.assertNotIn("_entity_kinds", turn)
             with db.connect().closing() as conn:
                 names = [n.get("name") for n in world._ensure_npcs_from_narration(conn, turn, T2_PROSE, 1)]
-            self.assertIn("New Vegas", names, reply)
+            self.assertIn("New Harrow", names, reply)
             with db.connect().closing() as conn:
-                conn.execute("DELETE FROM npcs WHERE name = 'New Vegas'")
+                conn.execute("DELETE FROM npcs WHERE name = 'New Harrow'")
 
     def test_read_kind_and_yes_no(self):
         from app.entity_kinds import read_kind, read_yes_no
@@ -363,7 +363,7 @@ class TheOpsAgainstTheRecords(unittest.TestCase):
         with db.connect().closing() as conn:
             conn.execute("DELETE FROM npcs")
             conn.execute("INSERT INTO npcs (code, location_id, name, role) VALUES ('B', 1, 'Beth', 'doctor')")
-            conn.execute("INSERT INTO locations (code, name) VALUES ('L9', 'New Vegas')")
+            conn.execute("INSERT INTO locations (code, name) VALUES ('L9', 'New Harrow')")
 
     def _settle(self, turn, reply):
         from app import entity_kinds
@@ -376,15 +376,15 @@ class TheOpsAgainstTheRecords(unittest.TestCase):
     def test_npc_new_under_a_place_name(self):
         from app import db, entity_kinds
 
-        turn = {"narration": "The lights of New Vegas burn on the horizon.", "npcs": [{"name": "New Vegas", "role": "local"}]}
+        turn = {"narration": "The lights of New Harrow burn on the horizon.", "npcs": [{"name": "New Harrow", "role": "local"}]}
         self.assertEqual(len(self._settle(turn, "place").asked("entity_kind")), 1)
         with db.connect().closing() as conn:
             self.assertEqual(entity_kinds.drop_places_from_people(conn, turn["npcs"], turn), [])
-        turn = {"narration": "New Vegas, a scarred courier, tips her hat.", "npcs": [{"name": "New Vegas", "role": "courier"}]}
+        turn = {"narration": "New Harrow, a scarred courier, tips her hat.", "npcs": [{"name": "New Harrow", "role": "courier"}]}
         self._settle(turn, "person")
         with db.connect().closing() as conn:
             kept = entity_kinds.drop_places_from_people(conn, turn["npcs"], turn)
-        self.assertEqual([n["name"] for n in kept], ["New Vegas"])
+        self.assertEqual([n["name"] for n in kept], ["New Harrow"])
 
     def test_a_roster_person_in_the_ops_is_not_asked_about(self):
         turn = {"narration": "Beth waves.", "npcs": [{"name": "Beth", "role": "doctor"}]}
@@ -433,7 +433,7 @@ class TheAsksAreTraced(unittest.TestCase):
 
         with mock.patch("app.llm._chat_content", side_effect=_reply):
             entity_kinds.settle_kinds(turn, T2_LINE)
-        self.assertEqual(turn["_entity_kinds"], {"new vegas": "place"})
+        self.assertEqual(turn["_entity_kinds"], {"new harrow": "place"})
         # figure_kind (app/unnamed.py): "a sudden ping from your power armor's
         # readouts pulls you up short" is asked about once, answered no.
         self.assertEqual([u["phase"] for u in usage], ["entity_kind", "figure_kind", "quote_speaker"])

@@ -22482,7 +22482,7 @@ def _ensure_npcs_from_narration(
     except Exception:
         places = set()
     # A name the kind ask settled as a place is not a person: "set off to New
-    # Vegas" filed the city as NPC A (#155).
+    # Harrow" filed the city as NPC A (#155).
     from app import entity_kinds
 
     places |= entity_kinds.not_people(result)

@@ -305,8 +305,8 @@ class ALineThatMovesIsNeverRedrafted(unittest.TestCase):
 
     MOVES = (
         "I creep into the ruined subway tunnel where a pack of ghouls is feeding on a carcass",
-        "i get in my power armor, grab my minigun, and set off to New Vegas to fight a Deathclaw",
-        "I set off to New Vegas", "I sneak out the back", "I jump into the river", "I retreat to the surface",
+        "i get in my power armor, grab my minigun, and set off to New Harrow to fight a Rendclaw",
+        "I set off to New Harrow", "I sneak out the back", "I jump into the river", "I retreat to the surface",
         "I explore the tunnel further", "I continue down the tunnel", "I take the stairs down", "I crawl through the vent",
         "I get out of here", "I push on", "I ask Mara to take me to the clinic", "I head back to the clinic",
         "I flee", "I go upstairs", "I climb out of the tunnel",

@@ -1,18 +1,18 @@
 """Person or place, and the place a line goes to: small asks before a turn is filed (#155, #152).
 
 The engine mints people and places from names. A name it reads out of the
-prose ("New Vegas, the minigun cradled in your armored fist") or out of the
+prose ("New Harrow, the minigun cradled in your armored fist") or out of the
 model's own ops (NPC_NEW "Megaton", QUEST AT "Mattias Slade") can be either,
 and neither the sentence's shape nor the op says which: Hermes 3 8B run
-cc87dd29 T2 filed the city New Vegas as NPC A because the player "set off to
-New Vegas to fight a Deathclaw". So, before apply_turn files anyone, outside
+cc87dd29 T2 filed the city New Harrow as NPC A because the player "set off to
+New Harrow to fight a Rendclaw". So, before apply_turn files anyone, outside
 its write block:
 
 1. Every new name the turn would file (a person the engine reads out of the
    prose, a new person or place the ops write) is a candidate. The engine's
    own records decide what they can (a stored place is never read as a new
    person); the model's ops are candidates, not records. One small plain ask
-   decides each one: 'In this text, is "New Vegas" a person or a place?'.
+   decides each one: 'In this text, is "New Harrow" a person or a place?'.
    Only the offline narrator, whose ops the engine wrote, is read as a record.
 2. A quoted line no known person says still seeds a stranger in
    world._ensure_npcs_from_narration. When the turn files nobody, one ask

@@ -133,7 +133,7 @@ class TheBarePluralIsAGroup(unittest.TestCase):
         # Not the clause's subject, a participle phrase, or a name: no group.
         self.assertEqual(read("The ghoul snarls and lunges at you."), [("ghoul", "the", True, "The ghoul")])
         self.assertEqual(read("Their milky eyes stare at you."), [])
-        self.assertEqual([k for k, *_ in read("A deathclaw charges at you, claws raking the asphalt.")], ["deathclaw"])
+        self.assertEqual([k for k, *_ in read("A rendclaw charges at you, claws raking the asphalt.")], ["rendclaw"])
 
 
 class TheCountIsRolledAndWritten(unittest.TestCase):

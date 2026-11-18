@@ -3,8 +3,8 @@
 "hostile monster npc's should also be stored in the database, they should be
 provided an increasing id intiger per appearing non named npc". Before this, a
 creature was never a row: the person-or-place ask answered "place" for one, and
-the figure hints only knew person words, so cc87dd29 T2 ("set off to New Vegas
-to fight a Deathclaw") and the offline game a1fedf99 ("a group of 4 ghouls
+the figure hints only knew person words, so cc87dd29 T2 ("set off to New Harrow
+to fight a Rendclaw") and the offline game a1fedf99 ("a group of 4 ghouls
 BRUTALLY attack me") left nothing to attack. The strings below are the run's
 own where it has them (the T2 line and prose, the a1fedf99 line put in the
 narrator's mouth); the rest are the shapes the decision names. The mocked asks
@@ -42,19 +42,19 @@ def tearDownModule():
             os.environ[key] = value
 
 
-T2_LINE = "i get in my power armor, grab my minigun, and set off to New Vegas to fight a Deathclaw"
-# cc87dd29 T2 as shipped (final_turn.narration, codes stripped): the Deathclaw
+T2_LINE = "i get in my power armor, grab my minigun, and set off to New Harrow to fight a Rendclaw"
+# cc87dd29 T2 as shipped (final_turn.narration, codes stripped): the Rendclaw
 # is a target two miles west, never in the scene.
 T2_PROSE = (
-    "You stride purposefully towards New Vegas, the minigun cradled in your armored fist, when a sudden ping from "
+    "You stride purposefully towards New Harrow, the minigun cradled in your armored fist, when a sudden ping from "
     "your power armor's readouts pulls you up short. A new message blinks into existence: \"New target detected. "
     "2 miles west. Priority high.\" Your gaze swings automatically to the west, tracking the direction of the "
     "threat.\n\nYou trudge onwards, the minigun held ready in your armored grip, when suddenly the power armor's "
-    "readouts ping a priority alert. A flashing arrow points 2 miles west, towards a new Deathclaw target lurking in "
-    "the ruins. The decision presses - continue to New Vegas or investigate this closer threat first?"
+    "readouts ping a priority alert. A flashing arrow points 2 miles west, towards a new Rendclaw target lurking in "
+    "the ruins. The decision presses - continue to New Harrow or investigate this closer threat first?"
 )
-# The scene T2 set up, played out: the Deathclaw is here.
-DEATHCLAW_PROSE = "A Deathclaw bursts from the ruins and charges at you, claws raking the asphalt."
+# The scene T2 set up, played out: the Rendclaw is here.
+RENDCLAW_PROSE = "A Rendclaw bursts from the ruins and charges at you, claws raking the asphalt."
 # a1fedf99 T6, the player's "a group of 4 ghouls BRUTALLY attack me", as the narrator would write it.
 GHOULS_LINE = "a group of 4 ghouls BRUTALLY attack me"
 GHOULS_PROSE = "A group of 4 ghouls brutally attack you, clawing and snapping as they close in."
@@ -157,7 +157,7 @@ class Words(unittest.TestCase):
             return [(m["kind"], m["form"], m["count"], m["ordinal"]) for m in unnamed.mentions(text)]
 
         self.assertEqual(read(GHOULS_PROSE), [("ghoul", "count", 4, 0)])
-        self.assertEqual(read(DEATHCLAW_PROSE), [("deathclaw", "count", 1, 0)])
+        self.assertEqual(read(RENDCLAW_PROSE), [("rendclaw", "count", 1, 0)])
         self.assertEqual(read("A rotting ghoul lunges at you."), [("ghoul", "count", 1, 0)])
         self.assertEqual(read("Two raiders step out from behind the wreck and level their rifles at you."),
                          [("raider", "count", 2, 0)])
@@ -175,8 +175,8 @@ class Words(unittest.TestCase):
     def test_kind_names(self):
         from app import unnamed
 
-        self.assertEqual([unnamed.kind_title(w) for w in ("ghouls", "Deathclaw", "wolves", "men", "zombies", "raiders")],
-                         ["Ghoul", "Deathclaw", "Wolf", "Man", "Zombie", "Raider"])
+        self.assertEqual([unnamed.kind_title(w) for w in ("ghouls", "Rendclaw", "wolves", "men", "zombies", "raiders")],
+                         ["Ghoul", "Rendclaw", "Wolf", "Man", "Zombie", "Raider"])
 
     def test_an_op_name_that_is_only_a_kind(self):
         from app import unnamed
@@ -191,23 +191,23 @@ class Numbered(unittest.TestCase):
     def setUp(self):
         _fresh_world()
 
-    def test_t2_prose_files_no_deathclaw_but_the_scene_with_one_does(self):
-        # T2 as shipped: the Deathclaw is a target two miles off. Nothing is
+    def test_t2_prose_files_no_rendclaw_but_the_scene_with_one_does(self):
+        # T2 as shipped: the Rendclaw is a target two miles off. Nothing is
         # numbered, and the person-or-place verdicts are untouched.
-        asker = _Asker(figures=("deathclaw",), hostile=("deathclaw",), entity_kind="place")
+        asker = _Asker(figures=("rendclaw",), hostile=("rendclaw",), entity_kind="place")
         _play(T2_PROSE, T2_LINE, asker)
         self.assertEqual(_names(), [])
-        self.assertNotIn("New Vegas", _names("1 = 1"))
-        # The scene with the Deathclaw in it: a person row, numbered, hostile.
-        asker = _Asker(figures=("deathclaw",), hostile=("deathclaw",))
-        _play(DEATHCLAW_PROSE, "i fight the Deathclaw", asker)
+        self.assertNotIn("New Harrow", _names("1 = 1"))
+        # The scene with the Rendclaw in it: a person row, numbered, hostile.
+        asker = _Asker(figures=("rendclaw",), hostile=("rendclaw",))
+        _play(RENDCLAW_PROSE, "i fight the Rendclaw", asker)
         rows = _rows()
         self.assertEqual([(r["name"], r["kind"], r["kind_number"], r["attitude"]) for r in rows],
-                         [("Deathclaw 1", "Deathclaw", 1, "hostile")])
+                         [("Rendclaw 1", "Rendclaw", 1, "hostile")])
         self.assertEqual(rows[0]["race"], "unknown")
         self.assertRegex(rows[0]["code"], r"^[A-Z]{1,3}$")
         self.assertEqual(len(asker.asked("figure_kind")), 1)
-        self.assertIn('is "deathclaw" a being that can act on its own?', asker.asked("figure_kind")[0])
+        self.assertIn('is "rendclaw" a being that can act on its own?', asker.asked("figure_kind")[0])
 
     def test_a_noun_the_ask_says_is_no_figure_is_not_filed(self):
         asker = _Asker(figures=())
@@ -869,28 +869,28 @@ class MoreAndReferredBack(unittest.TestCase):
         _play("One more ghoul drops from the roof onto you.", "i fight", _Asker())
         self.assertEqual(_names(), ["Ghoul 1", "Ghoul 2", "Ghoul 3", "Ghoul 4"])
 
-    def test_a_deathclaw_referred_back_to_is_minted_only_when_the_save_holds_none(self):
+    def test_a_rendclaw_referred_back_to_is_minted_only_when_the_save_holds_none(self):
         # base100 T22 reversed the old rule ("The dire wolf lunges" was the first wolf of the game and
         # nothing was filed): a "the <kind>" acting on the player with no living one anywhere in the
         # save introduces it; with one alive elsewhere it refers back (it may be following), as before.
-        asker = _Asker(figures=("deathclaw",), hostile=("deathclaw",))
-        _play("The deathclaw charges you, roaring.", "i brace", asker)
-        self.assertEqual(_names(), ["Deathclaw 1"])
+        asker = _Asker(figures=("rendclaw",), hostile=("rendclaw",))
+        _play("The rendclaw charges you, roaring.", "i brace", asker)
+        self.assertEqual(_names(), ["Rendclaw 1"])
         self.assertEqual(len(asker.asked("figure_kind")), 1)
         from app import db
 
         with db.connect().closing() as conn:
             conn.execute("INSERT INTO locations (code, name) VALUES ('L99', 'The Ruins West')")
             elsewhere = int(conn.execute("SELECT id FROM locations WHERE code = 'L99'").fetchone()[0])
-            conn.execute("UPDATE npcs SET location_id = ? WHERE kind = 'Deathclaw'", (elsewhere,))
+            conn.execute("UPDATE npcs SET location_id = ? WHERE kind = 'Rendclaw'", (elsewhere,))
             conn.commit()
-        asker = _Asker(figures=("deathclaw",), hostile=("deathclaw",))
-        _play("The deathclaw charges you, roaring.", "i brace", asker)
-        self.assertEqual(_names(), ["Deathclaw 1"])
+        asker = _Asker(figures=("rendclaw",), hostile=("rendclaw",))
+        _play("The rendclaw charges you, roaring.", "i brace", asker)
+        self.assertEqual(_names(), ["Rendclaw 1"])
         self.assertEqual(asker.asked("figure_kind"), [])
-        _play("The deathclaw charges you, roaring.", "i brace", asker,
-              ops='SUMMARY: "A deathclaw charges."\nNPC_NEW NAME "Deathclaw" ROLE "monster" ATTITUDE hostile')
-        self.assertEqual(_names(), ["Deathclaw 1", "Deathclaw 2"])
+        _play("The rendclaw charges you, roaring.", "i brace", asker,
+              ops='SUMMARY: "A rendclaw charges."\nNPC_NEW NAME "Rendclaw" ROLE "monster" ATTITUDE hostile')
+        self.assertEqual(_names(), ["Rendclaw 1", "Rendclaw 2"])
 
 
 # Live run unnamed2 T1 on Hermes 3 8B (turns/001.json), verbatim: the ghouls are what the player sees.
@@ -986,7 +986,7 @@ class WhatThePlayerSees(unittest.TestCase):
             return [(m["kind"], m["count"], m["subject"], m["seen"]) for m in unnamed.mentions(text)]
 
         self.assertEqual(read("You spot two raiders behind the wreck."), [("raider", 2, False, True)])
-        self.assertEqual(read("You look up to face a deathclaw."), [("deathclaw", 1, False, True)])
+        self.assertEqual(read("You look up to face a rendclaw."), [("rendclaw", 1, False, True)])
         self.assertEqual(read("You hear a ghoul that shrieks in the dark."), [("ghoul", 1, True, False)])
         self.assertEqual(read("You meet a crowd of refugees at the gate."), [("refugee", 2, False, True)])
         # Not the player's own verb's object: "hands you", "behind you stands", "shoot at".
@@ -1004,8 +1004,8 @@ class WhatThePlayerSees(unittest.TestCase):
         from app import unnamed
 
         prose = ("You see a ghoul, a raider, a drifter, a mutant and a robot by the gate. "
-                 "You spot a deathclaw and a scorpion on the ridge.")
-        asker = _Asker(figures=("ghoul", "raider", "drifter", "mutant", "robot", "deathclaw", "scorpion"))
+                 "You spot a rendclaw and a scorpion on the ridge.")
+        asker = _Asker(figures=("ghoul", "raider", "drifter", "mutant", "robot", "rendclaw", "scorpion"))
         _play(prose, "i look around", asker)
         asks = len(asker.asked("figure_kind")) + len(asker.asked("figure_kind_check"))
         self.assertLessEqual(asks, unnamed.MAX_FIGURE_ASKS)
