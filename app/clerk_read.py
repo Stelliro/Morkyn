@@ -161,7 +161,16 @@ _NOT_A_THING = {
     "debt", "debts", "fee", "fees", "toll", "rent", "room", "bed", "night", "passage", "ride", "information",
     "trouble", "silence", "service", "services", "favour", "favor", "repair", "repairs", "lesson", "lessons",
     "trip", "journey", "meal", "drinks", "share", "cut", "half", "price", "cost", "rest", "safety", "protection",
+    # Paid as amends, not bought (staged-full 2026-11-18, factions T15 "two silver for the insult").
+    "insult", "insults", "offence", "offense", "slight", "apology", "amends", "damage", "damages", "harm", "wrong",
+    "rudeness", "inconvenience", "kindness", "hospitality", "advice", "company", "patience", "honesty", "courtesy",
 }
+# The word after a gerund that makes it an act on something ("driving the bandits", "carrying it", "helping me").
+_GERUND_OBJECT_LEAD = {"the", "a", "an", "my", "your", "his", "her", "their", "our", "its", "this", "that", "these", "those",
+                       "me", "him", "them", "us", "it", "you", "off", "out", "up", "down", "away", "over", "back"}
+# "Sell me a tin of boot wax ... Here are 20 copper for it": the thing the player asked the other side for earlier
+# in the line is what "for it" stands for (staged-full 2026-11-18, magic T5).
+_ASKED_FOR_RE = re.compile(r"\b(?:sell|give|hand|pass|bring|fetch|get)\s+(?:me|us)\s+(?P<rest>.+)", re.I)
 _NUMBER_WORDS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
                  "a pair of": 2, "a couple of": 2}
 
@@ -248,6 +257,9 @@ def _is_thing(noun: str, cset: dict[str, Any]) -> bool:
     """A noun phrase that names a thing: its head (last word) is no non-thing, it is no pronoun and no sum."""
     words = noun.split() if noun else []
     if not words or words[-1] in _NOT_A_THING or words[0] in {"it", "them", "one", "me", "us"}:
+        return False
+    if len(words) > 1 and len(words[0]) > 4 and words[0].endswith("ing") and words[1] in _GERUND_OBJECT_LEAD:
+        # "five silver for driving the bandits off": an act paid for, not a thing (staged-full 2026-11-18, magic T8).
         return False
     if amounts_in(noun, cset) or _is_coin(noun):
         return False
@@ -445,6 +457,11 @@ def _referent(earlier: str, other: dict[str, Any] | None, npc_holdings: dict[str
     things = [t for t in things if _is_thing(t, cset)]
     if things:
         return things[-1]
+    # The thing the line asked them for ("Sell me a tin of boot wax"): the request names what the sum is for.
+    for m in reversed(list(_ASKED_FOR_RE.finditer(str(earlier or "")))):
+        asked = noun_after(re.split(r"[,;.?!\"“”]", m.group("rest"))[0], cset)
+        if asked:
+            return asked[0]
     code = str((other or {}).get("code") or "").upper()
     held = [str(h) for h in (npc_holdings or {}).get(code, []) if h]
     low = str(earlier or "").lower()
@@ -694,6 +711,15 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
             elif act == "pay":
                 if not amount:
                     continue
+                # "I pay @H three silver for the belt knife": a sum for a thing is a purchase of it, whatever the
+                # verb (staged-full 2026-11-18, map T10 / items T30 / magic T5: a bare pay took the coin and the
+                # thing never came). A debt, a fee, a service or an insult (_NOT_A_THING) stays a payment.
+                wanted = thing_for(after, cset) if clause_amounts else None
+                if not wanted and clause_amounts and _FOR_PRONOUN_RE.search(after):
+                    # "pay him twenty for it": the thing the line asked for or priced, else one on record.
+                    wanted = _referent(text[:start + m.start()], other, npc_holdings, open_offers, cset)
+                if wanted:
+                    act, item = "buy", {"name": wanted, "code": None}
             elif act == "take":
                 noun = noun_after(after, cset, people_here)
                 coin = _coin_take(after, cset, holdings_here) if not noun else None
@@ -845,6 +871,30 @@ def _same_thing(a: str, b: str) -> bool:
     return a_l == b_l or _mentions(a_l, b_l) or _mentions(b_l, a_l)
 
 
+def _one_transaction(found: list[dict[str, Any]], report: dict[str, Any]) -> list[dict[str, Any]]:
+    """One line is one transaction (staged-full 2026-11-18, factions T10: '"Five silver it is." I pay him five
+    silver and take the knife' bought the knife at five silver and paid five silver again). A bare payment to the
+    one a purchase in the same line is from, at that purchase's price, is the purchase's price: it is dropped
+    (``report["dropped"]`` says so). A payment of another sum (a tip, a debt) stands."""
+    buys = [f for f in found if f.get("act") == "buy" and f.get("amount")]
+    if not buys:
+        return found
+    kept: list[dict[str, Any]] = []
+    for form in found:
+        if form.get("act") == "pay" and not form.get("item") and form.get("amount"):
+            twin = next((b for b in buys if int(b["amount"]) == int(form["amount"])
+                         and (not form.get("other") or not b.get("other")
+                              or str(b["other"]).upper() == str(form["other"]).upper())), None)
+            if twin is not None:
+                report.setdefault("dropped", []).append({
+                    "act": "pay", "phrase": str(form.get("clause") or ""),
+                    "why": f"one transaction: the sum is the price of the {(twin.get('item') or {}).get('name') or 'purchase'}",
+                })
+                continue
+        kept.append(form)
+    return kept
+
+
 def _accept_form(offer: dict[str, Any], clause: str) -> dict[str, Any]:
     from app.clerk import _offer_price
 
@@ -903,6 +953,7 @@ def requests_from_line(line: str, *, inventory_rows: list[dict[str, Any]], peopl
             # A decline or a haggle: the line's move of that thing is the answer, not a second form.
             own = [f for f in own if f not in about]
     found.extend(own)
+    found = _one_transaction(found, report)
     report["candidates"] = [{k: v for k, v in f.items() if k != "clause"} for f in found]
     report["purse_units"] = int(purse_units or 0)
     out: list[dict[str, Any]] = []

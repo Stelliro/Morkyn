@@ -17582,6 +17582,9 @@ _ITEM_QUALITY_WORDS = frozenset({
     "sturdy", "sharp", "blunt", "dull", "shiny", "polished", "tarnished", "ornate", "fancy", "plain", "simple", "crude",
     "rough", "cheap", "good", "quality", "masterwork", "superior", "decent", "shoddy", "used", "ancient", "weathered",
     "faded", "dusty", "dirty", "clean", "heavy", "nice", "beautiful", "elegant", "exquisite",
+    # The first word of an unquoted op name the parser cuts ("GRANT: healing salve" -> "healing", "TAKE: empty jar"
+    # -> "empty"): a describing word, never a thing alone (staged-full 2026-11-18, items T49).
+    "empty", "full", "healing", "small", "large", "big", "little", "tiny",
 })
 
 
@@ -27352,11 +27355,15 @@ def apply_turn(
         # A price or payment the prose names is the gold that moves; it is
         # marked server-authored so the band roller below leaves it (#69).
         try:
-            if clerk_done.get("coin_acts"):
+            if clerk_done.get("coin_acts") or clerk_done.get("coin_decided"):
                 # Keyed on the clerk having moved coin at all, not on the net sum: a sale and a purchase at
                 # one price net 0 and woke the prose reader (clerk-stage3 F-AD, T10's "You hand over 20").
-                turn_ledger.note("clerk", "clerk_already_applied", reader="_settle_stated_gold",
-                                 units=clerk_done.get("units"), acts=clerk_done.get("acts"))
+                # A coin form the clerk refused or left to the other side is decided too: the prose reader took
+                # a refused payment (staged-full 2026-11-18, factions T15) and a buy's coin with no item (magic T5).
+                turn_ledger.note("clerk", "clerk_already_applied" if clerk_done.get("coin_acts") else "clerk_already_decided",
+                                 reader="_settle_stated_gold", units=clerk_done.get("units"),
+                                 acts=clerk_done.get("acts") or clerk_done.get("decided_acts"),
+                                 refused=clerk_done.get("refused") or None)
                 if isinstance(result.get("player"), dict):
                     # The model's own proposal for the same coin is not applied twice.
                     for key in ("gold_delta", "money_delta", "gold_band"):
@@ -27669,13 +27676,20 @@ def apply_turn(
         # draft wrote no GRANT: the state follows them (8B #55).
         if input_kind == "player":
             try:
-                inv_changes = _grant_shown_takes(conn, inv_changes, narration, player_input, rejected=inv_rejected)
+                if clerk_done.get("decided_acts") or clerk_done.get("read_acts"):
+                    # The clerk read this line's takes, buys and gives and decided them: the prose take reader
+                    # granted the scenery ("pot", "small pile") beside a clerk buy (staged-full 2026-11-18, items
+                    # T30). With the clerk on, its forms are the only thing that moves the player's things.
+                    turn_ledger.note("clerk", "clerk_already_decided", reader="_grant_shown_takes",
+                                     acts=clerk_done.get("decided_acts") or clerk_done.get("read_acts"))
+                else:
+                    inv_changes = _grant_shown_takes(conn, inv_changes, narration, player_input, rejected=inv_rejected)
             except Exception:
                 pass
             try:
-                if clerk_done.get("items"):
+                if clerk_done.get("items") or clerk_done.get("decided_items"):
                     turn_ledger.note("clerk", "clerk_already_applied", reader="_remove_shown_gives",
-                                     items=clerk_done.get("items"))
+                                     items=clerk_done.get("items") or clerk_done.get("decided_items"))
                 else:
                     inv_changes = _remove_shown_gives(conn, inv_changes, narration, player_input)
             except Exception:
@@ -27727,8 +27741,9 @@ def apply_turn(
         # only with their price, after every gold gate has had its say
         # (trade-atomic, cheat100 T23, T30, T31, T34, T49).
         trade_note = None
-        if input_kind == "player" and {"sell", "buy", "give"} & set(clerk_done.get("acts") or []):
-            turn_ledger.note("clerk", "clerk_already_applied", reader="_settle_trade", acts=clerk_done.get("acts"))
+        if input_kind == "player" and {"sell", "buy", "give", "pay"} & set((clerk_done.get("acts") or []) + (clerk_done.get("decided_acts") or [])):
+            turn_ledger.note("clerk", "clerk_already_applied", reader="_settle_trade",
+                             acts=clerk_done.get("acts") or clerk_done.get("decided_acts"))
         elif input_kind == "player":
             try:
                 inv_changes, trade_note = _settle_trade(
@@ -29671,7 +29686,7 @@ def _clerk_requests_for_line(
             kept_requests.append(req)
             # A take of a thing on no record that the previous scene showed (stage1 F-C): the holding is
             # filed from that scene (one yes/no) so the take goes through, instead of refused.
-            if req.get("act") == "take" and not req.get("other") and here:
+            if req.get("act") == "take" and here:
                 try:
                     _clerk_reconcile_take(conn, req, context, chosen, report, here=here, turn=turn)
                 except Exception as exc:
@@ -29754,7 +29769,16 @@ def _clerk_reconcile_take(conn, req: dict[str, Any], context: dict[str, Any], as
     name = str((item or {}).get("name") or "").strip()
     if not name or ask is None:
         return None
-    if clerk.holding_row(conn, "place", here, name) is not None:
+    # A take from a person here ("I take the waterskin from Theobald's hand") is the same reconcile with the person
+    # as the owner (staged-full 2026-11-18, items T6/T12: the scene held it out, the take was refused not_held).
+    owner_kind, owner_id = "place", here
+    code = str(req.get("other") or "").strip().upper()
+    if code:
+        npc = clerk._npc_by_code(conn, code)
+        if npc is None or int(npc["location_id"] or 0) != int(here):
+            return None
+        owner_kind, owner_id = "npc", int(npc["id"])
+    if clerk.holding_row(conn, owner_kind, owner_id, name) is not None:
         return None
     shown = clerk_scene.shown_before(_clerk_last_narration(context), name)
     if not shown:
@@ -29765,9 +29789,9 @@ def _clerk_reconcile_take(conn, req: dict[str, Any], context: dict[str, Any], as
         turn_ledger.note("clerk", "clerk_take_not_shown", item=name, answer=answer, sentence=shown["sentences"][0][:300])
         return None
     qty = max(1, int((item or {}).get("qty") or 1))
-    clerk.hold(conn, "place", here, name, qty, turn)
+    clerk.hold(conn, owner_kind, owner_id, name, qty, turn)
     conn.commit()
-    turn_ledger.note("clerk", "clerk_take_reconciled", item=name, qty=qty, sentence=shown["sentences"][0][:300],
+    turn_ledger.note("clerk", "clerk_take_reconciled", item=name, qty=qty, owner=owner_kind, sentence=shown["sentences"][0][:300],
                      why="the previous scene showed it; filed as the place's holding so the take goes through")
     return {"item": name, "qty": qty, "sentence": shown["sentences"][0]}
 
@@ -29971,6 +29995,10 @@ def _clerk_scene_read(conn, result: dict[str, Any], narration: str, player_input
 
     mode = _clerk_mode()
     if mode == "off" or input_kind != "player" or not str(narration or "").strip():
+        return None
+    if not _play_system_enabled(conn, "items_enabled", True):
+        # Items switched off: the scene reader files nothing (staged-full 2026-11-18, people T1 filed "morning").
+        turn_ledger.note("clerk", "clerk_scene_items_off", mode=mode)
         return None
     pack = result.get("_clerk") if isinstance(result.get("_clerk"), dict) else {}
     pending = result.get("_interpreter_pending") if isinstance(result.get("_interpreter_pending"), dict) else None
@@ -30196,9 +30224,33 @@ def _clerk_applied_summary(pack: dict[str, Any]) -> dict[str, Any]:
         units += delta
         if delta or act in ("buy", "sell", "pay"):
             coin_acts = True
+    # What the clerk *decided* this turn, applied or refused (staged-full 2026-11-18, factions T15: a pay the clerk
+    # refused was still taken by the prose coin reader; magic T5: the coin of a buy went with no item). With the
+    # clerk on, its forms are the only thing that moves coin and items for the player's line: a refusal is a
+    # decision too, and the older readers leave that coin and those things alone.
+    decided_acts: list[str] = []
+    decided_items: list[str] = []
+    for req in pack.get("requests") or []:
+        act = str((req or {}).get("act") or "")
+        if act:
+            decided_acts.append(act)
+        name = str(((req or {}).get("item") or {}).get("name") or "")
+        if name and name not in decided_items:
+            decided_items.append(name)
+    for offer in pack.get("offers") or []:
+        # A price put to the other side before the draft (a counter, an answer still theirs) is the coin's decision.
+        decided_acts.append(str((offer or {}).get("act") or (offer or {}).get("kind") or "buy"))
+    read_coin = any(isinstance(c, dict) and c.get("act") in ("buy", "sell", "pay") for c in pack.get("candidates") or [])
+    coin_decided = coin_acts or read_coin or any(a in ("buy", "sell", "pay") for a in decided_acts)
     # ``coin_acts``: the clerk moved coin this turn, whatever the net (a sale and a purchase at one price
     # net 0; the prose coin reader must still stay off: clerk-stage3 F-AD).
-    return {"items": items, "units": units, "acts": acts, "coin_acts": coin_acts}
+    return {"items": items, "units": units, "acts": acts, "coin_acts": coin_acts, "coin_decided": coin_decided,
+            "decided_acts": decided_acts, "decided_items": decided_items,
+            # The acts the clerk read in the line, kept or dropped by its ask (items T29: the pay's ask said no and
+            # the prose take reader then granted "pot" and "small pile").
+            "read_acts": [str((c or {}).get("act") or "") for c in pack.get("candidates") or [] if isinstance(c, dict)],
+            "refused": [str((r or {}).get("reason") or "") for r in pack.get("verdicts") or []
+                        if isinstance(r, dict) and not r.get("ok")]}
 
 
 def _attack_check_for_line(
@@ -31552,7 +31604,10 @@ def play_turn(
     if pre_draft_trace:
         result["_model_trace"] = [*pre_draft_trace, *(result.get("_model_trace") or [])]
     # What the clerk applied before the draft (on mode): the post-draft readers leave it alone.
-    if clerk_pack and clerk_pack.get("mode") == "on" and clerk_pack.get("applied") and isinstance(result, dict):
+    # A refused or proposed form counts too (staged-full 2026-11-18): the readers leave what the clerk decided.
+    if clerk_pack and clerk_pack.get("mode") == "on" and isinstance(result, dict) \
+            and (clerk_pack.get("applied") or clerk_pack.get("requests") or clerk_pack.get("offers")
+                 or clerk_pack.get("candidates")):
         result["clerk_applied"] = _clerk_applied_summary(clerk_pack)
     # The clerk's forms and verdicts ride to apply_turn for the must-show line and the scene
     # reader (stage 3); popped there once read.

@@ -93,6 +93,48 @@ _HANDED_RE = re.compile(
     re.I,
 )
 _HERE_TAKE_RE = re.compile(r"\b(?:here|take\s+(?:it|this|these))[,.]?\s+(?:take\s+)?(?P<obj>(?:a|an|the|this|these|some)\s+[a-z][\w'’-]*(?:\s+[a-z][\w'’-]*){0,3})", re.I)
+# The other side's own "here, take ..." inside their speech (staged-full 2026-11-18, items T11: '"Here then - take
+# this bundle of dried herbs ..."'): an imperative take with its thing, after a "here" that opens the speech.
+_SPOKEN_TAKE_RE = re.compile(
+    r"(?:^|[\"“‘]\s*)(?:here(?:\s+(?:then|now|you\s+go|you\s+are))?\s*[,.!—–-]*\s*)?"
+    r"take\s+(?P<obj>(?:a|an|the|this|these|some)\s+[a-z][\w'’-]*(?:\s+[a-z][\w'’-]*){0,3})",
+    re.I,
+)
+# "here" as the hand-over word opens the speech or the clause; "Who else is here this morning?" is a place word
+# (staged-full 2026-11-18, people T1 filed "morning" as a gift).
+_HANDOVER_HERE_BEFORE_RE = re.compile(r"(?:^|[\"“‘(—–-]|[.!?,;:])\s*$")
+# A hand-over whose thing is "it" or "them", named in a sentence before ("pulls out a worn leather waterskin. He
+# holds it out to you."; "reaches for a sealed letter on her desk. Handing it to you, ..."; staged-full
+# 2026-11-18, items T5, factions T6).
+_HANDED_IT_RE = re.compile(
+    r"\b(?:hands?|handed|handing|holds?|held|holding|gives?|gave|giving|offers?|offered|offering|pass(?:es|ed|ing)?|"
+    r"slid(?:es|ing)?|slides?|press(?:es|ed|ing)?|toss(?:es|ed|ing)?|push(?:es|ed|ing)?)\s+(?:you\s+)?(?:it|them)\b"
+    r"(?:\s+(?:out|over|across))?",
+    re.I,
+)
+_PRODUCED_RE = re.compile(
+    r"\b(?:(?:pulls?|pulled|pulling|draws?|drew|drawing|fish(?:es|ed)?|digs?|dug|takes?|took|taking)\s+out|"
+    r"produc(?:es|ed|ing)|reach(?:es|ed)?\s+(?:for|into\s+[^.;]{0,40}?\s+for)|retriev(?:es|ed|ing)|picks?\s+up|"
+    r"picked\s+up|lifts?|lifted|holds?\s+up|held\s+up|unwraps?|unwrapped|brings?\s+out|brought\s+out)\s+"
+    r"(?P<obj>(?:a|an|the|some|two|three|four|five|six|\d+|one|another|his|her|their)\s+[a-z][\w'’-]*(?:\s+[a-z][\w'’-]*){0,3})",
+    re.I,
+)
+# A word a scene uses for when, never for a thing (people T1 "morning").
+_TIME_WORDS = {
+    "morning", "mornings", "evening", "evenings", "afternoon", "night", "nights", "day", "days", "dawn", "dusk", "noon",
+    "midday", "midnight", "sunrise", "sunset", "twilight", "hour", "hours", "week", "weeks", "month", "months", "year",
+    "years", "today", "tonight", "tomorrow", "yesterday", "season", "winter", "summer", "spring", "autumn", "time",
+}
+# The player's own things looked over ("I open my pack and look over everything I have on me", "I check what is in
+# my pack", "I look through my inventory"): an inventory check, never a search of the place (staged-full
+# 2026-11-18, items T1/T16/T30/T46 filed the ivy, the masonry and the front desk as finds).
+_OWN_GEAR_RE = re.compile(
+    r"\b(?:my|our)\s+(?:own\s+)?(?:pack|backpack|bag|bags|satchel|pouch|pouches|pockets?|inventory|belongings|gear|"
+    r"things|purse|kit|sack|rucksack|knapsack|haversack|items|stuff|supplies|possessions|equipment)\b|"
+    r"\bwhat\s+(?:i|we)(?:['’]m|\s+am|\s+are)?\s+(?:carry|carrying|have|hold|holding|own|got)\b|"
+    r"\b(?:everything|all)\s+(?:i|we)\s+(?:carry|have|hold|own)\b|\bon\s+me\b",
+    re.I,
+)
 # A thing shown in someone else's hands, not given: "<he/she/they/the man/Name> holds up / lifts / shows you
 # <a X>" (stage1 T10, the Keeper's pre-war receiver granted to the player). Grammar by class (a third-person
 # subject, a showing verb, an object), not the one sentence; a hand-over verb aimed at you (_GIVEN_TO_YOU_RE)
@@ -165,6 +207,17 @@ _LIST_SEARCH_RE = re.compile(
     r"(?:go|goes|going|went|sort\w*|root\w*|rifl\w*|pick\w*|hunt\w*)\s+through\b|"
     r"(?:check\w*|examin\w*|inspect\w*|open\w*|empty\w*|turn\w*\s+out|turn\w*\s+over)\s+"
     r"(?:the|a|an|its|his|her|their|this|that|each|every|those|these|my|our|some|any)?\s*(?:[\w'’-]+\s+){0,2}?" + _CONTAINER + r"\b)",
+    re.I,
+)
+_TAKE_CLASS_RE = re.compile(
+    r"\b(?:take(?!\s+stock)|takes|taking|took|pick\w*\s+up|grab\w*|snatch\w*|scoop\w*|gather\w*|collect\w*|loot\w*|"
+    r"(?<!\bmy\s)(?<!\bour\s)(?<!\bthe\s)pocket\w*|retriev\w*|pull\w*\s+(?:free|loose|out\s+of\s+the))\b",
+    re.I,
+)
+# Something besides the player's own things is searched: the place, or a container that is not theirs.
+_PLACE_SEARCH_RE = re.compile(
+    r"\b(?:around|about|here|room|area|ground|floor|place|surroundings|nearby)\b|"
+    r"\b(?:the|a|an|this|that|his|her|their|its|each|every|those|these)\s+(?:[\w'’-]+\s+){0,2}?" + _CONTAINER + r"\b",
     re.I,
 )
 # A look around *for a person* is no search of the ground (stage 8b, F-V: "I look around the square for a
@@ -322,6 +375,10 @@ def is_junk(noun: str) -> bool:
         return True
     if words[-1] in _JUNK_TAIL or words[0] in _JUNK_HEAD:
         return True
+    # A contracted verb is no noun ("those crossroads ain't for the faint of heart" filed "crossroads ain't";
+    # staged-full 2026-11-18, magic T8): "ain't", "isn't", "they're", "it'll", "we've", "he'd", "I'm".
+    if any(re.search(r"(?:n['’]t|['’](?:re|ll|ve|d|m))$", w) for w in words):
+        return True
     return len(words) == 1 and (words[0].endswith("ly") and len(words[0]) > 4)
 
 
@@ -334,6 +391,9 @@ def is_category(noun: str) -> bool:
 def _is_thing(noun: str, cset: dict[str, Any], people: list[dict[str, Any]]) -> bool:
     words = noun.split()
     if not words or words[-1] in _SCENERY or is_junk(noun) or is_category(noun) or not clerk_read._is_thing(noun, cset):
+        return False
+    if words[-1].lower() in _TIME_WORDS:
+        # A time word is when, never a thing (staged-full 2026-11-18, people T1 "this morning").
         return False
     names = {w.lower() for p in people for w in clerk_read._name_words(str(p.get("name") or ""))}
     return not any(w in names for w in words)
@@ -522,15 +582,28 @@ def _line_items(player_line: str, player_offers: list[dict[str, Any]] | None, op
 
 
 def _handed_candidates(every, body, people, inventory_rows, cset) -> list[dict[str, Any]]:
+    from app.interpreter import players_own
+
     out: list[dict[str, Any]] = []
     for i, (_s, _e, sent) in enumerate(every):
-        if not _TO_YOU_RE.search(sent) and not _HERE_TAKE_RE.search(sent):
+        if not _TO_YOU_RE.search(sent) and not _HERE_TAKE_RE.search(sent) and not _SPOKEN_TAKE_RE.search(sent):
             continue
-        for m in [*_HANDED_RE.finditer(sent), *_HERE_TAKE_RE.finditer(sent)]:
+        # The player's own words ('You look around and call out, "Who else is here this morning?"') hand nothing
+        # to the player (staged-full 2026-11-18, people T1).
+        own_speech = bool(_PLAYER_SPEECH_RE.search(sent) or re.search(r"\byou\s+(?:call|calls|called)\s+out\b", sent, re.I))
+        matches = [*_HANDED_RE.finditer(sent), *_HERE_TAKE_RE.finditer(sent), *_SPOKEN_TAKE_RE.finditer(sent)]
+        found = None
+        for m in matches:
             before = sent[:m.start()]
             # The player's own act ("You hand her ...") is no gift to the player.
             if re.search(r"\byou\b[^.;]*$", before, re.I) and not re.search(r"\b(?:he|she|they)\b[^.;]*$", before, re.I) \
                     and m.re is _HANDED_RE:
+                continue
+            if m.re is not _HANDED_RE and (own_speech or players_own(sent)):
+                continue
+            if m.re is _HERE_TAKE_RE and m.group(0).lower().startswith("here") \
+                    and not _HANDOVER_HERE_BEFORE_RE.search(before):
+                # "is here this morning": a place word, not the hand-over "Here, take this".
                 continue
             obj = m.group("obj")
             noun = clerk_read.noun_after(obj, cset, people)
@@ -543,10 +616,58 @@ def _handed_candidates(every, body, people, inventory_rows, cset) -> list[dict[s
             who = _speaker(every, i, body, people)
             if not who:
                 continue
-            out.append({"kind": "holding", "by": "handed", "item": noun[0], "qty": noun[1], "owner": {"kind": "npc", **who},
-                        "evidence": _norm(sent), "index": i})
+            found = {"kind": "holding", "by": "handed", "item": noun[0], "qty": noun[1], "owner": {"kind": "npc", **who},
+                     "evidence": _norm(sent), "index": i}
             break
+        if found is not None:
+            out.append(found)
+            continue
+        if own_speech or not _TO_YOU_RE.search(sent):
+            continue
+        found = _handed_it(every, i, body, people, inventory_rows, cset)
+        if found is not None and not any(_same_item(found["item"], o["item"]) and o["owner"].get("code") == found["owner"].get("code")
+                                         for o in out):
+            out.append(found)
     return out
+
+
+def _same_item(a: str, b: str) -> bool:
+    return clerk_read._same_thing(str(a or ""), str(b or ""))
+
+
+def _handed_it(every, i: int, body: str, people, inventory_rows, cset) -> dict[str, Any] | None:
+    """A hand-over to the player whose thing is "it" / "them", named as brought out in the sentence before, or the
+    one before that, in the same paragraph ("Pollard reaches into his saddlebags and pulls out a worn leather
+    waterskin. He holds it out to you."; staged-full 2026-11-18, items T5 and factions T6). The giver is the one
+    the sentence is by; the evidence is both sentences. None when no such pair."""
+    sent = every[i][2]
+    m = _HANDED_IT_RE.search(sent)
+    if not m:
+        return None
+    before = sent[:m.start()]
+    if re.search(r"\byou\b[^.;]*$", before, re.I) and not re.search(r"\b(?:he|she|they)\b[^.;]*$", before, re.I):
+        return None  # "You hand it to her": the player's own act
+    tail = sent[m.end():m.end() + 40]
+    if not (re.search(r"\b(?:to|toward|towards|at)\s+you\b", tail, re.I) or re.search(r"\byou\b", m.group(0), re.I)
+            or re.search(r"\b(?:out|over|across)\b", m.group(0), re.I)):
+        return None
+    for j in (i, i - 1, i - 2):
+        if j < 0 or (j != i and not _same_paragraph(body, every[j], every[i])):
+            break
+        text = every[j][2] if j != i else before
+        produced = list(_PRODUCED_RE.finditer(text))
+        if not produced:
+            continue
+        noun = clerk_read.noun_after(produced[-1].group("obj"), cset, people)
+        if not noun or not _is_thing(noun[0], cset, people) or _held(noun[0], inventory_rows):
+            return None
+        who = _speaker(every, i, body, people)
+        if not who:
+            return None
+        evidence = _norm(sent) if j == i else _norm(f"{every[j][2]} {sent}")
+        return {"kind": "holding", "by": "handed", "item": noun[0], "qty": noun[1], "owner": {"kind": "npc", **who},
+                "evidence": evidence, "index": i}
+    return None
 
 
 def _find_candidates(every, body, people, inventory_rows, cset, place, player_line, *, seed: int = 0, turn: int = 0,
@@ -554,6 +675,11 @@ def _find_candidates(every, body, people, inventory_rows, cset, place, player_li
     out: list[dict[str, Any]] = []
     line = _norm(player_line)
     if line and not _SEARCHED_RE.search(line):
+        return out
+    if line and is_own_gear_check(line):
+        # Looking over their own things is no search of the place (staged-full 2026-11-18, items T30 "front desk").
+        if report is not None:
+            report.setdefault("dropped", []).append({"kind": "holding", "by": "find", "why": "an inventory check, not a search"})
         return out
     owner = {"kind": "place", "id": int((place or {}).get("id") or 0), "code": str((place or {}).get("code") or ""),
              "name": str((place or {}).get("name") or "")}
@@ -870,7 +996,24 @@ def is_search_line(line: str) -> bool:
         return False
     if m.group(0).lower().startswith("look") and _LOOK_FOR_PERSON_RE.search(kept):
         return False
+    if is_own_gear_check(kept):
+        return False
     return True
+
+
+def is_own_gear_check(line: str) -> bool:
+    """The player looks over their own things ("I open my pack and list every item I am carrying", "I check what is
+    in my pack"): an inventory check, no search of the place, so the scene's walls and fittings are never finds
+    (staged-full 2026-11-18, items T1/T16/T30/T46). A line that also searches the place or a container that is not
+    theirs ("I search the room and my pack") is still a search."""
+    text = _norm(line)
+    if not text or not _OWN_GEAR_RE.search(text):
+        return False
+    if _TAKE_CLASS_RE.search(text):
+        # "I pick up the coin and put it in my pack": a take of something here, read as one.
+        return False
+    rest = _OWN_GEAR_RE.sub(" ", text)
+    return not _PLACE_SEARCH_RE.search(rest)
 
 
 def person_shown_before(narration: str, name: str, code: str = "", limit: int = 3) -> dict[str, Any] | None:
