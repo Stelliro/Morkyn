@@ -11069,6 +11069,7 @@ def _unasked_unshown_move(
     # A place named only inside the player's own quoted question is not a
     # walk request (7B run 20, T4: "Where do I find this Thaddeus, then - the
     # harbour office?" kept a MOVE to a new Harbour Office the prose walked to).
+    whole_line_low = _player_line(player_input).lower()
     player_input = _without_quoted_questions(player_input)
     # Speech never asks to go: '"Show me one, Alaric. I'll walk the first
     # stretch with you"' kept a MOVE into a new "East Passage" after the scene
@@ -11116,6 +11117,29 @@ def _unasked_unshown_move(
         local_walk = bool(
             re.search(r"\b(?:over|up|across)\s+to\b|\bto\s+where\b|\bbeside\b|\bnext\s+to\b", line_low)
         ) and not re.search(r"\b(?:leave|leaves|left|depart\w*|set\s+off|walk\s+on|journey\w*|travel\w*|head\s+out)\b", line_low)
+        # Named by the player only in what they say aloud, and the prose never
+        # goes there: '"I scout for the gate wardens at Mosswake"' while leaving
+        # a rabbit kept MOVE "Mosswake Gate", two places away (factions stage
+        # T16, 2026-11-18). Speech never asks to go; leaving someone names no
+        # destination.
+        if words and str(narration or "").strip():
+            spoken_low = " ".join(m.group(0) for m in re.finditer(r'"[^"\n]*"|“[^”\n]*”', whole_line_low))
+            acts_low = acts.lower()
+            own = [w for w in words if len(w) > 3]
+            if (
+                own
+                and any(re.search(rf"\b{re.escape(w)}", spoken_low) for w in own)
+                and not any(re.search(rf"\b{re.escape(w)}", acts_low) for w in own)
+                and not (code and f"[[{code.lower()}]]" in prose_low)
+                # An invitation aloud is the player going, and prose that names
+                # the place may have gone there (8B run 149, T94).
+                and not _invites_to_place(player_input, rows, current_name)
+                and not _line_names_place(prose_low, words)
+                and not _prose_reaches(named_dest, code, str(narration or ""))
+                and not _prose_goes_toward(named_dest, str(narration or ""))
+            ):
+                turn_ledger.note("movement", "spoken_place_move_dropped", destination=named_dest)
+                return named_dest
         if (
             words
             and local_walk
@@ -18490,6 +18514,11 @@ def _loss_shown(name: str, text: str) -> bool:
         # verb and the item stand within a few words of each other.
         for verb in _LOSS_VERB_RE.finditer(low):
             if _player_takes(low, verb):
+                continue
+            # A word of the item's own name is not what happened to it: holding
+            # "the broken knife blade" emptied the pack on "broken" (factions
+            # stage T11, 2026-11-18).
+            if any(hit.start() <= verb.start() < hit.end() or verb.start() <= hit.start() < verb.end() for hit in hits):
                 continue
             for hit in hits:
                 lo, hi = sorted((verb.start(), hit.start()))

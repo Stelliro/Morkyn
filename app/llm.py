@@ -12418,6 +12418,11 @@ def _repair_entity_names_in_turn(result: dict[str, Any], context: dict[str, Any]
         for old, new in sorted(rename_pairs, key=lambda p: len(p[0]), reverse=True):
             if not old or old == new:
                 continue
+            if re.fullmatch(r"[a-z]+", old) and len(old) <= 4:
+                # A short plain word ("but", "and") is a parse slip, not a label
+                # the prose used for someone: the row is renamed, the prose is
+                # left alone (factions stage T2: every "but" became "Wulfstan").
+                continue
             # 1) Agent uses: "Name stands/leans/says..."
             out = re.sub(
                 rf"(?<![\w]){re.escape(old)}(?=\s+(?:stands?|leans?|says?|asks?|watches?|"

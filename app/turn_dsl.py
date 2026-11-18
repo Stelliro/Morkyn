@@ -1124,6 +1124,21 @@ def is_slot_token(value: Any) -> bool:
 _LABEL_SHAPE_RE = re.compile(r"(?:^|[\s\"'])[A-Za-z_]{2,}\s*[=:]|^[\s\"']*[=:]")
 
 
+def _is_flag_overflow(entry: dict[str, Any], word: str) -> bool:
+    """True when a lower-case bare word sits after the line's first part label:
+    it is the tail of that part's value ('ATTITUDE businesslike but not
+    unfriendly'), never the op's own name, which comes first or is capitalised."""
+    word = str(word or "").strip()
+    flags = entry.get("flags") or {}
+    raw = str(entry.get("raw") or "")
+    if not word or not flags or word[:1].isupper():
+        return False
+    body = raw.split(":", 1)[1] if ":" in raw else raw
+    starts = [m.start() for key in flags for m in [re.search(rf"\b{re.escape(key)}\b", body)] if m]
+    at = re.search(rf"(?<![\w]){re.escape(word.split()[0])}(?![\w])", body)
+    return bool(starts and at and at.start() > min(starts))
+
+
 def _no_value(entry: dict[str, Any], what: str) -> None:
     """The op's identity (a name, a title) is missing. When the line held a field
     label or a pair sign where the value goes ('EVENT: title=', 'NPC_NEW:
@@ -1292,6 +1307,15 @@ def _apply_op(turn: dict[str, Any], entry: dict[str, Any]) -> None:
     elif op == "NPC_NEW":
         positional = _classify_npc_args(args)
         name = flags.get("NAME") or positional["name"]
+        if not flags.get("NAME") and name and _is_flag_overflow(entry, name):
+            # 'ROLE porter, ATTITUDE businesslike but not unfriendly' (factions
+            # stage T2, 2026-11-18): the words left over after a one-word part
+            # are the rest of that part, not a person called "but".
+            from app import turn_ledger
+
+            turn_ledger.note("ops", "npc_name_from_flag_overflow", word=name[:40], line=str(entry.get("raw") or "")[:160])
+            name = ""
+            positional["role"] = ""
         if flags.get("NAME") and not positional["role"] and positional["name"][:1].islower():
             # "NAME Bo baker LOC L1": the bare words after the name are the job.
             positional["role"] = positional["name"]
