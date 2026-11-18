@@ -32,6 +32,7 @@ from collections import deque
 from typing import Any, Iterable
 
 from app import town_grid as tg
+from app import turn_ledger
 from app import venues
 
 POSITION_KEY = "town_position"
@@ -947,6 +948,61 @@ def enter_town(conn, chart: dict[str, Any], came_from: tuple[int, int] | None, *
         if not stays:
             conn.execute("UPDATE player SET current_location_id = ? WHERE id = 1", (settle,))
     return pos
+
+
+# How far (world cells) a typed plot code walks the player to its door in one
+# turn: the story walk's own budget (tile_world.STEP_BUDGET).
+ARRIVE_REACH = 4
+
+
+def arrive_at_plot(conn, plot_ref: str, *, turn: int = 0) -> dict[str, Any] | None:
+    """Walk the player to a town plot's door for a typed code (Stell, 2026-11-18). Returns the position, or None.
+
+    staged run 2026-11-18, map T16-T18 and factions T18: "go to #L3" from
+    outside the town (or from the town's row with no town position) landed at
+    the town or nowhere, because a plot is entered only from its frontage
+    tile and nothing put the player there. Within one turn's walk of the
+    plot's cell, the marker goes to that cell, the position to the plot's
+    door, and the town's row is made; the venue gate then decides on the hours.
+    Farther away nothing moves here, and the gate's redirect to the town stands.
+    """
+    chart = world_chart(conn)
+    if chart is None:
+        return None
+    found = locate_plot(conn, chart, plot_ref)
+    if found is None:
+        return None
+    city, cell, town, plot = found
+    front = plot.get("f")
+    if not front:
+        return None
+    cx, cy = int(cell["x"]), int(cell["y"])
+    here = player_cell(chart)
+    pos = get_position(conn)
+    in_city = bool(pos) and str(pos.get("city_id") or "") == str(city.get("id") or "")
+    near = any(max(abs(int(c["x"]) - here[0]), abs(int(c["y"]) - here[1])) <= ARRIVE_REACH
+               for c in tg._city_cells(city).values())
+    if not (in_city or near):
+        turn_ledger.note("town", "plot_door_too_far", plot=str(plot_ref), at=list(here))
+        return None
+    side = int(town["side"])
+    i = int(front[1]) * side + int(front[0])
+    new_pos = _make_position(chart, city, cx, cy, town, i)
+    new_pos["plot"] = str(plot_ref)
+    _set_marker(conn, chart, cx, cy)
+    write_position(conn, new_pos)
+    roads, read = _sight(town, [i])
+    tg.record_seen(conn, str(chart.get("id") or ""), cx, cy, side, road_tiles=sorted(roads),
+                   plot_ns=sorted(read | {int(plot["n"])}), turn=turn)
+    settlement_row(conn, city, create=True)
+    return new_pos
+
+
+def mark_inside(conn, plot_ref: str) -> None:
+    """The player went through the door of the plot they stand at."""
+    pos = get_position(conn)
+    if pos and str(pos.get("plot") or "") == str(plot_ref):
+        write_position(conn, dict(pos, inside=str(plot_ref)))
 
 
 def sync_after_world_move(conn, chart: dict[str, Any] | None, came_from: tuple[int, int], *,
@@ -2315,6 +2371,42 @@ def resolve_town_movement(conn, result: dict[str, Any], player_input: str, *, in
             rep["refused"] = "venue_closed"
         return rep
 
+    # The player's own typed place code is the turn's destination (Stell,
+    # 2026-11-18: "go straight into the shop"). staged run 2026-11-18, magic T6:
+    # "I go to #L1 and ask @B" from the town's grid ended town_stay, so the
+    # legacy rule that follows a typed code never ran. A plot of this town is
+    # walked to and entered here; any other place is world travel for the
+    # legacy rules, with no town walk of this turn's plan left to apply.
+    typed_code = str(result.get("_place_by_typed_code") or "").strip().upper()
+    if typed_code:
+        typed_rows = conn.execute("SELECT id, code, name, parent_id, kind FROM locations ORDER BY id").fetchall()
+        trow = conn.execute("SELECT * FROM locations WHERE code = ? COLLATE NOCASE", (typed_code,)).fetchone()
+        if trow is not None and int(trow["id"]) != int(current.get("id") or 0) and \
+                int(trow["id"]) not in W._places_denied_in(typed_rows, player_input):
+            trow = dict(trow)
+            tplot = str(trow.get("plot_id") or "")
+            own_town = not tplot and str(trow.get("city_id") or "") == str(city.get("id") or "") and \
+                bool(str(trow.get("settlement_size") or ""))
+            if tplot and tplot == str(pos.get("inside") or ""):
+                pass
+            elif tplot:
+                new_plan = plan_to_plot(conn, chart, pos, tplot, enter=True, rule="town_enter")
+                if new_plan is not None:
+                    town_turn["plan"] = new_plan
+                    clear_moves()
+                    if new_plan.get("enter"):
+                        player_patch["move_to_location"] = str(trow.get("name") or "")[:120]
+                    rep = report_for(new_plan, "repaired")
+                    rep["code"] = typed_code
+                    turn_ledger.note("movement", "player_code_travel", code=typed_code,
+                                     destination=str(trow.get("name") or ""), how="town_plot")
+                    return rep
+                town_turn["plan"] = None
+                return None
+            elif not own_town:
+                town_turn["plan"] = None
+                return None
+
     dropped = _strip_unplotted_buildings(conn, chart, view, result)
 
     if plan and plan.get("kind") in ("walk", "enter", "exit", "leave"):
@@ -2686,10 +2778,20 @@ def story_walk_skips(conn, movement_report: dict[str, Any] | None, town_report: 
     """
     if town_report and town_report.get("left"):
         return True
-    if not get_position(conn):
+    pos = get_position(conn)
+    if not pos:
         return False
     rule = str((movement_report or {}).get("rule") or "")
-    return rule.startswith("town_") or bool(town_report and town_report.get("rule"))
+    if rule.startswith("town_") or bool(town_report and town_report.get("rule")):
+        return True
+    # The player stands in this town on its grid, at its own row or one of its
+    # plots (a typed plot code just walked them to the door, arrive_at_plot):
+    # a story walk toward the town's anchor would take the marker off the cell
+    # the position is on (staged run 2026-11-18, map T16: two tiles short).
+    here = _current_location(conn) or {}
+    return bool(here) and str(here.get("city_id") or "") == str(pos.get("city_id") or "") and (
+        bool(str(here.get("plot_id") or "")) or bool(str(here.get("settlement_size") or ""))
+    )
 
 
 # ---------------------------------------------------------------------------

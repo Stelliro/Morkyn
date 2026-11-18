@@ -11566,6 +11566,10 @@ def _player_code_travel(result: dict[str, Any], player_patch: dict[str, Any], ro
     parent_id = int(venues._field(row, "parent_id", 0) or 0)
     if parent_id:
         player_patch["_enter_via"] = parent_id
+    # A town plot's door is a tile (venue_entry_check): _apply_player walks
+    # the player there first (town_moves.arrive_at_plot, staged run
+    # 2026-11-18, map T16-T18).
+    player_patch["_typed_code"] = code
     turn_ledger.note("movement", "player_code_travel", code=code, destination=name, replaced=replaced)
     report = {"status": "repaired", "rule": "player_code", "from": current_code, "destination": name, "code": code}
     if replaced:
@@ -20236,6 +20240,7 @@ def _apply_player(conn, player_patch: dict[str, Any]) -> None:
     move_to = player_patch.get("move_to_location") or player_patch.get("move_to_location_code")
     venue_note: dict[str, Any] | None = None
     via = int(player_patch.pop("_enter_via", 0) or 0)
+    typed_code = str(player_patch.pop("_typed_code", "") or "").upper()
     turn_line = player_patch.pop("_turn_line", None)
     left_for = player_patch.pop("_left_for", None)
     if move_to:
@@ -20256,7 +20261,31 @@ def _apply_player(conn, player_patch: dict[str, Any]) -> None:
             dest_row = _location_row(conn, int(location_id or 0))
             if dest_row is not None and int(venues._field(dest_row, "parent_id", 0) or 0) == anchor:
                 via = anchor
+        # The player's typed code for a town plot: the walk ends at its door,
+        # and the gate below decides on the hours (Stell, 2026-11-18; staged
+        # run map T16-T18, factions T18: redirected to the town or refused).
+        plot_ref = ""
+        if typed_code and location_id and int(location_id) != previous_location_id:
+            dest_row = _location_row(conn, int(location_id))
+            if dest_row is not None and str(venues._field(dest_row, "code", "") or "").upper() == typed_code:
+                plot_ref = str(venues._field(dest_row, "plot_id", "") or "")
+        if plot_ref:
+            try:
+                from app.town_moves import arrive_at_plot
+
+                arrive_at_plot(conn, plot_ref, turn=_turn_value(conn))
+            except Exception as exc:
+                turn_ledger.note("movement", "plot_door_walk_failed", plot=plot_ref,
+                                 error=f"{type(exc).__name__}: {exc}"[:160])
         gate = gate_venue_move(conn, previous_location_id, location_id, via=via)
+        if plot_ref and int(gate["location_id"] or 0) == int(location_id or 0):
+            try:
+                from app.town_moves import mark_inside
+
+                mark_inside(conn, plot_ref)
+            except Exception as exc:
+                turn_ledger.note("movement", "plot_inside_failed", plot=plot_ref,
+                                 error=f"{type(exc).__name__}: {exc}"[:160])
         minted = int(location_id or 0) if top_before and int(location_id or 0) > top_before else 0
         location_id = int(gate["location_id"] or previous_location_id)
         venue_note = gate.get("note")
