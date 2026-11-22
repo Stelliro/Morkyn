@@ -2054,12 +2054,20 @@ _DONE_WORDS_RE = re.compile(
 
 
 _NOT_YET_BEFORE_RE = re.compile(r"\b(?:to|will|shall|can|could|would|must|might|(?:i|you|we|he|she|they)['’]ll)\s+$", re.I)
+# A done word used as a noun names the work, it does not show it done: "It will
+# come in handy for the repairs ahead" finished and paid "Repair gear" on a turn
+# the player took an apple (staged full5, items T13). After an article or a
+# possessive the word is the thing ("the repairs", "your delivery").
+_NOUN_BEFORE_RE = re.compile(r"\b(?:the|a|an|its|their|our|your|my|these|those|any|some|more|no)\s+$", re.I)
 
 
 def _shows_result(text: str) -> bool:
     """A result word that is not a purpose or a promise: "to find the damaged ship" finds nothing (7B run 29, T5)."""
     text = str(text or "")
-    return any(not _NOT_YET_BEFORE_RE.search(text[: m.start()]) for m in _DONE_WORDS_RE.finditer(text))
+    return any(
+        not _NOT_YET_BEFORE_RE.search(text[: m.start()]) and not _NOUN_BEFORE_RE.search(text[: m.start()])
+        for m in _DONE_WORDS_RE.finditer(text)
+    )
 
 
 def _intent_only(evidence: str) -> bool:
@@ -3206,12 +3214,38 @@ def agreed_job_units(narration: str, player_input: str = "") -> tuple[int | None
         span = match.group(1) or match.group(2) or ""
         if _echoes(span, own):
             continue
-        for value in offered_pay_units(span):
-            if value not in offered:
-                offered.append(value)
+        for sentence in _SENTENCE_SPLIT.split(span):
+            if asks_a_price(sentence):
+                if offered_pay_units(sentence):
+                    from app import turn_ledger
+
+                    turn_ledger.note("quest", "asked_price_not_job_pay", sentence=sentence[:200])
+                continue
+            for value in offered_pay_units(sentence):
+                if value not in offered:
+                    offered.append(value)
     if len(offered) == 1:
         return offered[0], "giver_terms"
     return None, ""
+
+
+# The speaker naming what the player is to pay them: an asking price for goods
+# or a service. "I'm asking 8 gold pieces for it" for a belt knife was written
+# onto an open job as its agreed pay (staged full5, factions T8).
+_ASKS_PRICE_RE = re.compile(
+    r"\b(?:(?:i['’]m|i\s+am|we['’]re|we\s+are)\s+asking|asking\s+price|asks?\s+(?:only\s+|just\s+)?(?:\d|a\b|an\b|one\b)|"
+    r"charg(?:e|es|ing)|cost(?:s)?|sell(?:s|ing)?|price\s+is|that['’]ll\s+(?:be|run\s+you)|"
+    r"yours\s+for|going\s+(?:for|rate)|for\s+sale|i\s+(?:want|need|take|accept)\s+(?:only\s+)?(?:\d+|a|an|one|two|three|"
+    r"four|five|six|seven|eight|nine|ten|twenty|fifty|a\s+hundred))\b",
+    re.I,
+)
+
+
+def asks_a_price(sentence: str) -> bool:
+    """The sentence asks the player for a sum (a price for goods or a service), not a sum paid to them for work."""
+    text = str(sentence or "")
+    return bool(_ASKS_PRICE_RE.search(text)) and not _PAYS_THE_PLAYER_RE.search(text) and not re.search(
+        r"\b(?:pay|give)\s+you\b", text, re.I)
 
 
 def _named_in(text: str, npc: dict[str, Any] | None) -> bool:

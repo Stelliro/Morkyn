@@ -752,6 +752,11 @@ def is_plausible_place_name(name: str) -> bool:
     words = n.split()
     if len(words) > 6:
         return False
+    # A pointer, not a name: "these marshes" from "the hidden paths through these marshes" was filed as a place
+    # "These Marshes" for a job's step (staged full5, magic T5). "This town", "that inn" point at somewhere the
+    # speaker means; they name nothing the map can hold.
+    if words[0].lower() in {"this", "that", "these", "those", "yonder"}:
+        return False
     # Entity codes are not toponyms. L1/I2/E3 name rows; A..ZZ name NPCs. The
     # person check has refused these for a while; places never did, so a bare
     # code that survived humanize_place_name became a row on the player's map.
@@ -11787,6 +11792,97 @@ def _note_claims_unasked_player_act(content: str, player_input: str) -> bool:
     base = _IRREGULAR_PAST.get(verb) or re.sub(r"(?:ied|ed|es|s|ing)$", "", verb) or verb
     stem = base[:4] if len(base) > 4 else base
     return not re.search(rf"\b{re.escape(stem)}", own)
+
+
+# A number the engine owns, stated in a model note: "You are now at 15/20 mana" beside the save's 16/18 (staged
+# full5, magic T15). Pools, health and the purse are the engine's to record; the note can only be wrong or stale.
+_POOL_WORDS = r"(?:mana|health|hp|hit\s+points|stamina|energy|focus|essence|wounds?)"
+_ENGINE_NUMBER_NOTE_RE = re.compile(
+    r"\b\d+\s*(?:/|out\s+of|of)\s*\d+\s*(?:points?\s+of\s+)?" + _POOL_WORDS + r"\b"
+    r"|\b" + _POOL_WORDS + r"\b\W{0,3}(?:\w+\W+){0,3}?\d+\s*(?:/|out\s+of)\s*\d+"
+    r"|\b(?:gain(?:s|ed)?|lost|lose(?:s)?|regain(?:s|ed)?|recover(?:s|ed)?|restor(?:es|ed)|spen[dt]s?|at)\s+\d+\s+"
+    + _POOL_WORDS + r"\b",
+    re.I,
+)
+# A death claimed of someone: "Drowned toll warden during escape attempt" while the warden stood at 18/21 (magic
+# T13). The verb before the person, or the state after them.
+_DEATH_VERB = r"(?:kill(?:s|ed)?|drown(?:s|ed)?|sla(?:y|ys|in)|slew|murder(?:s|ed)?|execut(?:es|ed)|behead(?:s|ed))"
+_DEATH_STATE = r"(?:dead|died|dies|drowned|killed|slain|murdered|perishe[sd]|lifeless|a\s+corpse)"
+# A blow landing, claimed in a note on a turn the engine resolved the player's attack as a miss: "You attacked toll
+# warden Stunned, knocking him into a well" (magic T12).
+_BLOW_LANDED_RE = re.compile(
+    r"\b(?:knock(?:s|ed|ing)?|struck|strikes?|hits?|hitting|wound(?:s|ed|ing)?|injur(?:es|ed|ing)|threw|thrown|throw(?:s|ing)?|"
+    r"push(?:es|ed|ing)?|shov(?:es|ed|ing)|beat(?:s|en)?|best(?:s|ed)|defeat(?:s|ed|ing)?|fell(?:ed)?|floor(?:s|ed)|"
+    r"stun(?:s|ned)|sen[dt]\s+\w+\s+(?:flying|sprawling|reeling)|" + _DEATH_VERB + r")\b",
+    re.I,
+)
+
+
+def _person_words(row: Any) -> list[str]:
+    """How a note may name a person: the full name, a first name of four or more letters, the trade."""
+    name = str(row["name"] or "").strip()
+    words = [name] if name else []
+    first = name.split()[0] if name.split() else ""
+    if len(first) >= 4 and first != name:
+        words.append(first)
+    role = str(row["role"] or "").strip()
+    if len(role) >= 4:
+        words.append(role)
+    return words
+
+
+def _note_against_save(conn, content: str, result: dict[str, Any]) -> str:
+    """Why a model note contradicts what the engine recorded this turn; "" when it does not.
+
+    A note may describe anything the scene shows, but a number the engine owns,
+    a death it did not record or a blow it resolved as a miss is the engine's
+    to say (staged full5, magic T12, T13, T15).
+    """
+    text = str(content or "")
+    if not text.strip():
+        return ""
+    if _ENGINE_NUMBER_NOTE_RE.search(text):
+        return "engine_number"
+    try:
+        rows = conn.execute(
+            "SELECT * FROM npcs WHERE COALESCE(name, '') != ''"
+        ).fetchall()
+    except Exception:
+        return ""
+    combat = result.get("_deterministic_combat") if isinstance(result.get("_deterministic_combat"), dict) else {}
+    resolution = combat.get("resolution") if isinstance(combat.get("resolution"), dict) else {}
+    missed = combat.get("status") == "resolved_player_attack" and (
+        str(resolution.get("outcome") or "") == "miss" or int(resolution.get("damage") or 0) <= 0)
+    target_code = str((combat.get("target") or {}).get("code") or "").strip().upper() if missed else ""
+
+    def _is_dead(row: Any) -> bool:
+        keys = row.keys()
+        if ("dead" in keys and int(row["dead"] or 0)) or ("died_turn" in keys and int(row["died_turn"] or 0) > 0):
+            return True
+        return "health" in keys and row["health"] is not None and int(row["health"]) <= 0
+
+    # A word that also names someone dead on record may mean them: it decides nothing.
+    dead_words = {w.lower() for row in rows if _is_dead(row) for w in _person_words(row)}
+    for row in rows:
+        if _is_dead(row):
+            continue
+        words = _person_words(row)
+        for word in words:
+            esc = re.escape(word)
+            if word.lower() in dead_words or not re.search(rf"\b{esc}\b", text, re.I):
+                continue
+            if re.search(rf"\b{_DEATH_VERB}\s+(?:the\s+)?(?:\w+\s+){{0,2}}?{esc}\b", text, re.I) or re.search(
+                    rf"\b{esc}\b\W*(?:\w+\s+){{0,2}}?(?:is\s+|was\s+|lies\s+|lay\s+|now\s+)?{_DEATH_STATE}\b", text, re.I):
+                return "death_not_recorded"
+            if target_code and str(row["code"] or "").strip().upper() == target_code:
+                # The person's own name may hold a blow word ("Stunned"): read the note without how it names them.
+                rest = text
+                for other in sorted(words, key=len, reverse=True):
+                    rest = re.sub(rf"\b{re.escape(other)}\b", " ", rest, flags=re.I)
+                if _BLOW_LANDED_RE.search(rest) and not re.search(
+                        r"\b(?:miss(?:es|ed)?|wide|fail(?:s|ed)?|didn['’]?t|did\s+not|no\s+(?:hit|harm|damage))\b", rest, re.I):
+                    return "blow_on_a_miss"
+    return ""
 
 
 _IRREGULAR_PAST = {
@@ -29608,6 +29704,13 @@ def apply_turn(
             # by this check (8B run 152g, T1).
             if filed_as in _MODEL_NOTE_KINDS and _note_claims_unasked_player_act(str(entry.get("content") or ""), player_input):
                 turn_ledger.note("journal", "player_act_note_dropped", kind=filed_as, content=str(entry.get("content") or "")[:200])
+                continue
+            # A model note that states what the engine owns against the save: a pool's number, a death not on
+            # record, a blow landed on a turn the engine resolved a miss (staged full5, magic T12, T13, T15).
+            against = _note_against_save(conn, str(entry.get("content") or ""), result) if filed_as in _MODEL_NOTE_KINDS else ""
+            if against:
+                turn_ledger.note("journal", "note_against_save_dropped", kind=filed_as, why=against,
+                                 content=str(entry.get("content") or "")[:200])
                 continue
             # With the clerk on, the clerk's own journal line is the record of every buy, sale, pay and take; the
             # model's note of one is not (staged-full3 2026-11-22, magic T10: "Bought a bread from Alditha

@@ -167,7 +167,7 @@ class AFiledJobHoldsOnlyWhatTheLineSaid(unittest.TestCase):
     def test_the_check_asks_two_questions_not_whether_it_is_specific(self):
         ask, calls = _fake_ask(CRATES_CARD)
         qo.run_offer_pass(CRATES, DOCK_INPUT, npcs=RAFE, asked_for_work=True, ask=ask)
-        self.assertEqual(sorted(calls[1]["user"]["questions"]), ["in_text", "offered"])
+        self.assertEqual(sorted(calls[1]["user"]["questions"]), ["in_text", "who_does_it"])
 
     def test_steps_a_reply_still_writes_are_not_filed(self):
         ask, _calls = _fake_ask(CRATES_CARD)

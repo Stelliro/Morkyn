@@ -186,6 +186,10 @@ _NOT_A_THING = {
     # Paid as amends, not bought (staged-full 2026-11-18, factions T15 "two silver for the insult").
     "insult", "insults", "offence", "offense", "slight", "apology", "amends", "damage", "damages", "harm", "wrong",
     "rudeness", "inconvenience", "kindness", "hospitality", "advice", "company", "patience", "honesty", "courtesy",
+    # A job's pay is the job's to settle, not a thing to take: "I'll take my pay for the morning now" was a take
+    # of an item "pay", refused, and "There is no pay here to take." went in over the coins counted into the
+    # player's palm (staged full5 2026-11-23, factions T5).
+    "pay", "wage", "wages", "payment", "earnings", "due", "dues",
 }
 # The word after a gerund that makes it an act on something ("driving the bandits", "carrying it", "helping me").
 _GERUND_OBJECT_LEAD = {"the", "a", "an", "my", "your", "his", "her", "their", "our", "its", "this", "that", "these", "those",

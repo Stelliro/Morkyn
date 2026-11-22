@@ -30,9 +30,10 @@ The split
    ``names_a_task``: the engine, not a model, then asks whether the card
    names a thing, place or act that the offering line itself says. A line
    that names none ("a job for you", "you'll be paid well") is no job yet.
-3. ``build_check_prompt``: a second small ask answers two yes/no questions
-   against the paragraph: is this task offered to the player by the giver,
-   is it in the text. Either "no" drops the card. (The old third question,
+3. ``build_check_prompt``: a second small ask answers two questions against
+   the paragraph: who is to do this task (the player, or the giver), is it in
+   the text. The giver doing it, or a "no", drops the card (staged full5: the
+   old "does the giver offer it" said yes to a sales pitch, a welcome, a gift). (The old third question,
    "is it a specific piece of work", said yes to bare offers run after run;
    the engine's naming test above replaced it, 2026-10-22.)
 4. The surviving cards go to ``quest_parser.validate_quest_changes`` in the
@@ -593,7 +594,7 @@ def build_check_prompt(
     candidate: dict[str, Any], card: dict[str, Any], player_input: str = "",
     open_jobs: list[dict[str, Any]] | None = None,
 ) -> tuple[str, str]:
-    """(system, user) for the check ask: two yes/no questions against the paragraph.
+    """(system, user) for the check ask: who is to do the task, and is it in the paragraph.
 
     With ``open_jobs`` (the jobs already offered or taken, by code), a fourth
     question asks which of them, if any, this line tells again: a job retold
@@ -605,15 +606,22 @@ def build_check_prompt(
     giver = _npc_label(candidate.get("speaker"), candidate.get("stranger") or "", candidate.get("kind") or "spoken")
     passage = str(candidate.get("paragraph") or candidate.get("line") or "")[:900]
     own = qp._player_own_line(str(player_input or ""))[:300]
+    # Who is to do the work, not "does the giver offer it": the 8B said yes to
+    # "offer" for a smith's sales pitch ("In need of some work done on your
+    # gear?"), an innkeeper's welcome and a gift handed back (staged full5,
+    # items T9, factions T6, map T16), since a service, a welcome and a gift
+    # are all offered. A job is work the player does; the giver doing it is no
+    # job. One plain question with two answers, no new rule.
     payload: dict[str, Any] = {
         "passage": passage,
         "player_said": own,
         "card": {"giver": giver, "title": card.get("title"), "task": card.get("task")},
         "questions": {
-            "offered": f"Does {giver}, not the player, offer or assign this task to the player in the passage?",
+            "who_does_it": f"Who is to do this task: the player, or {giver}?",
             "in_text": "Is this task stated in the passage, not added to it?",
         },
-        "return": {"offered": "yes or no", "in_text": "yes or no", "why": "one short sentence"},
+        "return": {"who_does_it": f"the player, or {_short_label(giver)}", "in_text": "yes or no",
+                   "why": "one short sentence"},
     }
     jobs = [
         {"code": str(j.get("code") or ""), "title": str(j.get("title") or "")[:80], "giver": str(j.get("giver") or "")[:60]}
@@ -631,6 +639,9 @@ def build_check_prompt(
 def parse_check(raw: Any) -> dict[str, Any]:
     """{"ok": bool, "offered", "in_text", "why"}; an unusable reply is not ok.
 
+    ``offered`` is read from the who-does-it answer (the player is to do the
+    work); a reply in the older yes/no shape is still read by its "offered".
+
     Whether the task is specific is the engine's (``names_a_task``); a
     "specific" key a reply still carries is not read.
     """
@@ -643,9 +654,36 @@ def parse_check(raw: Any) -> dict[str, Any]:
     if not isinstance(data, dict):
         return {"ok": False, "offered": False, "in_text": False, "why": "unusable reply", "same_job": ""}
     verdict = {key: _yes(data.get(key)) for key in ("offered", "in_text")}
+    who = str(data.get("who_does_it") or "").strip()
+    if who:
+        # The work is offered to the player when the player is the one to do it.
+        verdict["offered"] = player_does_it(who)
     same = re.search(r"\bQ\d+\b", str(data.get("same_job") or ""), re.I)
-    return {"ok": all(verdict.values()), **verdict, "why": str(data.get("why") or "")[:200],
-            "same_job": same.group(0).upper() if same else ""}
+    out = {"ok": all(verdict.values()), **verdict, "why": str(data.get("why") or "")[:200],
+           "same_job": same.group(0).upper() if same else ""}
+    if who:
+        out["who_does_it"] = who[:80]
+    return out
+
+
+def _short_label(label: str) -> str:
+    """The giver's name without the trade in brackets: "Yolande (smith)" -> "Yolande"."""
+    return re.sub(r"\s*\([^)]*\)\s*$", "", str(label or "")).strip() or str(label or "")
+
+
+_PLAYER_DOES_RE = re.compile(r"\b(?:the\s+player|player|you|both|together)\b", re.I)
+
+
+def player_does_it(answer: str) -> bool:
+    """The who-does-it answer names the player (alone, or with the giver); the giver alone is no job for the player.
+
+    An answer that still says "or" is the question's own shape pasted back (the
+    8B does that), which decides nothing: no job.
+    """
+    text = str(answer or "")
+    if re.search(r"\bor\b", text, re.I):
+        return False
+    return bool(_PLAYER_DOES_RE.search(text))
 
 
 def _verified_retell(code: str, open_jobs: list[dict[str, Any]] | None, candidate: dict[str, Any]) -> str:
@@ -1244,8 +1282,14 @@ def run_progress_pass(
         quest = candidate["quest"]
         ref = str(quest.get("code") or (f"Q{quest['id']}" if quest.get("id") else candidate["title"]))
         report["checks"].append({"title": candidate["title"], "finished": True, "why": "hand_in_paid"})
+        # Bound by reference (validate_quest_changes reads ``_bound``): the
+        # player's line named this job and said it is done, so the coin sentence
+        # is this job's pay without naming the job itself. The done check's "is
+        # the quote about this job" refused "he counts out a small pile of coins
+        # from his till" for "@Q1 ... The work is finished; I'll take my pay"
+        # (staged full5, factions T5). The player's own "not yet" still stands.
         report["updates"].append({"quest": ref, "action": "complete", "evidence": candidate["sentence"][:300],
-                                  "_checked": {"why": "reported done and paid"}})
+                                  "_checked": {"why": "reported done and paid"}, "_bound": "hand_in"})
         turn_ledger.note("quest", "hand_in_paid", quest=ref, sentence=candidate["sentence"][:200])
     if not candidates or ask is None:
         return report
