@@ -428,7 +428,26 @@ def merge_encounter(board: dict[str, Any] | None, packet: dict[str, Any]) -> dic
             current["quiet_turns"] = 0
         else:
             current["quiet_turns"] = int(current.get("quiet_turns") or 0) + 1
-        if status == "needs_target" and not current["foes"]:
+        try:
+            from app.act_clauses import stands_down
+
+            yielded = stands_down(player_input)
+        except Exception:
+            yielded = False
+        if yielded and not (fighting or joined_now or hurt or bool(packet.get("attempted"))):
+            # The player stands down and no foe is attacking by the engine's record this turn: the fight
+            # is over now, not at the quiet timeout (full3 fighting T43 "Enough. I yield.", magic T13).
+            current["active"] = False
+            current["closed_turn"] = turn
+            current["outcome"] = "You stood down."
+            current["stood_down"] = True
+            try:
+                from app import turn_ledger
+
+                turn_ledger.note("encounter", "closed_player_stood_down", turn=turn)
+            except Exception:
+                pass
+        elif status == "needs_target" and not current["foes"]:
             current["outcome"] = "You swung, and no one person is locked as the target yet."
         elif all(person.get("health_known") and int(person.get("health") or 0) <= 0 for person in current["foes"]) and current["foes"]:
             current["active"] = False

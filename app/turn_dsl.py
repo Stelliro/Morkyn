@@ -2575,10 +2575,9 @@ def build_dsl_user_prompt(context: dict[str, Any], player_input: str) -> str:
             "but does not contradict them: the time of day is that time, an open place is open, a closed one is closed."
         )
         # Death is a 0/1 state told only when it is 1 (#154): Stell's one line, with a flag only.
-        from app.interpreter import DEAD_RULE, shows_dead
+        from app.interpreter import flag_rules
 
-        if shows_dead(facts):
-            instructions.append(DEAD_RULE)
+        instructions.extend(flag_rules(facts))
     # Fresh per turn (app/example_pools.py): options, not people who exist.
     cast = context.get("cast_options") if isinstance(context, dict) else None
     if isinstance(cast, dict) and (cast.get("names") or cast.get("jobs")):

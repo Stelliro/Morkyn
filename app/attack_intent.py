@@ -191,7 +191,45 @@ def coded_targets(model_input: str, context: dict[str, Any] | None) -> list[dict
     if not codes:
         return []
     by_code = {str(p.get("code") or "").upper(): p for p in people_here(context, limit=None)}
+    missing = [c for c in codes if c not in by_code]
+    if missing:
+        # A code the player wrote for someone the engine has at the player's place but not in the scene
+        # record (a person brought back this turn): the code names them outright (full3 items T24:
+        # "I walk up to Merchant 1 @E and punch him hard in the face" found no target).
+        for person in placed_people(context):
+            code = str(person.get("code") or "").upper()
+            if code in missing:
+                by_code.setdefault(code, person)
     return [by_code[c] for c in codes if c in by_code]
+
+
+def placed_people(context: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The living people the engine's records file at the player's place (with their names), scene record or not."""
+    ctx = context if isinstance(context, dict) else {}
+    here = ctx.get("current_location") if isinstance(ctx.get("current_location"), dict) else {}
+    here_id = here.get("id")
+    try:
+        from app.skill_checks import _npc_pool_from_context
+
+        pool = [n for n in _npc_pool_from_context(ctx) if isinstance(n, dict)]
+    except Exception:
+        pool = []
+    dead = {str(code).upper() for code in _dead_codes(ctx)}
+    out: list[dict[str, Any]] = []
+    for npc in pool:
+        code = str(npc.get("code") or "").strip().upper()
+        name = _clean(npc.get("name") or "")
+        if not code or not name or code in dead:
+            continue
+        if here_id is not None and npc.get("location_id") is not None and npc.get("location_id") != here_id:
+            continue
+        try:
+            if int(npc.get("died_turn") or 0) > 0 or int(npc.get("dead") or 0):
+                continue
+        except (TypeError, ValueError):
+            pass
+        out.append({**npc, "code": code, "name": name})
+    return out
 
 
 _ASK_CODE_RE = re.compile(r"@([A-Z]{1,3})(?![\w])|\[\[([A-Z]{1,3})\]\]")
@@ -587,6 +625,36 @@ def own_blow_at_someone(line: str) -> bool:
     return False
 
 
+def pronoun_target(line: str, here: list[dict[str, Any]], context: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Whom the player's own blow at a bare pronoun ("punch him", "drive my knee into their ribs") means, or None.
+
+    Only when the line names no one here (a name or code is _object_is's): the
+    one living foe here on the engine's fight record, else the person the
+    player is talking to (the scene record's first addressed). Never a guess
+    among several.
+    """
+    objects = own_blow_objects(line)
+    first = [o.split()[0].lower().strip(".,;:!?\"'") for o in objects if o.split()]
+    if not any(w in {"him", "her", "them", *_PERSON_POSSESSIVES} for w in first):
+        return None
+    people = [p for p in here or [] if isinstance(p, dict) and p.get("code")]
+    if any(line_names_person(line, p) for p in people):
+        return None
+    by_code = {str(p.get("code")).upper(): p for p in people}
+    ctx = context if isinstance(context, dict) else {}
+    board = ctx.get("active_encounter") if isinstance(ctx.get("active_encounter"), dict) else {}
+    if board.get("active"):
+        foes = [by_code[str(f.get("code") or "").upper()] for f in board.get("foes") or []
+                if isinstance(f, dict) and str(f.get("code") or "").upper() in by_code]
+        if len(foes) == 1:
+            return foes[0]
+        if foes:
+            return None
+    conv = ctx.get("conversation_turn") if isinstance(ctx.get("conversation_turn"), dict) else {}
+    addressed = [str(c or "").upper() for c in conv.get("addressed") or [] if str(c or "").upper() in by_code]
+    return by_code[addressed[0]] if addressed else None
+
+
 def own_blow_at(line: str, person: dict[str, Any], people: list[dict[str, Any]] | None = None) -> bool:
     """The player's own clause strikes this person by grammar: "I punch Elsabet @A in the stomach" (full2 fighting T10)."""
     if not isinstance(person, dict):
@@ -931,12 +999,17 @@ def noun_phrases(line: str) -> list[dict[str, Any]]:
                 # wolf circling us in the fog" is about the wolf (base100 T24 read "us"); "the ghoul
                 # lunging at you" about the ghoul. "the old building" keeps its head.
                 break
+            if _phrase_ends_before(tokens, j, words):
+                break
             words.append(tokens[j])
             j += 1
             if re.search(r"['’]s$", words[-1]):
                 break
         if words:
             noun = re.sub(r"['’]s?$", "", words[-1])
+            if noun and noun in _BODY_PARTS and len(words) <= 2 and i > 0 and tokens[i - 1] in _ON_THE_BODY:
+                # "in the face", "across the jaw": where the blow lands, not who.
+                noun = ""
             if noun:
                 head = singular(noun)
                 # An "eel-thing" is described by its own first part.
@@ -977,6 +1050,35 @@ def _content_words(words: list[str]) -> set[str]:
 _DETERMINER_WORDS = frozenset(_DETERMINERS.split("|")) - {r"\d+"}
 # Where one act of the line ends and another begins (grammar, as app/unnamed.player_objects splits).
 _LINE_CLAUSE_RE = re.compile(r"[,;:.!?]|\b(?:and|then|but)\b", re.I)
+
+
+# Where a blow lands on a body: after "in/on/into/across the", a body part is the place hit, never the
+# target ("punch him hard in the face" found no target: noun "face", full3 items T24).
+_BODY_PARTS = frozenset({
+    "face", "jaw", "chin", "nose", "mouth", "head", "skull", "temple", "eye", "eyes", "ear", "cheek", "throat",
+    "neck", "chest", "ribs", "rib", "gut", "belly", "stomach", "side", "back", "spine", "shoulder", "arm",
+    "elbow", "wrist", "hand", "fist", "fingers", "groin", "hip", "leg", "thigh", "knee", "shin", "ankle",
+    "foot", "feet", "kidney", "kidneys", "teeth", "midsection", "solar", "sternum", "collarbone", "brow", "forehead",
+})
+_ON_THE_BODY = frozenset({"in", "on", "into", "across", "to", "at", "against", "upside"})
+# A third-person verb with a particle after the head ends the phrase: "a bandit steps out of the trees"
+# is about the bandit (full3 map T11 read "step").
+_VERB_PARTICLES = frozenset({"out", "up", "down", "forward", "forth", "away", "off", "back"})
+# Closed adverbs of force after the head: "punch the bandit hard in the jaw" is about the bandit.
+_FORCE_ADVERBS = frozenset({"hard", "harder", "hardest", "fast", "full", "flat"})
+
+
+def _phrase_ends_before(tokens: list[str], j: int, words: list[str]) -> bool:
+    """The phrase ends before token j by grammar: an adverb, or a third-person verb with its particle."""
+    if not words:
+        return False
+    tok = tokens[j]
+    nxt = tokens[j + 1] if j + 1 < len(tokens) else ""
+    if tok in _FORCE_ADVERBS:
+        return True
+    if tok.endswith("ly") and len(tok) > 4 and (not re.fullmatch(r"[a-z][a-z'’-]*", nxt) or nxt in _PHRASE_END):
+        return True
+    return tok.endswith("s") and len(tok) > 3 and nxt in _VERB_PARTICLES
 
 
 def _is_determiner(token: str) -> bool:
@@ -2124,6 +2226,14 @@ def decide(
         # the code of someone here means that person, and only they are asked about (staged run
         # 2026-11-18, fighting T11: "I hit @B once more" asked about four people).
         coded = coded_targets(model_input, context)
+        # Someone the line names by code in another clause ("I walk up to Merchant 1 @E and punch him"),
+        # filed at the player's place but not in the scene record: here all the same, so "him" can be them.
+        listed = {str(p.get("code") or "").upper() for p in people}
+        for person in placed_people(context):
+            code = str(person.get("code") or "").upper()
+            if code not in listed and code in line_codes(line):
+                people = [*people, person]
+                listed.add(code)
         figures = [] if coded else kind_figures(line, people)
         places = _places_here(context)
         here = people
@@ -2175,6 +2285,13 @@ def decide(
         # A person the player's own clause strikes by grammar is the target, with no ask
         # (full2 fighting T10/T11: "I punch Elsabet @A in the stomach" asked, and the ask said "No.").
         struck = [p for p in people if own_blow_at(line, p, here)]
+        if len(struck) != 1 and not claimed:
+            # "punch him hard in the face" with no one the line names: the pronoun is the current foe,
+            # else the person being talked to (full3 items T24, fighting).
+            whom = pronoun_target(line, here, ctx)
+            if whom is not None:
+                struck = [whom]
+                report["pronoun"] = whom.get("code")
         if len(struck) == 1 and not claimed:
             check = attack_check(struck[0], inferred, context)
             report["target"] = check["attack"]

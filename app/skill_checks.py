@@ -1632,7 +1632,11 @@ SKILL_TRIGGER_PATTERNS: list[tuple[str, str]] = [
      r"(?:draws?|nocks?|aims?|raises?|strings?|readies|ready|lifts?|grabs?|takes?|fires?|loose[sd]?|bends?|unslings?)\s+"
      r"(?:the|my|a|his|her|their)\s+bow\b(?!\s+(?:seat|line|lines|rope|ropes|cleat|rail|oar|deck|post|thwart|section|end|wave|"
      r"of\s+the|of\s+(?:his|her|their|our)))|"
-     r"(?:the|her)\s+bow\s+(?:and\s+(?:aim|draw|loose|fire)|at|string|drawn|ready)\b|gun|throw)\b", "ranged"),
+     r"(?:the|her)\s+bow\s+(?:and\s+(?:aim|draw|loose|fire)|at|string|drawn|ready)\b|gun|"
+     # A thrown blow is a punch, not a missile: "I throw a hard right hook at Elsabet @A" rolled ranged
+     # (full3 fighting T11/T12). Grammar: the object of "throw" is a blow word.
+     r"throw(?!(?:\s+(?!at\b|to\b|toward)[\w'’-]+){0,4}?\s+(?:punch|punches|hook|hooks|jab|jabs|uppercut|uppercuts|kick|kicks|"
+     r"blow|blows|elbow|elbows|haymaker|haymakers|cross|fist|fists|knee|knees|headbutt|headbutts|combination)\b))\b", "ranged"),
     # The player creeping, not the water: "With the water starting to creep back"
     # rolled stealth and a critical failure (8B run 37, T6).
     (r"\b(sneak|hide|stealth)\b|\bi\s+(?:\w+\s+)?creep\b|\bcreep(?:s|ing)?\s+(?:up|along|toward|towards|past|around|closer|"
@@ -1744,7 +1748,9 @@ SKILL_TRIGGER_PATTERNS: list[tuple[str, str]] = [
      r"(?:fix|fixes|fixing|mend|mends|mending|repair|repairs|repairing|rig|rigs|rigging|open|opens|opening|take|takes|taking|"
      r"pull|pulls|pulling|build|builds|building|wind|winds|winding|adjust|adjusts|adjusting)\s+(?:\w+\s+){0,2}?"
      r"(?:gadget|gadgets|mechanism|mechanisms|device|devices|clockwork|gears?|springs?|cogs?|contraption)\b)", "tinkering"),
-    (r"\b(drive|pilot|steer|sail)\b", "vehicles"),
+    # "Drive X into/through Y" is a thrust, not driving: "I drive my elbow into the jaw of Merchant 3 @H"
+    # added a vehicles check (full3 fighting T21). Grammar: drive + object + into.
+    (r"\b(drive(?!\s+(?:[\w'’-]+\s+){1,3}(?:into|through|against|deep|home)\b)|pilot|steer|sail)\b", "vehicles"),
     (r"\b(history|lineage|old war|who ruled)\b", "history"),
     (r"\b(nature|plant|beast ecology|weather pattern)\b", "nature"),
     (r"\b(religion|rite|omen|prayer|cult)\b", "religion"),
@@ -2004,7 +2010,9 @@ _COMBAT_LINE_RE = re.compile(
 
 
 _ATTRIBUTION_TAIL_RE = re.compile(
-    r",?\s*(?:just\s+|exactly\s+)?(?:as|like)\s+(?:[A-Z][\w'’-]+|she|he|they|the\s+[a-z]+)\s+(?:had\s+)?"
+    # The asker may be named by code: "watch the road ... as @A asked" rolled persuasion (full3 relationships).
+    r",?\s*(?:just\s+|exactly\s+)?(?:as|like)\s+(?:(?:[A-Z][\w'’-]+\s+){0,2}(?:@\w{1,3}|\[\[\w{1,3}\]\])|@\w{1,3}|"
+    r"\[\[\w{1,3}\]\]|[A-Z][\w'’-]+|she|he|they|the\s+[a-z]+)\s+(?:had\s+)?"
     r"(?:asked|said|told\s+(?:me|us)|wanted|suggested|instructed|advised|put\s+it|described|showed\s+(?:me|us)|promised)\b[^.;,]*",
     re.I,
 )

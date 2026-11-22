@@ -4,10 +4,13 @@ Stell's decision ("Transactions and items are read by their own agent", on
 attacks): the roll comes first, the engine writes the attack's result line
 itself from the roll and the weapon, the narrator writes the scene around it,
 and when the draft leaves the line out or contradicts it the engine puts its
-own line in. No model rewrite, no extra model call, no new narrator text, and
-never a sentence dropped: the line is only ever inserted (CLAUDE.md: a trim
-is last, and only for what breaks the game; round 1's one-sentence replace
-deleted the ghoul's counterattack and the player's dodge).
+own line in. No model rewrite, no extra model call, no new narrator text.
+The only sentences taken out are the ones that show the player's blow on that
+target the opposite way to the roll (full3: "You punch the merchant [[H]] in
+the ribs" beside "You are too spent to land a blow"); the line takes the first
+one's place (replace_units, _contradicting_units). Nothing else is cut (round
+1's one-sentence replace deleted the ghoul's counterattack and the player's
+dodge: a reaction, a counterattack and a sentence holding a quote stay).
 
 Every rolled attack gets the line: a melee or ranged check the engine rolled
 with an attack target (app/attack_intent.py marks it), or such a check with no
@@ -259,17 +262,45 @@ def _weapon_word(weapon: str) -> str:
     return text[:1].lower() + text[1:] if not text[:2].isupper() else text
 
 
-def senders(skill: str, weapon: str) -> list[str]:
-    """What the line says the player sent: "Your shot", "The shot from your rifle", "Your crowbar", "Your fist"."""
+# The bare-handed blow the player's own line makes, as the engine's line names it (full3 fighting T10:
+# "I kick Merchant 3 @H in the knee" got "Your fist misses"). Grammar words for a body's blow, not items.
+_BLOW_WORDS: tuple[tuple[str, str], ...] = (
+    (r"kick(?:s|ed|ing)?|stomp(?:s|ed|ing)?", "kick"),
+    (r"elbow(?:s|ed|ing)?", "elbow"),
+    (r"knee(?:s|d|ing)?", "knee"),
+    (r"head-?butt(?:s|ed|ing)?", "headbutt"),
+    (r"slap(?:s|ped|ping)?", "slap"),
+    (r"punch(?:es|ed|ing)?|hook|jab|uppercut|haymaker|fists?", "fist"),
+)
+
+
+def blow_word(line: str) -> str:
+    """The bare-handed blow the player's line names outside quotes ("kick", "elbow", "fist"), or "" (any blow)."""
+    text = _QUOTED_RE.sub(" ", str(line or ""))
+    best: tuple[int, str] | None = None
+    for words, word in _BLOW_WORDS:
+        m = re.search(rf"\b(?:{words})\b", text, re.I)
+        if m and (best is None or m.start() < best[0]):
+            best = (m.start(), word)
+    return best[1] if best else ""
+
+
+def senders(skill: str, weapon: str, blow: str = "") -> list[str]:
+    """What the line says the player sent: "Your shot", "The shot from your rifle", "Your crowbar", "Your fist".
+
+    ``blow``: the bare-handed blow the player's line made (blow_word): "Your kick" for a kick, never "Your fist".
+    """
     word = _weapon_word(weapon)
     if skill == "ranged":
         return ["Your shot", *([f"The shot from your {word}"] if word else [])]
     if word:
         return [f"Your {word}", f"Your blow with the {word}"]
+    if blow and blow != "fist":
+        return [f"Your {blow}"]
     return ["Your blow", "Your fist", "Your strike"]
 
 
-def line_for(check: dict[str, Any] | None, label: str, weapon: str = "") -> str:
+def line_for(check: dict[str, Any] | None, label: str, weapon: str = "", blow: str = "") -> str:
     """The engine's result line for a rolled attack: band, weapon and target, the wording drawn from a pool.
 
     The draw is seeded by the roll and the target, so the same roll reads the
@@ -289,7 +320,7 @@ def line_for(check: dict[str, Any] | None, label: str, weapon: str = "") -> str:
     skill = check.get("skill") if isinstance(check.get("skill"), dict) else {}
     code = str(skill.get("code") or check.get("skill_code") or "")
     pick = random.Random(f"{label}|{band}|{check.get('natural')}|{check.get('total')}|{code}")
-    sent = pick.choice(senders(code, weapon))
+    sent = pick.choice(senders(code, weapon, blow))
     line = pick.choice(_POOLS[band]).format(N=sent, T=label)
     hurt = mishap_clause(check, weapon, pick)
     return f"{line[:-1]}; {hurt}" if hurt else line
@@ -572,6 +603,102 @@ def _stated(sentences: list[str], row: dict[str, Any], match: Any, records: dict
     return said
 
 
+# The player's blow shown landing by its verb, with the target as the object: "You punch the merchant [[H]]
+# in the ribs", "You strike Hugh across the jaw", "You land a solid punch on him". A verb that says the
+# blow was only tried ("swing at", "aim for", "lash out") is no landing, nor a verb with "at" after it.
+_LANDING_VERBS = (
+    r"punch(?:es|ed)?|kick(?:s|ed)?|hits?|strikes?|struck|slam(?:s|med)?|smash(?:es|ed)?|elbow(?:s|ed)?|"
+    r"knee(?:s|d)?|head-?butt(?:s|ed)?|slap(?:s|ped)?|stab(?:s|bed)?|slash(?:es|ed)?|club(?:s|bed)?|"
+    r"bash(?:es|ed)?|jab(?:s|bed)?|clout(?:s|ed)?|wallop(?:s|ed)?|thump(?:s|ed)?|batter(?:s|ed)?|cuff(?:s|ed)?"
+)
+_LANDING_VERB_RE = re.compile(rf"^(?:(?:\w+ly|then|again|now)\s+)*(?:{_LANDING_VERBS})\b(?!\s+(?:at|toward|towards|for)\b)", re.I)
+_LAND_A_BLOW_RE = re.compile(
+    r"^(?:(?:\w+ly|then|again|now)\s+)*(?:land(?:s|ed)?|deliver(?:s|ed)?|plant(?:s|ed)?|driv(?:e|es)|drove|bur(?:y|ies|ied)|"
+    r"sink(?:s)?|sank)\s+(?:a|an|another|the|your|one)?\s*(?:[\w'’-]+\s+){0,3}?"
+    rf"(?:{_SENT}|kick|jab|hook|uppercut|elbow|knee|haymaker|headbutt|cross)s?\s+(?:on|onto|into|to|in|against|across)\s+",
+    re.I,
+)
+# What the player sent, landing with no object: "The blow lands with a satisfying crack", "Your fist connects".
+_SENT_LANDS_RE = re.compile(r"^(?:(?:\w+ly)\s+)?(?:lands?|landed|connects?|connected)\b(?!\s+(?:on|with)\s+(?:you|your)\b)",
+                            re.I)
+# A clause that only tries the blow: "you try to punch him", "aiming for his face".
+_ONLY_TRIED_RE = re.compile(r"\b(?:try|tries|tried|trying|attempt\w*|aim\w*|mean\w*|want\w*|about)\s+(?:to\s+)?", re.I)
+
+
+def _verb_rest(clause: str) -> str:
+    """The clause after its subject: "punch the merchant in the ribs" from "You punch the merchant in the ribs"."""
+    text = clause.strip().lstrip("\"“”'‘’ ")
+    text = re.sub(r"^(?:and|but|then|as|while|when|before|after|until|so|because|though|although)\s+", "", text, flags=re.I)
+    m = re.match(r"(?:you(?:['’](?:ve|d|ll))?|your\s+(?:[\w'’-]+\s+){0,2}?(?:" + _SENT + r")s?|(?:the|a|an)\s+(?:[\w'’-]+\s+)?(?:"
+                 + _SENT + r")s?)\s+", text, re.I)
+    return text[m.end():] if m else ""
+
+
+def _shows_landing(sentence: str, row: dict[str, Any], match: Any, records: dict[str, Any] | None,
+                   weapon: str, single: bool, named_in_passage: bool) -> bool:
+    """The sentence shows the player's blow landing on this target (full3: the contradicting sentence the line replaces).
+
+    By grammar: a clause whose subject is the player or what they sent, with a
+    hit or graze outcome on the target (the reader's own rule), a strike verb
+    whose object is the target ("You punch the merchant [[H]] in the ribs"), "land
+    a punch on" the target, or what was sent landing with no object ("The blow
+    lands with a satisfying crack") in a passage about this target. A tried blow
+    ("you swing at him", "aiming for his face"), speech and the target's own acts
+    are never a landing.
+    """
+    if _QUOTED_RE.search(str(sentence or "")) and not _QUOTED_RE.sub("", str(sentence or "")).strip():
+        return False
+    named_here = named_in_passage or names_target(sentence, row, match, records)
+    prev = "none"
+    for clause in _clauses(sentence):
+        kind = _subject_kind(clause, prev, weapon)
+        prev = kind
+        if kind != "attack":
+            continue
+        for outcome, _start, end in _outcomes_in(clause):
+            if outcome in (HIT, GRAZE) and _object_ok(clause[end:], row, match, records, single or named_here):
+                return True
+        rest = _verb_rest(clause)
+        if not rest or _ONLY_TRIED_RE.match(rest):
+            continue
+        verb = _LANDING_VERB_RE.match(rest)
+        if verb and _object_ok(rest[verb.end():], row, match, records, False):
+            return True
+        land = _LAND_A_BLOW_RE.match(rest)
+        if land and _object_ok(rest[land.end():], row, match, records, single or named_here):
+            return True
+        if re.match(r"(?:your|the|a|an)\b", clause.strip().lstrip("\"“”'‘’ "), re.I) and _SENT_LANDS_RE.match(rest) \
+                and (single or named_here):
+            return True
+    return False
+
+
+def _contradicting_units(every: list[tuple[int, int, str]], spans: list[list[int]], row: dict[str, Any], landed: str,
+                         match: Any, records: dict[str, Any] | None, weapon: str, single: bool) -> list[int]:
+    """The units of these passages that say the opposite of the roll about this target: the sentences the line replaces.
+
+    A miss: every sentence that shows the blow landing (_shows_landing). A hit or
+    graze: every sentence whose own attack clause states a miss on the target.
+    A sentence holding a quote is never taken (someone's words are theirs).
+    """
+    agree = AGREES.get(landed, set())
+    out: list[int] = []
+    for span in spans:
+        named = any(names_target(every[k][2], row, match, records) for k in span)
+        for k in span:
+            sentence = every[k][2]
+            if re.search(r"[\"“”]", sentence):
+                continue
+            if landed == MISS:
+                if _shows_landing(sentence, row, match, records, weapon, single, named):
+                    out.append(k)
+                continue
+            said = _stated([sentence], row, match, records, weapon, single, named)
+            if said and said not in agree:
+                out.append(k)
+    return sorted(set(out))
+
+
 def read(text: str, row: dict[str, Any], landed: str, match: Any, records: dict[str, Any] | None = None,
          attacks: int = 1, weapon: str = "") -> dict[str, Any]:
     """What the draft shows of this attack: {"state": shown|contradicted|unshown, where the line goes, ...}."""
@@ -606,14 +733,26 @@ def read(text: str, row: dict[str, Any], landed: str, match: Any, records: dict[
         if said:
             decided.append((span, said, named))
     chosen = next((d for d in reversed(decided) if d[2]), None) or (decided[-1] if decided else None)
+    # The passages about this target (every passage with one attack this turn): where a contradicting
+    # sentence is looked for.
+    about = [p for p in passages if single or any(names_target(every[k][2], row, match, records) for k in p)]
     if chosen is not None:
         span, said, _named = chosen
         if said in agree:
             return {"state": "shown", "sentence": every[span[0]][2]}
+        drop = _contradicting_units(every, about or [span], row, landed, match, records, weapon, single)
         return {"state": "contradicted", "action": "inserted", "after": every[span[-1]][1], "where": "passage",
-                "sentences": [every[k][2] for k in span]}
+                "sentences": [every[k][2] for k in span],
+                "drop": [(every[k][0], every[k][1]) for k in drop], "dropped": [every[k][2] for k in drop]}
     if passages:
         first = next((p for p in passages if any(names_target(every[k][2], row, match, records) for k in p)), passages[0])
+        # No outcome word, but the blow shown landing by its verb ("You punch the merchant [[H]] in the
+        # ribs", full3 fighting T16-T18) on a roll that missed: that is the draft saying the opposite.
+        drop = _contradicting_units(every, about, row, landed, match, records, weapon, single) if landed == MISS else []
+        if drop:
+            return {"state": "contradicted", "action": "inserted", "after": every[drop[-1]][1], "where": "passage",
+                    "sentences": [every[k][2] for k in first],
+                    "drop": [(every[k][0], every[k][1]) for k in drop], "dropped": [every[k][2] for k in drop]}
         return {"state": "unshown", "action": "inserted", "after": every[first[0]][1], "where": "attack"}
     named_first = next((u for u in every if names_target(u[2], row, match, records)), None)
     if named_first is not None and not _hook(named_first[2]):
@@ -622,6 +761,35 @@ def read(text: str, row: dict[str, Any], landed: str, match: Any, records: dict[
     if act is not None:
         return {"state": "unshown", "action": "inserted", "after": act[1], "where": "act"}
     return {"state": "unshown", "action": "end", "where": "end"}
+
+
+def replace_units(text: str, drop: list[tuple[int, int]], line: str) -> str:
+    """The text with the contradicting sentences taken out and the engine's line where the first of them was.
+
+    Only those sentences go (full3: "Putting it in must also take the
+    contradicting sentence(s) out ... nothing else"). With nothing left of the
+    prose but the line, the sentences stay and the line goes after the last
+    (a scene is never only the engine's line).
+    """
+    spans = sorted({(int(a), int(b)) for a, b in drop or [] if 0 <= int(a) < int(b) <= len(text)})
+    if not spans:
+        return text
+    out = text
+    for index, (a, b) in enumerate(reversed(spans)):
+        first = index == len(spans) - 1
+        head = out[:a].rstrip(" \t")
+        tail = out[b:].lstrip(" \t")
+        if first:
+            joiner_tail = "" if (not tail or tail.startswith("\n")) else " "
+            joiner_head = "" if (not head or head.endswith("\n")) else " "
+            out = f"{head}{joiner_head}{line}{joiner_tail}{tail}"
+        else:
+            joiner = "" if (not head or head.endswith("\n") or not tail or tail.startswith("\n")) else " "
+            out = f"{head}{joiner}{tail}"
+    rest = out.replace(line, "")
+    if not re.search(r"[A-Za-z]{3,}", rest):
+        return insert_after(text, spans[-1][1], line)
+    return re.sub(r"\n{3,}", "\n\n", out).strip()
 
 
 def insert_after(text: str, at: int, line: str) -> str:

@@ -1467,19 +1467,64 @@ _FOREIGN_SCRIPT_TOKEN_RE = re.compile(
 )
 
 
-def repair_meta_leaks(text: str) -> tuple[str, list[dict[str, Any]]]:
+def _repair_codes(text: str, names: dict[str, str] | None, fixes: list[dict[str, Any]]) -> str:
+    """The engine's code shapes the prose echoed, put back to the one form the page shows (full3 run).
+
+    - "the merchant [[H]] @H", "[[H]], @H, who": the line code beside its tag goes ("[[H]]").
+    - "worn boots [[I1]]!a worn item": an item tag with its packet text glued on keeps the tag only.
+    - a bare "@A" (the player's own words echoed, "Thank you, @A."): the person's name in speech,
+      the tag "[[A]]" outside it; a code the records do not know is left as written.
+    """
+    out = text
+    doubled = re.findall(r"\[\[([A-Z][A-Z0-9]{0,3})\]\],?\s*@\1(?![\w])", out)
+    if doubled:
+        out = re.sub(r"(\[\[([A-Z][A-Z0-9]{0,3})\]\]),?\s*@\2(?![\w])", r"\1", out)
+        fixes.append({"why": "code_beside_tag", "text": ", ".join(doubled[:4])})
+    glued = re.findall(r"\[\[I\d+\]\]![^.,;!?\"“”\n]*", out)
+    if glued:
+        out = re.sub(r"(\[\[I\d+\]\])![^.,;!?\"“”\n]*", r"\1", out)
+        fixes.append({"why": "item_tag_glued_text", "text": ", ".join(glued[:4])[:160]})
+    known = {str(k).upper(): str(v or "").strip() for k, v in (names or {}).items() if k}
+    bare = [m.group(1) for m in re.finditer(r"(?<![\w\[@])@([A-Z]{1,3})(?![\w])", out) if m.group(1) in known]
+    if bare:
+        pieces = re.split(r"(\"[^\"\n]*\"|“[^”\n]*”)", out)
+        for index, piece in enumerate(pieces):
+            spoken = index % 2 == 1
+
+            def swap(m: re.Match[str], spoken: bool = spoken) -> str:
+                code = m.group(1)
+                if code not in known:
+                    return m.group(0)
+                return known[code] if spoken and known[code] else f"[[{code}]]"
+
+            pieces[index] = re.sub(r"(?<![\w\[@])@([A-Z]{1,3})(?![\w])", swap, piece)
+        out = "".join(pieces)
+        fixes.append({"why": "bare_person_code", "text": ", ".join(bare[:4])})
+    return out
+
+
+# The engine's clock-and-setting line pasted into the prose: "It's 09:51 in the morning on Day 1 of
+# frontier fantasy where hedge magic is an." (full3 magic T14). A clock time with a day number.
+_QUOTED_SPANS_RE = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”")
+_CLOCK_DAY_SENTENCE_RE = re.compile(r"\b\d{1,2}:\d{2}\b.*\bDay\s+\d+\b|\bDay\s+\d+\b.*\b\d{1,2}:\d{2}\b", re.I)
+
+
+def repair_meta_leaks(text: str, names: dict[str, str] | None = None) -> tuple[str, list[dict[str, Any]]]:
     """
     Narrow repairs of exact engine shapes in the prose; the rest is left as written.
 
     Lines that are an op or a roster label go; stage-direction and status-line
     sentences go; packet keys lose their underscores; markdown marks go and
-    keep their words; a pasted attitude label is lowercased. Returns the text
-    and one entry per repair. Nothing is cut when the cut would leave no prose.
+    keep their words; a pasted attitude label is lowercased; code shapes the
+    prose echoed are put back (_repair_codes; ``names``: person code -> name).
+    Returns the text and one entry per repair. Nothing is cut when the cut
+    would leave no prose.
     """
     source = str(text or "")
     if not source.strip():
         return source, []
     fixes: list[dict[str, Any]] = []
+    source = _repair_codes(source, names, fixes)
     lines = source.split("\n")
     kept_lines: list[str] = []
     for line in lines:
@@ -1496,7 +1541,14 @@ def repair_meta_leaks(text: str) -> tuple[str, list[dict[str, Any]]]:
         kept_lines.append(line)
     out = re.sub(r"\n{3,}", "\n\n", "\n".join(kept_lines)).strip()
     if not out:
-        return source, []
+        return source, fixes
+    # The clock-and-setting line goes whole, before the clock pieces are cut out of it.
+    if any(_CLOCK_DAY_SENTENCE_RE.search(_QUOTED_SPANS_RE.sub("", s)) for _a, _b, s in sentence_spans(out)):
+        trimmed, dropped = drop_sentences(out, lambda s: bool(_CLOCK_DAY_SENTENCE_RE.search(_QUOTED_SPANS_RE.sub("", s))),
+                                          floor=1)
+        if dropped:
+            out = trimmed
+            fixes.extend({"why": "engine_clock_line", "text": s[:160]} for s in dropped)
     # The engine's clock and duty shifts, outside speech: "It is morning,
     # 08:00." (7B run 40, T0), "the sun high in the clear sky at 08:30" (run
     # 29), "on duty from 08:00 to 18:00" and "(on duty (shift 08:00-18:00))"

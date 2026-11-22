@@ -13498,13 +13498,14 @@ def _retry_narration_prose(
     except Exception:
         kept_facts = []
     if kept_facts:
-        from app.interpreter import DEAD_FLAG, DEAD_RULE, shows_dead
+        from app.interpreter import DEAD_FLAG, DOWN_FLAG, flag_rules
 
-        # A flagged death (#154) reaches this pass too, so the same one line goes with it.
+        # A flagged death (#154) or knock-out reaches this pass too, so the same one line goes with it.
+        rules = flag_rules(kept_facts)
         outcome_lines.append(
             "facts (true now; the light, sound and time words you add match them): "
-            + " ".join(f"{fact}." if fact.endswith(DEAD_FLAG) else fact for fact in kept_facts)
-            + (f" {DEAD_RULE}" if shows_dead(kept_facts) else "")
+            + " ".join(f"{fact}." if fact.endswith((DEAD_FLAG, DOWN_FLAG)) else fact for fact in kept_facts)
+            + (" " + " ".join(rules) if rules else "")
         )
     instruction = "\n".join(
         [

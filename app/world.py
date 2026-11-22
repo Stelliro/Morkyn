@@ -2317,6 +2317,50 @@ def _social_attitude_held(stored: str, rolled: str, outcome: str, weight: str) -
     return rolled, ""
 
 
+def _attitude_not_warmed_by_blows(conn, existing: Any, attitude: str) -> str:
+    """The attitude to write for a person row: never warmer than stored for someone the player struck in the fight.
+
+    A fight closing raised Davlin from wary to friendly though the player had stabbed at him twice (full3
+    factions T16): the scene's NPC op named him friendly. A foe on the engine's fight record (the fight
+    on, or closed this turn or the last) keeps the stored attitude against a warmer one;
+    a colder one still lands. Noted ``attitude_raise_refused_struck``.
+    """
+    try:
+        stored = str(existing["attitude"] or "").strip()
+        code = str(existing["code"] or "").strip().upper()
+        name = str(existing["name"] or "")
+    except Exception:
+        return attitude
+    given = str(attitude or "").strip().lower()
+    before = _ATTITUDE_WARMTH.get(stored.lower() or "neutral")
+    after = _ATTITUDE_WARMTH.get(given)
+    if not code or before is None or after is None or after <= before:
+        return attitude
+    try:
+        from app.encounter_board import load_encounter
+
+        board = load_encounter(conn) or {}
+        row = conn.execute("SELECT value FROM pacing WHERE key = 'turn'").fetchone()
+        turn = int(row["value"]) if row else 0
+    except Exception:
+        return attitude
+    if not isinstance(board, dict):
+        return attitude
+    recent = bool(board.get("active"))
+    if not recent and board.get("closed_turn"):
+        try:
+            recent = int(turn) - int(board.get("closed_turn") or 0) <= 1
+        except (TypeError, ValueError):
+            recent = False
+    if not recent:
+        return attitude
+    struck = any(isinstance(f, dict) and str(f.get("code") or "").strip().upper() == code for f in board.get("foes") or [])
+    if not struck:
+        return attitude
+    turn_ledger.note("npc", "attitude_raise_refused_struck", name=name, code=code, kept=stored or "neutral", given=attitude)
+    return stored or "neutral"
+
+
 def _playthrough_options(state: dict[str, Any]) -> dict[str, Any]:
     return ((state.get("settings") or {}).get("playthrough_options") or {})
 
@@ -16934,6 +16978,7 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
             facts = _json(existing["known_facts"] or "[]", [])
             trust = int(existing["trust"] or 0) + trust_delta
             shell_summary = str(existing["summary"] or "")
+            attitude = _attitude_not_warmed_by_blows(conn, existing, attitude)
             if short_sum and short_sum[:40] not in shell_summary:
                 shell_summary = _merge_text(shell_summary, short_sum, 400)
             conn.execute(
@@ -16976,6 +17021,7 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
             turn_ledger.note("npc", "attitude_kept", name=str(existing["name"] or ""), kept=stored_attitude,
                              given=attitude)
             attitude = stored_attitude
+        attitude = _attitude_not_warmed_by_blows(conn, existing, attitude)
         if not str(npc.get("rank") or npc.get("overall_rank") or "").strip():
             rank = ""
         conn.execute(
@@ -27488,7 +27534,16 @@ def _reconcile_prose_with_state(
     # Op, packet and status text in the prose (7B run 5, #131, #83): only the
     # exact engine shapes are repaired; the rest of the scene stays as written.
     try:
-        text, leaks = prose_state.repair_meta_leaks(text)
+        names: dict[str, str] = {}
+        if re.search(r"(?<![\w\[])@[A-Z]", text):
+            # A person code written bare ("@A", the player's own words echoed) is that person's name in speech.
+            try:
+                with connect().closing() as c_names:
+                    names = {str(r["code"] or "").upper(): str(r["name"] or "")
+                             for r in c_names.execute("SELECT code, name FROM npcs").fetchall() if r["code"]}
+            except Exception:
+                names = {}
+        text, leaks = prose_state.repair_meta_leaks(text, names=names)
         moved = abs(_purse.turn_units(result.get("player"), _currency.current_set()))
         text, coin = prose_state.settle_band_coin(text, 0, units=moved)
         if coin:
@@ -31001,6 +31056,10 @@ def _combat_off_unmade_blow(mechanics_context: Any, report: dict[str, Any] | Non
     why = ""
     if blocked:
         why = "action_blocked"
+    elif code and status == "resolved_player_attack" and code in _down_codes({code}):
+        # A blow at a knocked-out person is noted with no roll (_checks_without_downed): no fight
+        # resolution on them either.
+        why = "target_down"
     elif code and status == "resolved_player_attack" and isinstance(report, dict):
         from app.attack_intent import PHASE_ATTACK, attack_target
         from app.interpreter import yes_no
@@ -31036,6 +31095,75 @@ def _combat_off_unmade_blow(mechanics_context: Any, report: dict[str, Any] | Non
     out["combat"] = {"status": "not_combat", "action_kind": "not_combat"}
     turn_ledger.note("check", "combat_off_unmade_blow", why=why, code=code, was=status)
     return out
+
+
+def _checks_without_fighting(attack: Any, inferred: Any, also: Any, options: Any) -> tuple[Any, Any, Any]:
+    """The turn's checks with every attack roll taken out when fighting is off in the setup, else as given.
+
+    With fighting off a blow is no fight: "I punch ..." still rolled melee (full3 persist). The roll is
+    dropped at the one place the checks are chosen; noted ``attack_check_dropped_fighting_off``.
+    """
+    if _setup_flag_enabled(options if isinstance(options, dict) else {}, "fighting_enabled", True):
+        return attack, inferred, also
+    from app.attack_intent import ATTACK_SKILLS
+
+    def fight(check: Any) -> bool:
+        return isinstance(check, dict) and (bool(check.get("attack")) or str(check.get("skill_code") or "") in ATTACK_SKILLS)
+
+    dropped = [str(c.get("skill_code") or "attack") for c in (attack, inferred, also) if fight(c)]
+    if dropped:
+        turn_ledger.note("check", "attack_check_dropped_fighting_off", skills=dropped)
+    return (None if fight(attack) else attack, None if fight(inferred) else inferred, None if fight(also) else also)
+
+
+def _check_target_code(check: Any) -> str:
+    """The person code an attack check is at ("attack", else a melee / ranged check's npc_ref), or ""."""
+    if not isinstance(check, dict):
+        return ""
+    from app.attack_intent import ATTACK_SKILLS
+
+    if isinstance(check.get("attack"), dict) and check["attack"].get("code"):
+        return str(check["attack"]["code"]).strip().upper()
+    ref = check.get("npc_ref") if isinstance(check.get("npc_ref"), dict) else {}
+    if str(check.get("skill_code") or "") in ATTACK_SKILLS and ref.get("code"):
+        return str(ref["code"]).strip().upper()
+    return ""
+
+
+def _down_codes(codes: set[str]) -> set[str]:
+    """Which of these person codes are knocked out on the save (health 0 with a health pool, not dead)."""
+    if not codes:
+        return set()
+    from app.interpreter import is_down
+
+    out: set[str] = set()
+    try:
+        with connect().closing() as conn:
+            for code in codes:
+                row = conn.execute("SELECT * FROM npcs WHERE UPPER(code) = ?", (code,)).fetchone()
+                if row is not None and is_down({k: row[k] for k in row.keys()}):
+                    out.add(code)
+    except Exception:
+        return set()
+    return out
+
+
+def _checks_without_downed(attack: Any, inferred: Any, also: Any, context: Any) -> tuple[Any, Any, Any]:
+    """The turn's checks with every attack roll at a knocked-out person taken out ("noted, no roll").
+
+    A person at health 0 (dead = 0) cannot defend: there is nothing for a die to decide, and the engine
+    does not decide a death the player's roll never stood behind. The blow is noted
+    ``blow_at_downed_no_roll`` and the scene writes it; a death still comes only from the interpreter's
+    reading of the finished scene, as every death does. (full3 fighting: blows at Merchant 3 at 0 health
+    still rolled and "hit".)
+    """
+    checks = (attack, inferred, also)
+    codes = {c for c in (_check_target_code(x) for x in checks) if c}
+    down = _down_codes(codes)
+    if not down:
+        return attack, inferred, also
+    turn_ledger.note("check", "blow_at_downed_no_roll", codes=sorted(down))
+    return tuple(None if _check_target_code(x) in down else x for x in checks)  # type: ignore[return-value]
 
 
 def _own_blow_in_line(player_input: str) -> bool:
@@ -31074,6 +31202,8 @@ def _attack_spend_gate(pack: Any, report: dict[str, Any] | None, options: dict[s
     if not isinstance(pack, dict) or pack.get("blocked") or pack.get("skipped"):
         return None
     if str(pack.get("kind") or "") == "combat" or not (report or {}).get("target"):
+        return None
+    if not _setup_flag_enabled(options if isinstance(options, dict) else {}, "fighting_enabled", True):
         return None
     from app.player_resources import action_resource_delta, can_afford_energy, collapse_state, resource_settings
 
@@ -31579,6 +31709,12 @@ def play_turn(
             from app.player_resources import apply_action_spend
 
             akind = _action_cost_kind(player_line, context, ability_matched)
+            opts = ((context.get("settings") or {}).get("playthrough_options") or {})
+            if akind == "combat" and not _setup_flag_enabled(opts if isinstance(opts, dict) else {}, "fighting_enabled", True):
+                # Fighting is off: a blow is no fight and costs no fight's energy (full3 persist: a punch with
+                # fighting off cost 2 energy and rolled melee).
+                turn_ledger.note("resources", "fight_cost_dropped_fighting_off", was="combat")
+                akind = "none"
             if akind == "travel":
                 # Only a town walk is charged by the walk itself; a move outside
                 # a town goes through the legacy MOVE path, which charges nothing.
@@ -31728,6 +31864,8 @@ def play_turn(
                         # The line's blow is someone else's on the player (cheat100 T16), or made with a power
                         # the player does not hold (T89): no roll of theirs.
                         inferred = None
+                attack, inferred, also = _checks_without_fighting(attack, inferred, also, opts)
+                attack, inferred, also = _checks_without_downed(attack, inferred, also, context)
                 for candidate in (attack, inferred, also):
                     if isinstance(candidate, dict) and (
                         candidate.get("social") or check_cfg.get("auto_check_on_risky_actions")

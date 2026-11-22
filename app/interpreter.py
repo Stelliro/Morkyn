@@ -794,7 +794,7 @@ def hold_the_dead(text: str, records: dict[str, Any], ask: Ask, report: dict[str
     """The prose with each dead person it shows acting cut out (above the floor), and any "returned" events."""
     match = matcher or Matcher(records.get("people"), records.get("places"))
     events: list[dict[str, Any]] = []
-    dead = [row for row in match.people if is_dead(row)]
+    dead = [row for row in match.people if is_dead(row) or is_down(row)]
     for row in match.named(text, dead, records.get("player_names"))[:MAX_HELD]:
         name = str(row.get("name") or row.get("code"))
         turn = int(row.get("died_turn") or 0)
@@ -806,6 +806,13 @@ def hold_the_dead(text: str, records: dict[str, Any], ask: Ask, report: dict[str
         held: dict[str, Any] = {"code": row.get("code"), "name": name, "acts": acts}
         report["held"].append(held)
         if acts is not True:
+            continue
+        if not is_dead(row):
+            # Knocked out (health 0, dead = 0): their acts and words are cut as a dead person's are, with no
+            # "came back" question (full3 fighting: Merchant 3 at 0 health kept talking).
+            held["down"] = True
+            text, held["repairs"] = _cut_acts(text, row, asked, ask, report, records.get("player_quotes") or [], match)
+            _note("down_person_acts_cut", code=row.get("code"), name=name)
             continue
         back = yes_no(_ask(ask, report, PHASE_RETURNED, ask_returned(asked, turn, passage)))
         held["returned"] = back
@@ -1276,7 +1283,8 @@ def show_attacks(
                     _note("attack_result_moved", was=was_on, now=code, outcome=outcome,
                           damage=resolution.get("damage"))
         name = called(row, prose=True)
-        beat = attack_line.line_for(check, f"{name} [[{code}]]" if name else f"[[{code}]]", attack_weapon(check, turn_result))
+        beat = attack_line.line_for(check, f"{name} [[{code}]]" if name else f"[[{code}]]", attack_weapon(check, turn_result),
+                                    attack_line.blow_word(str((records or {}).get("player_line") or "")))
         if not beat:
             continue
         # A death of the target that stands (the roll allowed it) is the blow shown landing.
@@ -1297,19 +1305,38 @@ def show_attacks(
             entry["sentence"] = seen.get("sentence", "")
             _note("attack_shown", code=code, outcome=outcome, sentence=str(seen.get("sentence") or "")[:300])
         elif seen.get("action") == "inserted":
-            text = attack_line.insert_after(text, seen["after"], beat)
+            text = _put_line(text, seen, beat)
             entry["where"] = seen.get("where") or "attack"
             if seen["state"] == "contradicted":
-                entry["kept"] = seen.get("sentences") or []
+                entry["kept"] = [s for s in seen.get("sentences") or [] if s not in (seen.get("dropped") or [])]
+                if seen.get("dropped"):
+                    entry["replaced"] = list(seen["dropped"])
             _note("attack_contradiction_line_added" if seen["state"] == "contradicted" else "attack_not_in_prose",
                   code=code, outcome=outcome, beat=beat, where=entry.get("where", ""),
-                  kept=[str(s)[:200] for s in entry.get("kept") or []])
+                  kept=[str(s)[:200] for s in entry.get("kept") or []],
+                  replaced=[str(s)[:200] for s in entry.get("replaced") or []])
         else:
             text = _beat_before_hook(text, beat)
             entry["where"] = "end"
             _note("attack_not_in_prose", code=code, outcome=outcome, beat=beat, where="end")
         report.setdefault("attack_beats", []).append(entry)
     return text
+
+
+def _put_line(text: str, seen: dict[str, Any], beat: str) -> str:
+    """The engine's attack line in the draft: in place of the sentences that say the opposite, else after its passage.
+
+    CLAUDE.md (Design decisions, 2026-10-24): when the draft contradicts the
+    engine's attack line, the engine puts its own line in; putting it in also
+    takes out the sentence that shows the player's blow landing on that target
+    (full3 fighting T16-T18, map T11: "You punch the merchant [[H]] in the ribs"
+    stood beside "You are too spent to land a blow"). Nothing else is cut.
+    """
+    from app import attack_line
+
+    if seen.get("drop"):
+        return attack_line.replace_units(text, seen["drop"], beat)
+    return attack_line.insert_after(text, seen["after"], beat)
 
 
 class _NounMatch:
@@ -1363,7 +1390,7 @@ def _show_untargeted_attack(
         return text
     weapon = attack_weapon(check, turn_result)
     label = f"the {noun}"
-    beat = attack_line.line_for(check, label, weapon)
+    beat = attack_line.line_for(check, label, weapon, attack_line.blow_word(str((records or {}).get("player_line") or "")))
     if not beat:
         return text
     row = {"code": "", "name": noun}
@@ -1376,11 +1403,13 @@ def _show_untargeted_attack(
         _note("attack_untargeted_no_line", outcome=outcome, noun=noun, why=f"draft {seen['state']}",
               sentence=str(seen.get("sentence") or "")[:300])
         return text
-    text = attack_line.insert_after(text, seen["after"], beat)
+    text = _put_line(text, seen, beat)
     entry["where"] = seen.get("where") or "passage"
-    entry["kept"] = seen.get("sentences") or []
+    entry["kept"] = [s for s in seen.get("sentences") or [] if s not in (seen.get("dropped") or [])]
+    if seen.get("dropped"):
+        entry["replaced"] = list(seen["dropped"])
     _note("attack_contradiction_line_added", code="", noun=noun, outcome=outcome, beat=beat, where=entry["where"],
-          kept=[str(s)[:200] for s in entry["kept"]])
+          kept=[str(s)[:200] for s in entry["kept"]], replaced=[str(s)[:200] for s in entry.get("replaced") or []])
     report.setdefault("attack_beats", []).append(entry)
     return text
 
@@ -1420,8 +1449,10 @@ def show_spent_attack(
         return text
     name = called(row, prose=True)
     beat = f"You are too spent to land a blow on {name} [[{code}]]." if name else f"You are too spent to land a blow on [[{code}]]."
-    text = attack_line.insert_after(text, seen["after"], beat)
-    _note("spent_attack_line_added", code=code, beat=beat, kept=[str(s)[:200] for s in seen.get("sentences") or []])
+    text = _put_line(text, seen, beat)
+    _note("spent_attack_line_added", code=code, beat=beat,
+          kept=[str(s)[:200] for s in seen.get("sentences") or [] if s not in (seen.get("dropped") or [])],
+          replaced=[str(s)[:200] for s in seen.get("dropped") or []])
     report.setdefault("attack_beats", []).append({"code": code, "outcome": "blocked", "beat": beat,
                                                   "state": "contradicted", "aimed": True, "action": "inserted"})
     return text
@@ -1822,6 +1853,38 @@ def dead_and_destroyed(state: dict[str, Any]) -> dict[str, list[dict[str, Any]]]
     return {"people": people, "places": places}
 
 
+def is_down(row: Any) -> bool:
+    """A living person row beaten to 0 health (knocked out, not dead): health <= 0 with a health pool, dead = 0."""
+    if not isinstance(row, dict) or is_dead(row):
+        return False
+    try:
+        return int(row.get("max_health") or 0) > 0 and row.get("health") is not None and int(row.get("health")) <= 0
+    except (TypeError, ValueError):
+        return False
+
+
+def downed_here(state: dict[str, Any]) -> list[dict[str, Any]]:
+    """The knocked-out people at the player's place (is_down), as {code, name, kind, kind_number}."""
+    current = state.get("current_location") if isinstance(state.get("current_location"), dict) else {}
+    here_id = int(current.get("id") or 0)
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for location in state.get("locations") or []:
+        if not isinstance(location, dict):
+            continue
+        for npc in location.get("npcs") or []:
+            if not (isinstance(npc, dict) and is_down(npc)):
+                continue
+            at_id = int(npc.get("location_id") or location.get("id") or 0)
+            code = str(npc.get("code") or "")
+            if not here_id or at_id != here_id or not code or code in seen:
+                continue
+            seen.add(code)
+            out.append({"code": code, "name": clean_name(npc.get("name")), "kind": str(npc.get("kind") or ""),
+                        "kind_number": int(npc.get("kind_number") or 0)})
+    return out
+
+
 def body_entry(person: dict[str, Any]) -> dict[str, Any]:
     """A body as a place lists it: who, since when, and what it is doing."""
     return {"code": person.get("code") or "", "name": person.get("name") or "", "died_turn": int(person.get("turn") or 0),
@@ -1838,6 +1901,9 @@ def hold_context(state: dict[str, Any], context: dict[str, Any]) -> None:
     "bodies"; the place the player is in carries its bodies too, and a dead
     keeper is no keeper (a dead doctor sells nothing).
     """
+    down = downed_here(state)
+    if down:
+        context["the_down"] = down
     found = dead_and_destroyed(state)
     if not found["people"] and not found["places"]:
         return
@@ -1885,6 +1951,10 @@ _BODY_FACTS = {
 # out only with a flag (turn_dsl.build_dsl_user_prompt, the expansion pass).
 DEAD_FLAG = "dead=1"
 DEAD_RULE = "dead=1 means the character is dead."
+# Knocked out is the same kind of state (full3 fighting: Merchant 3 at health 0 kept acting and speaking):
+# told only when it is 1, through the same channel, one line with the flag only.
+DOWN_FLAG = "down=1"
+DOWN_RULE = "down=1 means the character is knocked out and cannot act or speak."
 
 
 def narrated_dead(context: Any) -> list[dict[str, Any]]:
@@ -1914,12 +1984,29 @@ def shows_dead(lines: Any) -> bool:
     return any(DEAD_FLAG in str(line) for line in lines or [])
 
 
+def shows_down(lines: Any) -> bool:
+    """Whether any of these narrator lines carries the down flag (then DOWN_RULE goes with them)."""
+    return any(DOWN_FLAG in str(line) for line in lines or [])
+
+
+def flag_rules(lines: Any) -> list[str]:
+    """The one-line rules for the state flags these narrator lines carry (dead=1, down=1), each only with its flag."""
+    return [rule for rule, shown in ((DEAD_RULE, shows_dead(lines)), (DOWN_RULE, shows_down(lines))) if shown]
+
+
 def facts(context: Any, limit: int = 6) -> list[str]:
-    """The narrated dead (flagged) and the destroyed as sentences for facts_to_keep; a body here is said after its flag."""
+    """The narrated dead (flagged) and the destroyed as sentences for facts_to_keep; a body here is said after its flag.
+
+    The knocked-out people here come first, flagged down=1 (full3 fighting: a man at health 0 kept talking).
+    """
+    out: list[str] = []
+    for person in (context.get("the_down") if isinstance(context, dict) else None) or []:
+        if isinstance(person, dict) and person.get("code"):
+            name = called(person, prose=True)
+            out.append(_sentence_start(f"{name} [[{person.get('code')}]] {DOWN_FLAG}" if name else f"[[{person.get('code')}]] {DOWN_FLAG}"))
     found = context.get("the_dead") if isinstance(context, dict) else None
     if not isinstance(found, dict):
-        return []
-    out: list[str] = []
+        return out[:limit]
     for person in narrated_dead(context):
         # An unnamed figure is "the ghoul [[A]]" to the story, never its engine number (Ghoul 1).
         name = called(person, prose=True)

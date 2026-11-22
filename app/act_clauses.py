@@ -126,6 +126,32 @@ _CEASE_RE = re.compile(
     re.I,
 )
 
+# The player standing down from a fight, in their own act or their own words: "I yield", "I will not fight
+# you any more", "I've no wish to fight further", "I lower my fists" (full3 fighting T43, magic T13: the fight
+# stayed open until the quiet timeout). First person only: "Yield!" said at a foe is no yield of theirs.
+_STAND_DOWN_RE = re.compile(
+    r"\b(?:i|i['’]ll|i\s+will|i\s+do|we)\s+(?:now\s+)?(?:yield|surrender|give\s+up|concede|submit|stand\s+down|back\s+down)\b"
+    r"(?!\s+(?:the|your|my|his|her|their|a|an)\s)|"
+    r"\b(?:i|we)\s*(?:['’]ve|\s+have)?\s+(?:got\s+)?no\s+(?:wish|desire|will|quarrel|reason|stomach)\s+to\s+(?:fight|keep\s+fighting|hurt)\b|"
+    r"\b(?:i|we)\s+(?:will\s+not|won['’]t|do\s+not|don['’]t|shall\s+not|refuse\s+to)\s+(?:want\s+to\s+)?(?:fight|keep\s+fighting)\b|"
+    r"\b(?:i|we)\s+(?:\w+\s+(?:and|,)\s+)?(?:lower|lowers|drop|drops|sheathe|sheathes|put\s+away|unclench)\s+(?:my|our)\s+"
+    r"(?:fists?|hands?|guard|weapons?|blades?|swords?|knife|knives|axe|club|staff|dagger)\b|"
+    r"\bwith\s+my\s+hands\s+open\b|"
+    r"\b(?:i|we)\s+(?:stop|stopped|cease|quit)\s+fighting\b|"
+    r"\bno\s+more\s+fighting\b",
+    re.I,
+)
+_NOT_STANDING_DOWN_RE = re.compile(r"\b(?:never|not)\s+(?:yield|surrender|give\s+up|back\s+down|stand\s+down)\b", re.I)
+
+
+def stands_down(line: str) -> bool:
+    """The player's line stands down from the fight (yields, will not fight on, lowers their guard)."""
+    text = str(line or "")
+    if not text.strip() or _NOT_STANDING_DOWN_RE.search(text):
+        return False
+    return bool(_STAND_DOWN_RE.search(text))
+
+
 NOW = "now"
 SOFT_FUTURE = "soft_future"
 
