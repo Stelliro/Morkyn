@@ -3551,6 +3551,39 @@ def place_bearings(map_data: dict[str, Any] | None) -> dict[str, dict[str, Any]]
     return out
 
 
+def town_bearings(map_data: dict[str, Any] | None, px: int, py: int, *, reach: int = 0) -> dict[str, dict[str, Any]]:
+    """Direction and distance to the nearest cell of each world town within ``reach`` cells (default three
+    turns' walk), keyed by lower-case name, in place_bearings' form. The player's own town is left out."""
+    if not isinstance(map_data, dict):
+        return {}
+    reach = int(reach or STEP_BUDGET * 3)
+    try:
+        from app.town_grid import _city_cells
+    except Exception:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for city in map_data.get("cities") or []:
+        if not isinstance(city, dict) or not str(city.get("name") or "").strip():
+            continue
+        try:
+            cx, cy = int(city.get("x")), int(city.get("y"))
+        except (TypeError, ValueError):
+            continue
+        if max(abs(cx - px), abs(cy - py)) > reach + 9:
+            continue
+        cells = list(_city_cells(city)) or [(cx, cy)]
+        if (px, py) in cells:
+            continue
+        best = min(cells, key=lambda c: (max(abs(c[0] - px), abs(c[1] - py)), c))
+        distance = max(abs(best[0] - px), abs(best[1] - py))
+        if distance > reach:
+            continue
+        name = str(city["name"]).strip()
+        out.setdefault(name.lower(), {"name": name, "direction": heading_name(best[0] - px, best[1] - py),
+                                      "distance": distance})
+    return out
+
+
 def default_heading(map_data: dict[str, Any] | None) -> dict[str, str]:
     """The way a walk with no direction and no pinned destination goes: the same
     choice the map walk's fallback makes, decided before the draft writes."""
@@ -4025,6 +4058,14 @@ def spatial_contract(map_data: dict[str, Any] | None) -> dict[str, Any] | None:
     }
     # The engine's own bearings, for the movement contract (playtest #33).
     bearings = place_bearings(map_data)
+    if world_scale:
+        # A town in walking range has a bearing too, measured to its nearest
+        # cell, the one a walk arrives at (world._into_town_of_place). Without
+        # it the contract named Stookworth with no distance, and a one-turn walk
+        # that stops short of the town was narrated arriving (staged run
+        # 2026-11-23 full5, map T11/T12). The step budget is already shipped.
+        for name, mark in town_bearings(map_data, px, py).items():
+            bearings.setdefault(name, mark)
     if bearings:
         payload["place_bearings"] = bearings
     heading = default_heading(map_data)

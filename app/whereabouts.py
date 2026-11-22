@@ -297,3 +297,194 @@ def file_shown_people(conn, turn: int, codes: Iterable[str], text: str, here_at_
         if row is not None and int(row["id"]) not in ids:
             ids.append(int(row["id"]))
     return _settle(conn, turn, ids, text, here_at_start, "shown_with_player")
+
+
+# --------------------------------------------------------------- open ground
+#
+# Every tile outside a town is one place row ("Outside Stookworth"), so the
+# people met on the road stayed at the player's place after the player walked
+# or ran away from them (staged run 2026-11-23 full5, map T9-T12: Bandit 1,
+# Edmund and Brida still listed four and eight tiles on). Round 3 split the row
+# by the side of town (town_moves.outside_side_swap); along one side the tile
+# decides. Each person on an open-ground row keeps the tile they were met on
+# (OPEN_GROUND_KEY: {npc id: [row id, x, y]}); a walk that takes the player more
+# than one tile from it leaves them there, on the row's "<row>, along the road"
+# (made once per row, like the side rows), and a walk that brings the player
+# back within a tile on that row finds them again. Nobody is dropped: the
+# record says where they are.
+
+OPEN_GROUND_KEY = "open_ground_tiles"
+ALONG_SUFFIX = ", along the road"
+# Within this many tiles (either axis) someone left on the road is still in the scene.
+OPEN_GROUND_NEAR = 1
+
+
+def _open_ground(conn, place_id: int) -> bool:
+    """A place row that is open ground on the world map: no town, no plot, no building, no parent."""
+    if not place_id:
+        return False
+    try:
+        row = conn.execute(
+            "SELECT parent_id, kind, plot_id, city_id, settlement_size FROM locations WHERE id = ?", (int(place_id),)
+        ).fetchone()
+    except Exception:
+        return False
+    if row is None:
+        return False
+    return not (int(row["parent_id"] or 0) or str(row["kind"] or "") or str(row["plot_id"] or "")
+                or str(row["city_id"] or "") or str(row["settlement_size"] or ""))
+
+
+def _read_tiles(conn) -> dict[str, list[int]]:
+    import json
+
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (OPEN_GROUND_KEY,)).fetchone()
+        data = json.loads(row[0]) if row is not None else {}
+    except Exception:
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_tiles(conn, data: dict[str, list[int]]) -> None:
+    import json
+
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (OPEN_GROUND_KEY, json.dumps(data, ensure_ascii=True, separators=(",", ":"))),
+    )
+
+
+def _along_row(conn, row_id: int, *, create: bool) -> int:
+    """The row people left on ``row_id``'s open ground stand on: "<row name>, along the road" (made once)."""
+    row = conn.execute("SELECT name FROM locations WHERE id = ?", (int(row_id),)).fetchone()
+    if row is None:
+        return 0
+    name = f"{row['name']}{ALONG_SUFFIX}"
+    found = conn.execute("SELECT id FROM locations WHERE LOWER(name) = LOWER(?)", (name,)).fetchone()
+    if found is not None:
+        return int(found["id"])
+    if not create:
+        return 0
+    from app.world import _next_code
+
+    cur = conn.execute(
+        "INSERT INTO locations (code, name, summary, visit_count, parent_id) VALUES (?, ?, ?, 0, 0)",
+        (_next_code(conn, "locations", "L"), name, f"Open ground further along the way from {row['name']}."),
+    )
+    return int(cur.lastrowid)
+
+
+def _with_player_ids(conn, movement_report: dict[str, Any] | None) -> set[int]:
+    """People who walk with the player: the party and the one leading this walk."""
+    ids: set[int] = set()
+    try:
+        ids |= {int(r[0]) for r in conn.execute("SELECT npc_id FROM party_members").fetchall()}
+    except Exception:
+        pass
+    led = str((movement_report or {}).get("led_by") or "").strip()
+    if led:
+        try:
+            row = conn.execute("SELECT id FROM npcs WHERE name = ? COLLATE NOCASE OR UPPER(code) = UPPER(?)",
+                               (led, led)).fetchone()
+            if row is not None:
+                ids.add(int(row[0]))
+        except Exception:
+            pass
+    return ids
+
+
+def open_ground_rows(conn, here_at_start: int = 0) -> list[dict[str, Any]]:
+    """The rows leave_behind_on_open_ground may change, for the turn's rewind record (before the walk)."""
+    ids = [int(k) for k in _read_tiles(conn) if str(k).isdigit()]
+    rows_at = [r for r in {here_id(conn), int(here_at_start or 0)} if r and _open_ground(conn, r)]
+    if not rows_at and not ids:
+        return []
+    try:
+        rows = []
+        if rows_at:
+            rows += conn.execute(f"SELECT * FROM npcs WHERE location_id IN ({','.join('?' * len(rows_at))})",
+                                 rows_at).fetchall()
+        if ids:
+            rows += conn.execute(f"SELECT * FROM npcs WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()
+    except Exception:
+        return []
+    out: dict[int, dict[str, Any]] = {}
+    for r in rows:
+        out.setdefault(int(r["id"]), dict(r))
+    return list(out.values())
+
+
+def leave_behind_on_open_ground(conn, map_report: dict[str, Any] | None, origin_id: int, max_id_before: int,
+                                movement_report: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """After a turn's map walk: people on open ground stay on the tile they were met on.
+
+    ``map_report``: the story walk's report (``from`` and ``to`` tiles when it
+    walked). ``origin_id``: the place row the turn began on. People this turn
+    made (id above ``max_id_before``) are filed by file_new_people where the
+    walk ended and are left alone; the next walk takes them from there. The
+    party and the person leading the walk come along. The dead stay where they
+    lie (interpreter.place_bodies). Returns a report when someone was left or
+    found again.
+    """
+    report = map_report if isinstance(map_report, dict) else {}
+    start, end = report.get("from"), report.get("to")
+    if not (isinstance(start, (list, tuple)) and isinstance(end, (list, tuple)) and len(start) == 2 and len(end) == 2):
+        return None
+    start = (int(start[0]), int(start[1]))
+    end = (int(end[0]), int(end[1]))
+    if start == end:
+        return None
+    here = here_id(conn)
+    tiles = _read_tiles(conn)
+    keep_with = _with_player_ids(conn, movement_report)
+    # Everyone on the open-ground row the walk starts from was met where the
+    # player stood when it began (the player's tile changes only on a walk).
+    origin_id = int(origin_id or 0)
+    if _open_ground(conn, origin_id):
+        for r in conn.execute(
+            "SELECT id FROM npcs WHERE location_id = ? AND id <= ? AND COALESCE(died_turn, 0) = 0",
+            (origin_id, int(max_id_before or 0)),
+        ).fetchall():
+            key = str(int(r["id"]))
+            mark = tiles.get(key)
+            if not (isinstance(mark, list) and len(mark) == 3 and int(mark[0]) == origin_id):
+                tiles[key] = [origin_id, start[0], start[1]]
+    left: list[str] = []
+    found: list[str] = []
+    here_open = _open_ground(conn, here)
+    for key, mark in list(tiles.items()):
+        if not (str(key).isdigit() and isinstance(mark, list) and len(mark) == 3):
+            tiles.pop(key, None)
+            continue
+        npc_id, row_id, x, y = int(key), int(mark[0]), int(mark[1]), int(mark[2])
+        r = conn.execute("SELECT code, name, location_id, died_turn FROM npcs WHERE id = ?", (npc_id,)).fetchone()
+        if r is None or int(r["died_turn"] or 0):
+            tiles.pop(key, None)
+            continue
+        at = int(r["location_id"] or 0)
+        along = _along_row(conn, row_id, create=False)
+        if at not in (row_id, along) or not at:
+            # Moved since by something else (a scene, a side swap): the record is stale.
+            tiles.pop(key, None)
+            continue
+        near = max(abs(x - end[0]), abs(y - end[1])) <= OPEN_GROUND_NEAR
+        if npc_id in keep_with:
+            if at == row_id == here:
+                tiles[key] = [row_id, end[0], end[1]]
+            continue
+        if at == row_id == here and not near:
+            along = along or _along_row(conn, row_id, create=True)
+            if not along:
+                continue
+            conn.execute("UPDATE npcs SET location_id = ? WHERE id = ?", (along, npc_id))
+            left.append(str(r["name"] or r["code"] or npc_id))
+        elif at == along and row_id == here and here_open and near:
+            conn.execute("UPDATE npcs SET location_id = ? WHERE id = ?", (row_id, npc_id))
+            found.append(str(r["name"] or r["code"] or npc_id))
+    _write_tiles(conn, tiles)
+    if left:
+        turn_ledger.note("npc", "left_on_open_ground", names=left[:12], tile_now=list(end))
+    if found:
+        turn_ledger.note("npc", "found_on_open_ground", names=found[:12], tile_now=list(end))
+    return {"left": left, "found": found} if (left or found) else None

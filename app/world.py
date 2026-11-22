@@ -281,6 +281,9 @@ SNAPSHOT_SETTING_KEYS = (
     # the turn that set them takes them back; a new game starts alive.
     "player_downed",
     "player_dead",
+    # The tile each person met on open ground was met on (whereabouts.py),
+    # written after the snapshot by the turn's map walk.
+    "open_ground_tiles",
 )
 RESTORE_ORDER = [
     "turn_snapshots",
@@ -736,6 +739,18 @@ def is_fragment_place_name(name: str) -> bool:
     return not words or all(word in _PLACE_FUNCTION_WORDS for word in words)
 
 
+_PLACEHOLDER_WORDS = (
+    "NAME", "PLACE", "LOCATION", "LOC", "ROLE", "TITLE", "TEXT", "SUMMARY", "DESCRIPTION", "DESC", "PERSON", "NPC",
+    "ITEM", "CODE", "TOWN", "CITY", "REGION", "AREA", "BUILDING", "SHOP", "VENUE", "DESTINATION", "PLACEHOLDER",
+    "TBD", "TODO", "UNKNOWN", "XXX",
+)
+# The same words in a slot's brackets, any case: "<place>", "{name}", "[NAME]".
+_PLACEHOLDER_WORD_RE = re.compile(
+    r"(?<![\w'’-])(?:" + "|".join(_PLACEHOLDER_WORDS) + r")(?![\w'’-])"
+    r"|(?i:[<{\[]\s*(?:" + "|".join(_PLACEHOLDER_WORDS) + r")(?:[_ ](?:name|code))?\s*[>}\]])"
+)
+
+
 def is_plausible_place_name(name: str) -> bool:
     """Places can be multi-word, but not full system/event sentences or bare props."""
     # Unwrap first, so this holds whether or not the caller ran the name through
@@ -773,6 +788,12 @@ def is_plausible_place_name(name: str) -> bool:
                  r"(?:location|place|position|spot)\b", n, re.I):
         return False
     if n.lower().startswith("system "):
+        return False
+    # A template slot is not a toponym: 'NPC_NEW: "NAME" Idony Lacey, "ROLE" ...'
+    # filed a place "NAME" and later "NAME Shop", and the player was walked
+    # into it (staged run 2026-11-23 full5, relationships T1, T12). A word of
+    # the op form's own field names, in capitals or in a slot's brackets.
+    if _PLACEHOLDER_WORD_RE.search(n) or _PLACEHOLDER_WORD_RE.search(str(name or "")):
         return False
     # Op text is never a toponym: "MOVE to L2 Hungry Fiddle Chandlery" became a
     # place row (staged run 2026-11-23 full4, items T42).
@@ -10679,6 +10700,17 @@ def _destination_text(player_input: str) -> str:
     from app.tile_world import strip_sight_lines
 
     line = strip_sight_lines(line)
+    # Someone else's act is not where the player goes (staged run 2026-11-23
+    # full5, skills T12: "A ragged cutpurse steps out from the hedge ... I punch
+    # the cutpurse" read the cutpurse's step out as the player's doorway exit,
+    # so the punch turn ran the travel rules and walked to a new place). The
+    # same blanking line_asks_to_go reads through (_line_acts).
+    try:
+        from app.act_clauses import others_acts_blanked
+
+        line = others_acts_blanked(line)
+    except Exception:
+        pass
     # Said, a place is named, not gone to: '"The tally house sent me about the
     # dredge sites."' took Isk back to the tally house (8B run 77, T6). Speech
     # that asks to go ("Take me to the docks") still counts.
@@ -11977,19 +12009,27 @@ def resolve_movement(
         from app import where_ended
 
         report = where_ended.hold_declared_move(conn, result, report, player_input, narration)
-        return _hold_unasked_move(conn, result, report, player_input, narration)
+        return _hold_unasked_move(conn, result, report, player_input, narration, intent=intent)
     finally:
         _MOVEMENT_TURN.reset(token)
 
 
-# The moves the engine read from the draft or the prose, not from the player's
-# line: the draft's own MOVE, a building the prose walked into, an entry the
-# town rules read from the prose. One test decides all of them.
-_UNASKED_GATE_RULES = frozenset({"venue_shown", "town_shown"})
+# Every move the movement rules make goes through one test (_hold_unasked_move):
+# the draft's own MOVE, a building the prose walked into, a place the draft
+# filed (new_location), a [[code]] in an arrival sentence, an entry the town
+# rules read from the prose. Only a place code the player typed is the line
+# asking by itself; the rules that read the line otherwise pass because
+# line_asks_to_go reads the same line.
+_LINE_TYPED_RULES = frozenset({"player_code"})
+_TYPED_PLACE_CODE_RE = re.compile(r"#L\d+\b", re.I)
+# Rules read from the draft or the prose alone; the others ran because the
+# turn was read as travel, and a travel turn ("I set off along the river road",
+# which the line readers miss) still counts as asking for them.
+_PROSE_ONLY_RULES = frozenset({"venue_shown", "town_shown"})
 
 
 def _hold_unasked_move(conn, result: dict[str, Any], report: dict[str, Any], player_input: str,
-                       narration: str) -> dict[str, Any]:
+                       narration: str, *, intent: str = "") -> dict[str, Any]:
     """Offer, not make, a place change the player's own line did not ask for (Stell, 2026-10-24, #46/#76).
 
     One test for every path that changes the place from the draft or the prose
@@ -12004,16 +12044,24 @@ def _hold_unasked_move(conn, result: dict[str, Any], report: dict[str, Any], pla
         return report
     status = str(report.get("status") or "")
     rule = str(report.get("rule") or "")
-    if not (status == "model" or (status == "repaired" and rule in _UNASKED_GATE_RULES)):
+    # Every rule that changes the place, not a list of the ones seen so far
+    # (staged run 2026-11-23 full5: skills T12's punch line moved on
+    # "new_location", a place the draft filed). Only a typed place code is the
+    # line asking by itself; every other rule asks line_asks_to_go below.
+    if status not in {"model", "repaired"} or rule in _LINE_TYPED_RULES:
+        return report
+    if status == "repaired" and rule not in _PROSE_ONLY_RULES and str(intent or "") == "travel":
         return report
     patch = result.get("player") if isinstance(result.get("player"), dict) else None
     # In a plotted town the draft's MOVE becomes the town's walk plan and the
     # MOVE fields are cleared (town_moves.resolve_town_movement), so the walk
     # rode past this test (staged run 2026-11-23 full4, skills T1: a climb onto
     # a mile marker walked the player to Staggate Street on the draft's MOVE).
+    # The way out of a building is a plan too (full5, map T5: "I pay @B ... and
+    # take the waterskin" walked out of the shop on the draft's MOVE to the town).
     town_turn = result.get("_town_turn") if isinstance(result.get("_town_turn"), dict) else None
     town_plan = (town_turn or {}).get("plan")
-    town_walk = isinstance(town_plan, dict) and town_plan.get("kind") in ("walk", "enter", "leave")
+    town_walk = isinstance(town_plan, dict) and town_plan.get("kind") in ("walk", "enter", "exit", "leave")
     if not (patch and (patch.get("move_to_location") or patch.get("move_to_location_code"))) and not town_walk:
         return report
     patch = patch if patch is not None else {}
@@ -12027,7 +12075,7 @@ def _hold_unasked_move(conn, result: dict[str, Any], report: dict[str, Any], pla
     here = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
     if dest is not None and here is not None and int(dest["id"]) == int(here[0] or 0):
         return report
-    if line_asks_to_go(conn, player_input):
+    if _TYPED_PLACE_CODE_RE.search(_player_line(player_input)) or line_asks_to_go(conn, player_input):
         return report
     held = str(dest["name"] or "") if dest is not None else str(
         patch.get("move_to_location") or report.get("destination") or "").strip()
@@ -28285,6 +28333,17 @@ def apply_turn(
                 )
             except Exception:
                 pass
+        # People left on (or found again on) the open ground after the walk
+        # (whereabouts.leave_behind_on_open_ground) join the rewind record now.
+        try:
+            moved_rows = whereabouts.open_ground_rows(conn, here_at_start)
+            if moved_rows:
+                pre_rows = pre_rows if isinstance(pre_rows, dict) else {}
+                bucket = pre_rows.setdefault("npcs", [])
+                seen_ids = {row.get("id") for row in bucket if isinstance(row, dict)}
+                bucket.extend(row for row in moved_rows if row.get("id") not in seen_ids)
+        except Exception:
+            pass
         # A self-introduction marks people as told the name after this point
         # (_note_player_name_told); keep their rows so a rewind untells it.
         if input_kind == "player":
@@ -29145,6 +29204,15 @@ def apply_turn(
                 "steps_taken": 0,
                 "error": f"{type(exc).__name__}: {exc}"[:200],
             }
+        try:
+            # People met on open ground stay on the tile they were met on
+            # (staged run 2026-11-23 full5, map T9-T12; whereabouts.py).
+            whereabouts.leave_behind_on_open_ground(
+                conn, map_report, here_at_start, int(max_npc_before or 0),
+                movement_report if isinstance(movement_report, dict) else None,
+            )
+        except Exception as exc:
+            turn_ledger.note("npc", "open_ground_failed", error=f"{type(exc).__name__}: {exc}"[:160])
         try:
             # After every move of the turn: town_position stands at the place
             # the turn settled on (staged run 2026-11-22 full3, map T16/T17/T20).
@@ -32348,14 +32416,7 @@ def play_turn(
             if forced_events:
                 top = forced_events[0]
                 pl0 = top.get("payload") if isinstance(top.get("payload"), dict) else {}
-                # Full replace for any force bus event (quest, travel ambush, weather shelter)
-                # or explicit block flags — player action does not run.
-                if input_kind in {"player", "continue", "wait"} and (
-                    bool(top.get("force"))
-                    or pl0.get("blocks_player_action")
-                    or pl0.get("replace_turn")
-                    or pl0.get("immutable")
-                ):
+                if forced_event_replaces_turn(top, input_kind):
                     return play_world_event_turn(top, input_kind="event", allow_fallback=allow_fallback)
                 pl = pl0
                 model_input = (
@@ -34050,6 +34111,30 @@ def _wipe_campaign_saves(cid: str) -> int:
     except Exception:
         pass
     return removed
+
+
+def forced_event_replaces_turn(event: dict[str, Any], input_kind: str) -> bool:
+    """A due forced world event plays instead of this turn (True), or rides inside it (False).
+
+    Full replace for an event that blocks the player's action: a quest stage,
+    the flags that say so, a force with no word on immutable (immutable, as
+    play_world_event_turn reads it). A forced beat marked not immutable (the
+    weather shelter beat) rides inside a typed line, through the forced-events
+    lines of the turn, instead of replacing it: "I walk out through the town
+    gate onto the east road" was never played and never journaled, the turn
+    was a storm beat (staged run 2026-11-23 full5, factions T15). Continue and
+    Wait carry no typed act, so any force replaces them.
+    """
+    top = event if isinstance(event, dict) else {}
+    payload = top.get("payload") if isinstance(top.get("payload"), dict) else {}
+    force = bool(top.get("force"))
+    blocks = bool(payload.get("blocks_player_action") or payload.get("replace_turn")
+                  or payload.get("immutable", force))
+    if input_kind == "player":
+        return blocks
+    if input_kind in {"continue", "wait"}:
+        return force or blocks
+    return False
 
 
 def _current_turn_number() -> int:

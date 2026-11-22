@@ -3241,9 +3241,18 @@ def story_walk_skips(conn, movement_report: dict[str, Any] | None, town_report: 
     # a story walk toward the town's anchor would take the marker off the cell
     # the position is on (staged run 2026-11-18, map T16: two tiles short).
     here = _current_location(conn) or {}
-    return bool(here) and str(here.get("city_id") or "") == str(pos.get("city_id") or "") and (
+    if bool(here) and str(here.get("city_id") or "") == str(pos.get("city_id") or "") and (
         bool(str(here.get("plot_id") or "")) or bool(str(here.get("settlement_size") or ""))
-    )
+    ):
+        return True
+    # A place filed under this town with no plot of its own (the opening's
+    # yard, a room) is in the town too: "I go to #L1" from Gage's Shop to the
+    # Outer Compound Yard stepped the marker a tile west on the last heading
+    # while follow_place put it back on the start spot, so the journal and the
+    # map disagreed (staged run 2026-11-23 full5, map T15).
+    chart = world_chart(conn)
+    city = city_by_id(chart, str(pos.get("city_id") or "")) if chart is not None else None
+    return bool(here) and city is not None and _location_in_city(conn, city)
 
 
 # ---------------------------------------------------------------------------
