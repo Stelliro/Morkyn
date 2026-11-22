@@ -2036,6 +2036,52 @@ _ATTRIBUTION_TAIL_RE = re.compile(
 )
 
 
+# Going unperceived as the aim of the player's own act (staged full4 skills T15, full7 skills T10: "creep
+# quietly through the bracken, trying to move without being seen or heard" rolled nothing three runs running).
+# The trigger table listed verbs of creeping; each run brought another verb or word order. The class is the
+# aim, not the verb: an act done so as not to be perceived. The senses are a closed set, so this reads the
+# aim by grammar ("without being/getting <sensed>", "un<sensed>", a quiet manner) on a clause the player
+# does now. It reads the line before acts_now, which blanks "without being seen" as a denied act.
+_UNPERCEIVED_AIM_RE = re.compile(
+    r"\bwithout\s+(?:being|getting|anyone|anybody|someone|them|him|her)\s+(?:\w+\s+)?"
+    r"(?:seen|heard|noticed|spotted|detected|caught|seeing|hearing|noticing|spotting|detecting)\b|"
+    r"\b(?:unseen|unheard|unnoticed|undetected|unobserved)\b|"
+    r"\b(?:quietly|silently|soundlessly|noiselessly|stealthily)\b",
+    re.I,
+)
+_TALK_VERB_RE = re.compile(r"\b(?:ask|asks|say|says|tell|tells|whisper|whispers|speak|speaks|talk|talks|call|calls|"
+                           r"reply|replies|answer|answers|murmur|murmurs|hum|hums|sing|sings|read|reads|pray|prays)\b", re.I)
+
+
+# "to <verb>": an infinitive, not "to <someone or something>" (infer_check_from_action, the rest's purpose).
+_REST_INFINITIVE_RE = re.compile(
+    r"\b(?:in\s+order\s+|so\s+as\s+)?to\s+(?!(?:her|him|them|me|us|you|it|the|a|an|my|his|their|our|your|its|"
+    r"this|that|these|those)\b)[a-z]+",
+    re.I,
+)
+
+
+def _aims_unperceived(own: str) -> bool:
+    """The player's own act, done now, is aimed at going unperceived (see _UNPERCEIVED_AIM_RE)."""
+    try:
+        from app.act_clauses import NOW, _OTHER_SUBJECT_RE, read_clauses
+    except Exception:
+        return False
+    narrated = _SPOKEN_RE.sub(lambda m: " " * len(m.group(0)), str(own or ""))
+    for clause in read_clauses(narrated):
+        body = str(clause.get("text") or "")
+        if clause.get("mood") != NOW or _OTHER_SUBJECT_RE.match(body):
+            continue
+        hit = _UNPERCEIVED_AIM_RE.search(body)
+        if not hit:
+            continue
+        # A quiet word on talk is how it is said, not a sneak ("I quietly ask her the price").
+        if hit.group(0).lower().endswith("ly") and _TALK_VERB_RE.search(body):
+            continue
+        return True
+    return False
+
+
 def infer_check_from_action(player_input: str, context: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """Pick a skill code + optional opposition for auto-checks on player actions."""
     text = (player_input or "").lower()
@@ -2074,6 +2120,26 @@ def infer_check_from_action(player_input: str, context: dict[str, Any] | None = 
 
         own_acts = acts_now(own_acts, keep_questions=True)
         acted = acts_now(acted, keep_questions=True)
+    except Exception:
+        pass
+    # A line the engine reads as a rest (player_resources.recovery_kind: sleep, rest, meditate or
+    # wait, and no exertion or blow in it) rolls nothing for the rest's purpose: "sleep for eight
+    # hours to mend" rolled craft and granted Craft (staged full7, fighting T44). The same reading
+    # the body's cost uses; a second act of its own ("rest and search the room") still rolls.
+    # Only an infinitive after the rest verb is its purpose: "I bow to her and wait" keeps "to her".
+    try:
+        from app.act_clauses import _rest_verb_end
+        from app.player_resources import recovery_kind
+
+        if recovery_kind(own):
+            def _purpose_out(s: str) -> str:
+                start = _rest_verb_end(s)
+                if start < 0:
+                    return s
+                return s[:start] + _REST_INFINITIVE_RE.sub(lambda m: " " * len(m.group(0)), s[start:])
+
+            own_acts = _purpose_out(own_acts)
+            acted = _purpose_out(acted)
     except Exception:
         pass
     # What someone else is doing is not the player's act: "I walk over to where
@@ -2151,6 +2217,17 @@ def infer_check_from_action(player_input: str, context: dict[str, Any] | None = 
                 break
         except re.error:
             continue
+    if skill is None and not act and "stealth" not in disabled and _aims_unperceived(own):
+        # The aim decides it when no verb in the table did (full7 skills T10). Not a rest: "I wait
+        # quietly by the door" is waiting.
+        try:
+            from app.player_resources import recovery_kind
+
+            resting = bool(recovery_kind(own))
+        except Exception:
+            resting = False
+        if not resting:
+            skill = "stealth"
     if act and act["skill_code"] not in disabled:
         # The act decides the check (#85a), after the pack triggers and the
         # disabled list (#85 review): a campaign that routes "haul the nets"

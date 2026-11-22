@@ -214,11 +214,23 @@ def coin_plural(singular: str, plural: str = "") -> str:
 
 
 def clamp_rate(rate: Any) -> int | None:
-    """A rate inside the bounds, or None for no usable number."""
-    try:
-        value = float(rate)
-    except (TypeError, ValueError, OverflowError):
+    """A rate inside the bounds, or None for no usable number (the caller then keeps the default rate).
+
+    No rate at all is the common case and raises nothing (staged full7 settings setup 2: eight
+    TypeErrors swallowed here per opening). Words that are no number, a rate ask answered in prose,
+    read as no rate without raising; this module is a leaf, so the ledger note is the caller's
+    (coin_rate.settle notes the reply and "default": true)."""
+    if rate is None or isinstance(rate, bool):
         return None
+    if isinstance(rate, (int, float)):
+        value = float(rate)
+    else:
+        text = str(rate).strip()
+        if not text:
+            return None
+        if not re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", text):
+            return None
+        value = float(text)
     if not math.isfinite(value) or value <= 0:
         return None
     # A tiny positive rate is the smallest, not none: the answer was a number.

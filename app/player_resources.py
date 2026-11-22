@@ -1295,6 +1295,11 @@ def _unquoted(text: str) -> str:
     return re.sub(r'"[^"]*"|“[^”]*”', " ", str(text or ""))
 
 
+# The purpose of a rest, "to <verb>": why the player rests, not a second act. recovery_kind reads the
+# body's cost without it; the dice drop the infinitive after the rest verb (skill_checks.infer_check_from_action).
+REST_PURPOSE_RE = re.compile(r"\b(?:in\s+order\s+|so\s+as\s+)?to\s+[a-z]+", re.I)
+
+
 def recovery_kind(player_input: str) -> str:
     """"sleep", "meditate", "rest", "wait" or "" for the player's own line, outside quotes,
     with denied clauses removed, and only when the line is not also exertion."""
@@ -1308,7 +1313,7 @@ def recovery_kind(player_input: str) -> str:
     # A purpose told with "to <verb>" is why the player rests, not a second act: "sleep through the
     # night, eight hours, to mend" was read as mending work (exertion), costed 53 energy, blocked, and
     # healed nothing (full5 fighting T42). Only acts done now veto a recovery.
-    acted = re.sub(r"\b(?:in\s+order\s+|so\s+as\s+)?to\s+[a-z]+", " ", text)
+    acted = REST_PURPOSE_RE.sub(" ", text)
     if not text.strip() or _PHYSICAL_EXERTION_RE.search(acted):
         return ""
     if re.search(r"\b(attack|fight|combat|chase|flee|strike|slash|punch|kick)\b", acted):

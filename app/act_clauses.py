@@ -110,6 +110,13 @@ _OTHERS_ACT_RE = re.compile(
     r"(?:him|her|them|@[A-Za-z]\w*|(?-i:[A-Z][\w'’-]+))\s+",
     re.I,
 )
+# The same grammar with a thing as the object (staged full7 magic T2: "letting a small flame dance on my
+# fingertips" rolled the player's performance, opposed, and its botch lowered trust). What the thing does
+# is the thing's act. Only let / allow / permit: "watch the road" is the player's own looking.
+_THINGS_ACT_RE = re.compile(
+    r"\b(?:let|lets|letting|allow|allows|allowed|allowing|permit|permits|permitted)\s+(?:a|an|the|some|its)\s+",
+    re.I,
+)
 # A purpose told with "to <verb>": why the player does the act, not a second
 # act ("sleep through the night, eight hours, to mend"). acts_now blanks it after
 # a rest verb, so the dice do not roll the purpose (player_resources.recovery_kind
@@ -124,8 +131,21 @@ def others_acts_after_let_blanked(text: str) -> str:
     along. The same reading acts_now applies, for readers that need the rest of the line whole."""
     source = str(text or "")
     chars = list(source)
-    for m in _OTHERS_ACT_RE.finditer(source):
+    things = list(_THINGS_ACT_RE.finditer(source))
+    for m in list(_OTHERS_ACT_RE.finditer(source)) + things:
         tail_end = _clause_end(source, m.end())
+        if m in things:
+            # The thing's act ends where the player's next act starts: "let the rope down the well and
+            # climb after it" keeps the climb.
+            joined = re.search(r"\s+(?:and|then)\s+", source[m.end():tail_end], re.I)
+            if joined:
+                tail_end = m.end() + joined.start()
+            if not source[m.end():tail_end].strip():
+                continue
+            for i in range(m.end(), tail_end):
+                if not chars[i].isspace():
+                    chars[i] = " "
+            continue
         if not re.search(r"\b(?:me|us|myself|ourselves)\b", source[m.end():tail_end], re.I):
             for i in range(m.end(), tail_end):
                 if not chars[i].isspace():

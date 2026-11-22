@@ -2323,6 +2323,9 @@ _ATTITUDE_WARMTH = {
     "hostile": 0, "antagonistic": 1, "angry": 1, "condescending": 2, "apprehensive": 2, "suspicious": 3,
     "wary": 3, "dismissive": 3, "cold": 3, "neutral": 4, "cordial": 5, "friendly": 6, "warm": 6,
 }
+# What one blow of the player's takes off the person's trust (_apply_deterministic_combat); a failed
+# persuasion or an insult is -1, a persuasion success +3.
+_BLOW_TRUST_DELTA = -3
 
 
 def _social_attitude_held(stored: str, rolled: str, outcome: str, weight: str) -> tuple[str, str]:
@@ -21117,11 +21120,16 @@ def _apply_skills(conn, changes: list[dict[str, Any]]) -> None:
                 "UPDATE player_skills SET value = ?, notes = ?, name = ? WHERE id = ?",
                 (value, merged_notes, better, existing["id"]),
             )
+        elif delta <= 0:
+            # A skill op with no gain names nothing learned (full7 skills T5, T12: "SKILL Cooking
+            # DELTA none" on a boots line minted Cooking 1). A new skill comes only from a gain that
+            # passed _gate_model_skill_gains or from the engine's practice (_practice_skill_change).
+            turn_ledger.note("reward", "skill_not_minted_without_gain", skill=name, delta=delta)
         else:
             # New skills start modest — no free rank-100 mint
             conn.execute(
                 "INSERT INTO player_skills (name, value, notes) VALUES (?, ?, ?)",
-                (name, clamp(delta if delta > 0 else 1, 1, 15), notes),
+                (name, clamp(delta, 1, 15), notes),
             )
 
 
@@ -24498,6 +24506,10 @@ def _undo_applied_combat(conn, combat: dict[str, Any], turn: int) -> None:
         except Exception as exc:
             turn_ledger.note("interpreter", "attack_standing_not_undone", code=code,
                              error=f"{type(exc).__name__}: {exc}"[:200])
+    stand = applied.get("standing") if isinstance(applied.get("standing"), dict) else None
+    if stand:
+        conn.execute("UPDATE npcs SET trust = ?, attitude = ? WHERE id = ?",
+                     (int(stand.get("trust") or 0), str(stand.get("attitude") or "neutral"), int(row["id"])))
     conn.execute(
         "INSERT INTO journal (turn, kind, content) VALUES (?, ?, ?)",
         (turn, "mechanics", f"Deterministic combat moved off {code} {row['name']}: the roll was at "
@@ -24583,6 +24595,22 @@ def _apply_deterministic_combat(conn, combat: dict[str, Any], turn: int) -> None
             reason=f"Player attacked {row['name']}",
             **RELATIONSHIP_EVENTS["attacked_npc"],
         )
+        # The person's trust and attitude are the same standing, written at the same blow (full7 persist
+        # T6-T10: three blows took affinity to -87 while npcs.trust held at 4 and the attitude stayed
+        # neutral, so the narrator's packet still read a calm acquaintance). A blow lowers trust and leaves
+        # the person no warmer than angry; _undo_applied_combat puts both back with the affinity.
+        try:
+            stand = conn.execute("SELECT trust, attitude FROM npcs WHERE id = ?", (npc_id,)).fetchone()
+            if stand is not None:
+                applied["standing"] = {"trust": int(stand["trust"] or 0), "attitude": str(stand["attitude"] or "")}
+                adjust_npc_trust(conn, target_code, _BLOW_TRUST_DELTA, reason="attacked_by_player")
+                warmth = _ATTITUDE_WARMTH.get(str(stand["attitude"] or "neutral").strip().lower() or "neutral")
+                if warmth is None or warmth > _ATTITUDE_WARMTH["angry"]:
+                    conn.execute("UPDATE npcs SET attitude = 'angry' WHERE id = ?", (npc_id,))
+                turn_ledger.note("npc", "blow_lowered_standing", code=target_code, trust_delta=_BLOW_TRUST_DELTA,
+                                 attitude_before=str(stand["attitude"] or ""))
+        except Exception as exc:
+            turn_ledger.note("npc", "blow_standing_failed", code=target_code, error=f"{type(exc).__name__}: {exc}"[:200])
         if next_health <= 0 < current_health:
             # Health 0 is down, not dead (the combat rules say so). Witnesses saw a
             # beating; "Player killed X" and the family's revenge wait for the death
@@ -25359,6 +25387,38 @@ def _void_band_money(block: dict[str, Any], band_key: str = "gold_band") -> dict
     return detail
 
 
+def _health_gain_cause(result: dict[str, Any], player_input: str, *, quest_reward: bool = False) -> str:
+    """What the engine recorded this turn that can heal the player, or "" (full7 fighting T21).
+
+    The engine owns the math: a health gain from the model's die needs a cause the engine itself
+    holds, not words. A rest or sleep the engine reads in the line (player_resources.recovery_kind;
+    a plain wait heals nothing), a held thing the Clerk or the item ops used up, an ability the
+    engine let the player cast (its cost paid), or a job paid off this turn."""
+    try:
+        from app.player_resources import recovery_kind
+
+        kind = recovery_kind(str(player_input or "").split("\n\n")[0])
+    except Exception:
+        kind = ""
+    if kind in {"sleep", "rest", "meditate"}:
+        return f"recovery:{kind}"
+    if result.get("_ability_cast"):
+        return "ability"
+    clerk_pack = result.get("_clerk") if isinstance(result.get("_clerk"), dict) else {}
+    for applied in clerk_pack.get("applied") or []:
+        if isinstance(applied, dict) and (applied.get("act") in {"use", "consume"} or applied.get("used")):
+            return "item_used"
+    for change in result.get("inventory_changes") or []:
+        if not isinstance(change, dict):
+            continue
+        band = str(change.get("quantity_band") or "").strip().lower()
+        if band.startswith(("-", "lose")) or _float(change.get("quantity_delta"), 0) < 0:
+            return "item_used"
+    if quest_reward:
+        return "quest_reward"
+    return ""
+
+
 def resolve_turn_bands(
     conn,
     result: dict[str, Any],
@@ -25366,6 +25426,7 @@ def resolve_turn_bands(
     turn: int,
     options: dict[str, Any] | None = None,
     player_input: str = "",
+    quest_reward: bool = False,
 ) -> dict[str, Any]:
     """
     Replace every "how much" the model proposed with a server-rolled amount.
@@ -25443,6 +25504,16 @@ def resolve_turn_bands(
             block.pop(number_key, None)
             block.pop(band_key, None)
             continue
+        if number_key == "health_delta" and value is not None and _float(value, 0) > 0:
+            # A health GAIN from the model's die (full7 fighting T21: "HP: moderate" on a punch healed
+            # 13 -> 20 mid-fight). It stands only on a cause the engine recorded this turn.
+            cause = _health_gain_cause(result, player_input, quest_reward=quest_reward)
+            if not cause:
+                turn_ledger.note("health", "health_gain_dropped_no_cause", value=value,
+                                 band=block.get(band_key), raw=block.get(number_key))
+                block.pop(number_key, None)
+                block.pop(band_key, None)
+                continue
         if roll:
             rolls.append(roll)
         if number_key == "gold_delta":
@@ -25563,6 +25634,9 @@ def resolve_turn_bands(
             tag=f"skill:{str(change.get('name') or '')[:24]}",
         )
         if roll:
+            # Which roll sized this change, so a gain the engine later drops can take its roll back
+            # out of dice_rolls and the journal (_withdraw_band_rolls, full7 skills T11).
+            change["_roll_index"] = len(rolls)
             rolls.append(roll)
         change.pop("delta_band", None)
         if value is not None:
@@ -26699,6 +26773,45 @@ def _gate_model_skill_gains(result: dict[str, Any], player_input: str) -> list[d
             {"name": c.get("name"), "delta": c.get("delta")} for c in dropped
         ]
     return dropped
+
+
+def _withdraw_band_rolls(conn, band_report: dict[str, Any] | None, changes: list[dict[str, Any]], turn: int) -> int:
+    """Take the rolls of changes the engine dropped back out of dice_rolls and the dice journal line.
+
+    full7 skills T11: the melee gain was dropped (left to practice) yet dice_rolls and the journal
+    still said 'skill_gain 1'. The record shows what the engine applied, not what it refused."""
+    from app import rng as rng_mod
+
+    rolls = band_report.get("rolls") if isinstance(band_report, dict) else None
+    if not isinstance(rolls, list):
+        return 0
+    taken = 0
+    for change in changes:
+        index = change.get("_roll_index") if isinstance(change, dict) else None
+        if not isinstance(index, int) or not 0 <= index < len(rolls) or not isinstance(rolls[index], dict):
+            continue
+        roll = rolls[index]
+        if roll.get("_withdrawn"):
+            continue
+        try:
+            row = conn.execute(
+                "SELECT id FROM dice_rolls WHERE turn = ? AND source = 'turn_bands' AND tag = ? AND value = ? "
+                "AND rolls = ? ORDER BY id DESC LIMIT 1",
+                (int(turn), str(roll.get("tag") or "")[:80], int(roll.get("value") or 0),
+                 json.dumps(roll.get("rolls") or [])[:400]),
+            ).fetchone()
+            if row is not None:
+                conn.execute("DELETE FROM dice_rolls WHERE id = ?", (int(row["id"]),))
+        except sqlite3.Error:
+            pass
+        line = rng_mod.explain(roll)
+        lines = band_report.get("lines")
+        if isinstance(lines, list) and line in lines:
+            lines.remove(line)
+        roll["_withdrawn"] = True
+        taken += 1
+        turn_ledger.note("reward", "dropped_gain_roll_withdrawn", tag=roll.get("tag"), value=roll.get("value"))
+    return taken
 
 
 def _drop_model_rewards(result: dict[str, Any]) -> list[str]:
@@ -28807,6 +28920,9 @@ def apply_turn(
                 turn=turn,
                 options=_settings(conn).get("playthrough_options") or {},
                 player_input=player_input,
+                quest_reward=bool(
+                    (quest_attempt and quest_attempt.get("done") and quest_attempt.get("completes_quest")) or finishing
+                ),
             )
         except Exception as exc:
             # Falling back here means the model's raw numbers pass through
@@ -29307,7 +29423,10 @@ def apply_turn(
         _apply_inventory_capacity_modifiers(conn, result.get("inventory_capacity_modifiers") or [])
         if input_kind == "player":
             try:
+                before_gate = [c for c in result.get("skill_changes") or [] if isinstance(c, dict)]
                 _gate_model_skill_gains(result, player_input)
+                kept_ids = {id(c) for c in result.get("skill_changes") or []}
+                _withdraw_band_rolls(conn, band_report, [c for c in before_gate if id(c) not in kept_ids], turn)
             except Exception:
                 pass
         _apply_skills(conn, result.get("skill_changes") or [])
@@ -30252,7 +30371,8 @@ def apply_turn(
             "mode": band_report.get("mode"),
             "turn": turn,
             "lines": band_report.get("lines") or [],
-            "rolls": band_report.get("rolls") or [],
+            # A roll the engine took back (_withdraw_band_rolls) sized nothing that was applied.
+            "rolls": [r for r in band_report.get("rolls") or [] if not (isinstance(r, dict) and r.get("_withdrawn"))],
         }
     if isinstance(state, dict):
         # Every key set here is listed in TURN_STATE_TELEMETRY_KEYS.
@@ -34388,6 +34508,10 @@ def play_turn(
             npc_max_before = int(_conn_max.execute("SELECT COALESCE(MAX(id), 0) FROM npcs").fetchone()[0] or 0)
     except Exception:
         npc_max_before = None
+    # An ability the engine let the player cast (cost paid) is a cause a health gain may stand on
+    # (resolve_turn_bands, full7 fighting T21).
+    if isinstance(result, dict) and ability_use_pack and ability_use_pack.get("ok") and not ability_use_pack.get("blocked"):
+        result["_ability_cast"] = str(ability_use_pack.get("ability") or True)
     # Where the prose leaves the player, asked and checked on every player turn
     # (#46, #76; app/where_ended.py). Asked here, outside apply_turn's write
     # block; apply_turn acts on a confirmed answer after the movement rules.
