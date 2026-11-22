@@ -15814,6 +15814,31 @@ def _venue_parent_for_new_place(conn, kind: str) -> int:
     return parent_of_here or here_id
 
 
+def _town_named_by(conn, name: str) -> dict[str, Any] | None:
+    """The settlement a place's name says it is of: "X, <town>", "X of <town>", "X in <town>" (the town last).
+
+    Returns {"id", "name", "head"} (head: the words before), or None. "Outside
+    <town>" and "the road to <town>" say no such thing and are not read.
+    """
+    text = re.sub(r"\s+", " ", str(name or "")).strip()
+    if not text:
+        return None
+    try:
+        towns = conn.execute(
+            "SELECT id, name FROM locations WHERE settlement_size != '' AND parent_id = 0"
+        ).fetchall()
+    except Exception:
+        return None
+    for town in towns:
+        town_name = str(town["name"] or "").strip()
+        if not town_name or town_name.lower() == text.lower():
+            continue
+        m = re.fullmatch(rf"(?P<head>.+?)(?:\s*,\s*|\s+(?:of|in)\s+)(?:the\s+)?{re.escape(town_name)}", text, re.I)
+        if m:
+            return {"id": int(town["id"]), "name": town_name, "head": m.group("head").strip(" ,")}
+    return None
+
+
 def _upsert_location(
     conn,
     name: str,
@@ -15860,6 +15885,14 @@ def _upsert_location(
                 if existing is not None:
                     turn_ledger.note("place", "resolved_to_known", rule=rule, name=name, known=str(existing["name"]))
                     break
+    town_named = _town_named_by(conn, name)
+    if existing is None and town_named is not None and town_named.get("head"):
+        # "Sect Outer Court Gate, Stookworth" is the Sect Outer Court Gate when
+        # one is on record (staged run 2026-11-23 full8, magic T4: a job step
+        # filed a second gate).
+        existing = _match_location_by_name(conn, str(town_named["head"]))
+        if existing is not None:
+            turn_ledger.note("place", "resolved_to_known", rule="town_suffix", name=name, known=str(town_named["head"]))
     if existing:
         if summary and summary not in existing["summary"]:
             # Don't merge wall-of-setup-text into a place summary
@@ -15919,6 +15952,11 @@ def _upsert_location(
         building_parent = part_parent
     elif kind is None and not resolved_kind and parent_id is None and _is_outbuilding_name(name) and not _FAR_SUMMARY_RE.search(summary or ""):
         building_parent = _venue_parent_for_new_place(conn, "building")
+    if not building_parent and not resolved_kind and parent_id is None and town_named is not None:
+        # A place whose name says it is of a town stands in that town: "the
+        # gates of Stookworth" was filed beside it at the top level (staged
+        # run 2026-11-23 full8, map T13).
+        building_parent = int(town_named["id"])
     if resolved_kind:
         resolved_parent = (
             _venue_parent_for_new_place(conn, resolved_kind) if parent_id is None else int(parent_id or 0)
@@ -16363,6 +16401,36 @@ def _new_place_shown(
         return True
     report = movement_report if isinstance(movement_report, dict) else {}
     return humanize_place_name(str(report.get("destination") or "")).lower() == wanted
+
+
+def _new_place_has_cause(
+    name: str, narration: str, player_input: str, result: dict[str, Any], movement_report: dict[str, Any] | None
+) -> bool:
+    """A new place the draft files is recorded only with a cause on record.
+
+    The causes: the turn's move goes there; the player's own line names it; or
+    the turn stays where it is and the prose shows the place outside anyone's
+    speech (a building in the scene). A place only talked of ("a message to
+    the other side of the bridge" filed "The Bridge") or passed on a walk
+    ("the path leads you past an old oak" filed "The Old Oak") is not where the
+    player is or goes; it is recorded when the player goes there (staged run
+    2026-11-23 full8, factions T4, map T19).
+    """
+    wanted = humanize_place_name(name).lower()
+    patch = result.get("player") if isinstance(result.get("player"), dict) else {}
+    report = movement_report if isinstance(movement_report, dict) else {}
+    for target in (patch.get("move_to_location"), report.get("destination")):
+        if humanize_place_name(str(target or "")).lower() == wanted:
+            return True
+    words = _place_words(name)
+    if not words:
+        return True
+    if _line_names_place(venues.strip_speech(_player_line(player_input)).lower(), words):
+        return True
+    if str(report.get("status") or "") in {"model", "repaired", "unresolved"}:
+        return False
+    text = re.sub(r"\s*\[\[[A-Z0-9]+\]\]", "", venues.strip_speech(str(narration or ""))).lower()
+    return _line_names_place(text, words)
 
 
 def _settle_place_named_in_passing(
@@ -17628,6 +17696,39 @@ def _role_held_by_other_here(conn, role: str, existing: Any, location_id: Any) -
     return row is not None
 
 
+def _person_op_place(conn, loc_ref: Any, npc: dict[str, Any]) -> int:
+    """The place a person's op names, found; a place not on record is made only with a cause.
+
+    A person the story shows where the player stands is there: an op LOC
+    naming a place that does not exist ("Cinderford" for Brida at her stall in
+    Cinderford Market) files them here instead of making the place (staged run
+    2026-11-23 full8, people T1). Anyone else's unknown place is still made:
+    where a person spoken of lives is a record the roster needs.
+    """
+    try:
+        max_before = int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM locations").fetchone()[0] or 0)
+    except Exception:
+        max_before = 0
+    if not npc.get("_shown_here") or npc.get("_player_moving") or not str(loc_ref or "").strip():
+        return _find_location_id(conn, loc_ref)
+    try:
+        conn.execute("SAVEPOINT person_op_place")
+    except Exception:
+        return _find_location_id(conn, loc_ref)
+    found = _find_location_id(conn, loc_ref)
+    if int(found or 0) > max_before:
+        conn.execute("ROLLBACK TO SAVEPOINT person_op_place")
+        conn.execute("RELEASE SAVEPOINT person_op_place")
+        here = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+        here_id = int((here[0] if here else 0) or 0)
+        turn_ledger.note("place", "person_place_not_made", name=str(npc.get("name") or ""),
+                         place=str(loc_ref)[:80], filed_at=here_id,
+                         why="shown where the player is; the op's place is not on record")
+        return here_id or found
+    conn.execute("RELEASE SAVEPOINT person_op_place")
+    return found
+
+
 def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
     if not isinstance(npc, dict):
         return None
@@ -17762,7 +17863,7 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
     if _is_place_or_item_code(str(loc_ref or "")):
         # Keep L1 as a place ref (good) — _find_location_id handles L#
         pass
-    location_id = _known_person_place(conn, code, name, loc_ref) or _find_location_id(conn, loc_ref)
+    location_id = _known_person_place(conn, code, name, loc_ref) or _person_op_place(conn, loc_ref, npc)
     # A job written as the name (7B run 13, T5: NPC_NEW "E" "Harbour reeve"
     # with E Rosamund Colley, the town's harbour reeve) is the one person who
     # holds that job here; with nobody holding it, a person is drawn for the
@@ -29685,6 +29786,12 @@ def apply_turn(
                         narration = _narration_text(result)
                     turn_ledger.note("place", "misspelling_resolved", name=loc_name, known=known_name)
                     continue
+            if _match_location_by_name(conn, loc_name) is None and not _new_place_has_cause(
+                loc_name, narration, player_input, result, movement_report
+            ):
+                turn_ledger.note("place", "new_place_no_cause", name=loc_name,
+                                 why="not where the player goes, and not shown outside speech where the player stays")
+                continue
             turn_move = str(
                 ((result.get("player") or {}) if isinstance(result.get("player"), dict) else {}).get("move_to_location") or ""
             )

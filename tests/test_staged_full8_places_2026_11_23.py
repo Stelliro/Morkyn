@@ -379,5 +379,99 @@ class PeopleMetOnAnUnmadeWalk(_People):
         self.assertTrue(outside)
 
 
+# ---------------------------------------------------------------------------------------------------------
+# 7. A place row needs a cause, and a parent when its name says whose town it is
+# ---------------------------------------------------------------------------------------------------------
+
+FACTIONS_T4 = ('"@A, is there River Guild work to be had here, a message or a parcel I could carry for them for pay?" '
+               "I ask.")
+FACTIONS_T4_NARR = (
+    "“Juetta, is there River Guild work to be had here, a message or a parcel I could carry for them for pay?” you "
+    "ask. You lean against the wall inside Gilchrist's Lodge, nursing a cup of herbal tea. Juetta [[A]] spots you and "
+    "approaches, her eel basket over one arm. \"Another traveler looking for work?\" she asks with a wry smile. \"I've "
+    "got a small message that needs carrying to the other side of the bridge.\""
+)
+MAP_T19 = "I leave the road and walk north across the open fields."
+MAP_T19_NARR = (
+    "You leave the road and strike out across the open fields to the north.\n\nThe path leads you past an old oak "
+    "where a woman sits, her legs crossed beneath her."
+)
+PEOPLE_T1 = 'I look around and ask aloud, "Who is here?"'
+PEOPLE_T1_NARR = (
+    "“Who is here?” you ask. You stand in the heart of Cinderford Market [[L1]], a hubbub of merchants and travelers. "
+    "Brida Radley [[A]] is here, her spice stall nestled beside your own. \"Good morning!\" she calls out."
+)
+
+
+class APlaceNeedsACause(_People):
+    def _count(self) -> int:
+        with connect().closing() as conn:
+            return int(conn.execute("SELECT COUNT(*) FROM locations").fetchone()[0])
+
+    def test_factions_t4_the_bridge_only_talked_of_is_not_recorded(self):
+        self.assertFalse(world._new_place_has_cause("The Bridge", FACTIONS_T4_NARR, FACTIONS_T4, {"player": {}},
+                                                    {"status": "not_travel"}))
+
+    def test_map_t19_an_oak_passed_on_a_walk_is_not_recorded(self):
+        self.assertFalse(world._new_place_has_cause("The Old Oak", MAP_T19_NARR, MAP_T19, {"player": {}},
+                                                    {"status": "unresolved"}))
+
+    def test_a_building_the_scene_shows_where_the_player_stays_is_recorded(self):
+        narr = "You stand at the edge of the square. The Copper Kettle tavern spills light onto the cobbles."
+        self.assertTrue(world._new_place_has_cause("The Copper Kettle", narr, "I look around.", {"player": {}},
+                                                   {"status": "not_travel"}))
+
+    def test_where_the_turn_goes_is_recorded(self):
+        self.assertTrue(world._new_place_has_cause("The Old Oak", MAP_T19_NARR, MAP_T19, {"player": {}},
+                                                   {"status": "repaired", "destination": "The Old Oak"}))
+        self.assertTrue(world._new_place_has_cause("The Old Oak", "You walk.", "I walk to the old oak.",
+                                                   {"player": {}}, {"status": "repaired"}))
+
+    def test_map_t13_the_gates_of_the_town_stand_in_the_town(self):
+        with _notes(), connect().closing() as conn:
+            gate = world._upsert_location(conn, f"the gates of {self.town_name}")
+            parent = int(conn.execute("SELECT parent_id FROM locations WHERE id = ?", (gate,)).fetchone()[0])
+            conn.commit()
+        self.assertEqual(parent, self.settle)
+
+    def test_magic_t4_a_job_steps_gate_with_the_towns_name_is_the_gate_on_record(self):
+        gate = self._row("Sect Outer Court Gate", parent_id=self.settle)
+        before = self._count()
+        with _notes() as ledger, connect().closing() as conn:
+            found = world._upsert_location(conn, f"Sect Outer Court Gate, {self.town_name}",
+                                           "Where the job Task not named leads.")
+            conn.commit()
+        self.assertEqual(found, gate)
+        self.assertEqual(self._count(), before)
+        self.assertIn("resolved_to_known", _decisions(ledger))
+
+    def test_outside_the_town_is_not_read_as_in_it(self):
+        with connect().closing() as conn:
+            self.assertIsNone(world._town_named_by(conn, f"Outside {self.town_name}"))
+            self.assertIsNone(world._town_named_by(conn, f"the road to {self.town_name}"))
+
+    def test_people_t1_brida_shown_at_her_stall_files_no_place_cinderford(self):
+        market = self._row("Cinderford Market")
+        self._set_here(market)
+        before = self._count()
+        with _notes() as ledger, connect().closing() as conn:
+            place = world._person_op_place(conn, "Cinderford", {"name": "Brida", "_shown_here": True,
+                                                                "_player_moving": False})
+            conn.commit()
+        self.assertEqual(place, market)
+        self.assertEqual(self._count(), before)
+        self.assertIn("person_place_not_made", _decisions(ledger))
+
+    def test_someone_spoken_of_elsewhere_still_gets_their_place(self):
+        market = self._row("Cinderford Market")
+        self._set_here(market)
+        before = self._count()
+        with _notes(), connect().closing() as conn:
+            place = world._person_op_place(conn, "Harrowgate Mill", {"name": "Old Tom", "_shown_here": False})
+            conn.commit()
+        self.assertNotEqual(place, market)
+        self.assertEqual(self._count(), before + 1)
+
+
 if __name__ == "__main__":
     unittest.main()
