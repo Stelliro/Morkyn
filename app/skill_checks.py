@@ -1621,7 +1621,11 @@ _KEY_IN_LOCK_RE = re.compile(
 
 SKILL_TRIGGER_PATTERNS: list[tuple[str, str]] = [
     # Striking a flint, a match or a bargain is not a blow (playtest #102).
-    (r"\b(attack|strike(?!\s+(?:the\s+|a\s+|an\s+|my\s+|his\s+|her\s+)?(?:flint|match|light|steel|tinder|spark|bell|deal|bargain|camp|tent|sail|chord|note|pose|balance|entry|entries|name|names|line|lines|record|records|word|words|debt|sum|figure|charge|clause|it\s+(?:from|out|off|through)|that\s+(?:entry|name|line|out)|them\s+(?:from|out|off)|(?:[\w'’-]+\s+){0,4}?(?:from|out\s+of|off)\s+(?:the\s+|a\s+|my\s+|his\s+|her\s+|[\w'’-]+['’]s\s+)?(?:[\w'’-]+\s+){0,2}?(?:ledger|books?|records?|tally|roll|list|register|page|slate))\b)|slash|stab|swing|fight|melee)\b", "melee"),
+    # Readiness for a fight is not a blow: "blade drawn, ready for a fight"
+    # rolled melee and opened a fight whose target was the noun "fight"
+    # (staged full4, factions T16). "Fight" after "for a / ready to" is the
+    # thing awaited; a blow names its act ("I slash at", "I fight him").
+    (r"\b(attack|strike(?!\s+(?:the\s+|a\s+|an\s+|my\s+|his\s+|her\s+)?(?:flint|match|light|steel|tinder|spark|bell|deal|bargain|camp|tent|sail|chord|note|pose|balance|entry|entries|name|names|line|lines|record|records|word|words|debt|sum|figure|charge|clause|it\s+(?:from|out|off|through)|that\s+(?:entry|name|line|out)|them\s+(?:from|out|off)|(?:[\w'’-]+\s+){0,4}?(?:from|out\s+of|off)\s+(?:the\s+|a\s+|my\s+|his\s+|her\s+|[\w'’-]+['’]s\s+)?(?:[\w'’-]+\s+){0,2}?(?:ledger|books?|records?|tally|roll|list|register|page|slate))\b)|slash|stab|swing|(?<!for a )(?<!for any )(?<!for the )(?<!ready to )(?<!prepared to )fight|melee)\b", "melee"),
     # The verbs only: "I eat the soup by the fire" rolled ranged (7B run 5, T30),
     # and "bow to her" is a greeting.
     (r"\b(shoot|(?<!the )(?<!by )(?<!a )(?<!of )fire (?:at|on|upon|into|a|an|the|my|arrows?|bolts?|shots?|again)|"
@@ -1639,8 +1643,17 @@ SKILL_TRIGGER_PATTERNS: list[tuple[str, str]] = [
      r"blow|blows|elbow|elbows|haymaker|haymakers|cross|fist|fists|knee|knees|headbutt|headbutts|combination)\b))\b", "ranged"),
     # The player creeping, not the water: "With the water starting to creep back"
     # rolled stealth and a critical failure (8B run 37, T6).
+    # Going unseen in other words is stealth too: "creep between the trees,
+    # trying to slip past without being seen or heard" rolled nothing (staged
+    # full4, skills T15). Going unseen, slipping past, and moving quietly, read
+    # from the player's own acts ("without being seen" is cut by acts_now as a
+    # thing not done, so the act words carry it).
     (r"\b(sneak|hide|stealth)\b|\bi\s+(?:\w+\s+)?creep\b|\bcreep(?:s|ing)?\s+(?:up|along|toward|towards|past|around|closer|"
-     r"forward|into|behind|through)\b(?<!water creep)", "stealth"),
+     r"forward|into|behind|through|between|among|by)\b(?<!water creep)|"
+     r"\b(?:unseen|unnoticed|undetected)\b|"
+     r"\bslip(?:s|ping)?\s+(?:past|by|between|unseen|away\s+unseen)\b|"
+     r"\b(?:move|moves|moving|step|steps|stepping|walk|walks|walking|edge|edges|edging)\s+(?:\w+\s+)?(?:quietly|silently|soundlessly)\b",
+     "stealth"),
     (r"\b(persuade|convince|negotiate)\b", "persuasion"),
     # A price named to someone is a bargain: '"Six gold, there and back, and I
     # pull my own weight on the oars. Do we have a deal?"' rolled nothing (8B
@@ -2002,8 +2015,13 @@ _THING_STRIKES_RE = re.compile(
     r"(?:something|a|an|the|some|solid|hard|stone|rock|wood|metal|iron|bone)\b[^.!?,;]*",
     re.IGNORECASE,
 )
+# A fight awaited is not a blow (staged full4, factions T16: "blade drawn, ready
+# for a fight"). The trigger table and _COMBAT_LINE_RE hold the same words as
+# lookbehinds; world._turn_intent strips this before it counts combat words.
+AWAITED_FIGHT_RE = re.compile(r"\b(?:for\s+(?:a|any|the)|ready\s+to|prepared\s+to)\s+fight\b", re.I)
+
 _COMBAT_LINE_RE = re.compile(
-    r"\b(?:(?:attack|fight|slash|stab|punch|kick|shoot)(?:s|es|ed|ing|bed|bing)?"
+    r"\b(?:(?:attack|(?<!for a )(?<!for any )(?<!for the )(?<!ready to )(?<!prepared to )fight|slash|stab|punch|kick|shoot)(?:s|es|ed|ing|bed|bing)?"
     r"|(?:strikes?|striking|struck)\b(?!\s+(?:the\s+|a\s+|an\s+|my\s+|his\s+|her\s+)?(?:flint|match|light|steel|tinder|spark|bell|deal|bargain|camp|tent|sail|chord|note|pose|balance|entry|entries|name|names|line|lines|record|records|word|words|debt|sum|figure|charge|clause|it\s+(?:from|out|off|through)|that\s+(?:entry|name|line|out)|them\s+(?:from|out|off)|(?:[\w'’-]+\s+){0,4}?(?:from|out\s+of|off)\s+(?:the\s+|a\s+|my\s+|his\s+|her\s+|[\w'’-]+['’]s\s+)?(?:[\w'’-]+\s+){0,2}?(?:ledger|books?|records?|tally|roll|list|register|page|slate))\b))\b",
     re.I,
 )

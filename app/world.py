@@ -7678,6 +7678,10 @@ def _turn_intent(player_input: str) -> tuple[str, list[str]]:
         combat_line = acts_now(combat_line)
     except Exception:
         pass
+    # "ready for a fight" awaits one; it strikes no one (staged full4, factions T16).
+    from app.skill_checks import AWAITED_FIGHT_RE
+
+    combat_line = AWAITED_FIGHT_RE.sub(" ", combat_line)
     combat_tokens = _intent_tokens(_THING_STRIKES_RE.sub(" ", _MOTION_NOT_COMBAT_RE.sub(" ", combat_line)))
     scores: list[tuple[str, int]] = []
     lowered = str(player_input or "").lower()
@@ -25987,9 +25991,37 @@ def _gate_model_skill_gains(result: dict[str, Any], player_input: str) -> list[d
         return []
     line = _QUOTED_SPEECH_RE.sub(" ", _player_line(player_input)).lower()
     training = bool(_TRAINING_RE.search(line))
+    # A skill the engine rolled a check for this turn was used (staged full4,
+    # skills T16/T17: "search the undergrowth" rolled perception and "mend the
+    # seam" rolled craft, and the model's gains were dropped as "not used").
+    # Its growth is the engine's practice for that roll (_practice_skill_change),
+    # so the model's own size is not applied on top or instead.
+    rolled: set[str] = set()
+    for check in result.get("skill_checks") or []:
+        if _practice_counts(check):
+            row = check.get("skill") if isinstance(check.get("skill"), dict) else {}
+            for raw in (row.get("name"), row.get("code"), check.get("skill_source")):
+                text = str(raw or "").strip().lower()
+                if text:
+                    rolled.add(text)
+                    rolled.add(str(_display_skill_name(norm_name(text)) or "").lower())
     kept: list[Any] = []
     dropped: list[dict[str, Any]] = []
+    left_to_practice: list[dict[str, Any]] = []
     for change in changes:
+        if (
+            isinstance(change, dict)
+            and not change.get("_engine_practice")
+            and rolled
+            and int(_float(change.get("delta"), 0)) > 0
+            and (
+                str(change.get("name") or "").strip().lower() in rolled
+                or str(_display_skill_name(norm_name(str(change.get("name") or ""))) or "").lower() in rolled
+            )
+        ):
+            left_to_practice.append(change)
+            turn_ledger.note("reward", "skill_gain_left_to_practice", skill=change.get("name"), delta=change.get("delta"))
+            continue
         if (
             not isinstance(change, dict)
             or change.get("_engine_practice")
@@ -26008,8 +26040,13 @@ def _gate_model_skill_gains(result: dict[str, Any], player_input: str) -> list[d
         else:
             dropped.append(change)
             turn_ledger.note("reward", "skill_gain_dropped_not_used", skill=change.get("name"), delta=change.get("delta"))
-    if dropped:
+    if dropped or left_to_practice:
         result["skill_changes"] = kept
+    if left_to_practice:
+        result.setdefault("_reward_gate", {})["skill_left_to_practice"] = [
+            {"name": c.get("name"), "delta": c.get("delta")} for c in left_to_practice
+        ]
+    if dropped:
         result.setdefault("_reward_gate", {})["skill_dropped"] = [
             {"name": c.get("name"), "delta": c.get("delta")} for c in dropped
         ]
@@ -29760,10 +29797,41 @@ def _record_skill_check_rolls(conn, result: dict[str, Any], turn: int) -> None:
                         "act_family": str(check.get("act_family") or "")[:20],
                     }
                     if check.get("act")
+                    else {"practice": True, "skill": str(skill.get("name") or code)[:60]}
+                    if _practice_counts(check)
                     else {}
                 ),
             },
         )
+
+
+# Check kinds that are not the player's own trained work: talk is answered by
+# people (its growth would come from every question), encounter and event
+# rolls are the world's, and an attribute is not a skill to learn.
+_NO_PRACTICE_CATEGORIES = frozenset({"social", "encounter", "event"})
+_NO_PRACTICE_CODES = frozenset({"general", "strength", "constitution", "dexterity", "intelligence", "wisdom", "charisma"})
+
+
+def _practice_counts(check: Any) -> bool:
+    """Whether this rolled check is practice of its skill (staged full4, skills T16/T17).
+
+    A declared act always is (#85a). So is any other check the engine rolled
+    for the player's own work ("search the undergrowth" -> perception,
+    "climb the stone" -> athletics): the engine rolled that skill this turn, so
+    the skill was used. Talk, a blow at someone (the fight's own rules) and
+    the world's encounter rolls are not.
+    """
+    if not isinstance(check, dict) or check.get("natural") is None or check.get("enabled") is False:
+        return False
+    if check.get("act"):
+        return True
+    if check.get("attack") or check.get("social_attitude"):
+        return False
+    skill = check.get("skill") if isinstance(check.get("skill"), dict) else {}
+    code = str(check.get("skill_code") or skill.get("code") or "")
+    if not code or code in _NO_PRACTICE_CODES:
+        return False
+    return str(skill.get("category") or "") not in _NO_PRACTICE_CATEGORIES
 
 
 def _previous_act(conn, turn_now: int) -> dict[str, Any] | None:
@@ -29923,7 +29991,7 @@ def _practice_skill_change(conn, check: dict[str, Any], skills: list[dict[str, A
     success or the second try; one the player has rises each 6 points. The
     amount is a "trivial" band, rolled and speed-scaled like any skill gain.
     """
-    if not isinstance(check, dict) or not check.get("act") or check.get("natural") is None:
+    if not _practice_counts(check):
         return None
     skill = check.get("skill") if isinstance(check.get("skill"), dict) else {}
     code = str(skill.get("code") or "")
@@ -29938,7 +30006,7 @@ def _practice_skill_change(conn, check: dict[str, Any], skills: list[dict[str, A
     try:
         for row in conn.execute(
             "SELECT band FROM dice_rolls WHERE source = 'skill_check' AND tag = ? AND turn < ? "
-            "AND inputs LIKE '%\"act\"%'",
+            "AND (inputs LIKE '%\"act\"%' OR inputs LIKE '%\"practice\"%')",
             (f"check:{code}", int(turn)),
         ).fetchall():
             before += _points(str(row["band"] or ""))
@@ -29949,7 +30017,7 @@ def _practice_skill_change(conn, check: dict[str, Any], skills: list[dict[str, A
         target = str(check.get("skill_source") or name)
         if after // 6 <= before // 6:
             return None
-        note = f"Practised: {str(check.get('act'))[:80]}"
+        note = f"Practised: {_practice_what(check)}"
     else:
         # No skill of this kind yet. A related trade does not grow from
         # another trade's work; the work itself is learned.
@@ -29958,8 +30026,14 @@ def _practice_skill_change(conn, check: dict[str, Any], skills: list[dict[str, A
         if after < 2:
             return None
         target = name
-        note = f"Learned by doing: {str(check.get('act'))[:80]}"
+        note = f"Learned by doing: {_practice_what(check)}"
     return {"name": target, "delta_band": "trivial", "notes": note, "_engine_practice": True}
+
+
+def _practice_what(check: dict[str, Any]) -> str:
+    """The work a practice note names: the declared act, else what the roll was for, else the skill."""
+    skill = check.get("skill") if isinstance(check.get("skill"), dict) else {}
+    return str(check.get("act") or check.get("for") or skill.get("name") or "")[:80]
 
 
 # What a turn's intent costs as an action (player_resources.action_resource_delta).
@@ -31614,8 +31688,13 @@ def play_turn(
             from app.sketches import revive_named_by_player
 
             with connect().closing() as c_fade:
-                if revive_named_by_player(c_fade, player_input, _turn_value(c_fade) + 1):
-                    context = get_state(include_hidden=True)
+                revived = revive_named_by_player(c_fade, player_input, _turn_value(c_fade) + 1)
+            # Read the state once the revive is committed (staged full4, items T22):
+            # read inside the block, the other connection could not see the revived
+            # row and hit "database is locked" on its own writes, so the attack
+            # reader never asked about "Merchant 1 @E" and the punch ran no attack.
+            if revived:
+                context = get_state(include_hidden=True)
         except Exception as exc:
             turn_ledger.note("npc", "faded_revive_failed", error=f"{type(exc).__name__}: {exc}"[:200])
     used_fallback = False
