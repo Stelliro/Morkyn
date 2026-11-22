@@ -345,5 +345,148 @@ class PlaceWriteGate(_World):
         self.assertEqual(seen, [True, False, False])
 
 
+# ---------------------------------------------------------------------------------------------------------
+# B5, B9, B10. People: where they stand, their job, their stance, their health
+# ---------------------------------------------------------------------------------------------------------
+
+
+class _People(_World):
+    def _person(self, name, place, role="stablehand", attitude="neutral", **fields) -> str:
+        with connect().closing() as conn:
+            code = world._next_code(conn, "npcs", "")
+            conn.execute(
+                "INSERT INTO npcs (code, location_id, name, race, role, summary, attitude, trust, known_facts) "
+                "VALUES (?, ?, ?, 'human', ?, '', ?, 0, '[]')", (code, place, name, role, attitude))
+            for key, value in fields.items():
+                conn.execute(f"UPDATE npcs SET {key} = ? WHERE code = ?", (value, code))
+            conn.commit()
+        return code
+
+    def _npc(self, code):
+        with connect().closing() as conn:
+            return dict(conn.execute("SELECT * FROM npcs WHERE code = ?", (code,)).fetchone())
+
+    def _upsert(self, npc):
+        with _notes() as ledger, connect().closing() as conn:
+            world._upsert_npc(conn, npc)
+            conn.commit()
+        return _decisions(ledger)
+
+
+class APersonShownWithThePlayerStays(_People):
+    def test_relationships_t13_idonys_stable_op_does_not_take_her_from_the_market(self):
+        market = self._stand_in_town("Cinderford Market")
+        stable = self._row("Idony's Stable", parent_id=market)
+        code = self._person("Idony", market)
+        notes = self._upsert({"name": "Idony", "code": code, "role": "stablehand", "location": "Idony's Stable",
+                              "_shown_here": True, "_player_moving": False, "_role_in_story": False})
+        self.assertEqual(int(self._npc(code)["location_id"]), market)
+        self.assertIn("kept_with_player", notes)
+        self.assertTrue(stable)
+
+    def test_a_person_the_story_does_not_show_may_go(self):
+        market = self._stand_in_town("Cinderford Market")
+        stable = self._row("Idony's Stable", parent_id=market)
+        code = self._person("Idony", market)
+        self._upsert({"name": "Idony", "code": code, "role": "stablehand", "location": "Idony's Stable",
+                      "_shown_here": False, "_player_moving": False, "_role_in_story": False})
+        self.assertEqual(int(self._npc(code)["location_id"]), stable)
+
+    def test_shown_in_story_reads_the_code_or_the_stored_name(self):
+        market = self._stand_in_town("Cinderford Market")
+        code = self._person("Rhys Trask", market, role="tinker")
+        with connect().closing() as conn:
+            self.assertTrue(world._shown_in_story(conn, {"code": code}, f"You stride toward Rhys Trask [[{code}]]."))
+            self.assertTrue(world._shown_in_story(conn, {"name": "Rhys Trask"}, "Rhys ducks. Rhys Trask laughs."))
+            self.assertFalse(world._shown_in_story(conn, {"code": code, "name": "Rhys Trask"}, "The market hums."))
+
+
+class AJobAndAStanceAreFacts(_People):
+    def test_map_t20_a_scholar_is_not_made_a_shopkeeper_by_an_op(self):
+        here = self._stand_in_town("Stookworth Square")
+        code = self._person("Gideon", here, role="scholar")
+        notes = self._upsert({"name": "Gideon", "code": code, "role": "shopkeeper", "_role_in_story": False})
+        self.assertEqual(self._npc(code)["role"], "scholar")
+        self.assertIn("role_kept", notes)
+
+    def test_fighting_t30_angry_merchant_keeps_the_apprentice(self):
+        here = self._stand_in_town("Cinderford Market")
+        code = self._person("Eda Lockwood", here, role="apprentice")
+        self._upsert({"name": "Eda Lockwood", "code": code, "role": "angry merchant", "_role_in_story": False})
+        self.assertEqual(self._npc(code)["role"], "apprentice")
+
+    def test_a_fuller_job_or_one_the_story_states_lands(self):
+        here = self._stand_in_town("Cinderford Market")
+        code = self._person("Arnulf", here, role="merchant")
+        self._upsert({"name": "Arnulf", "code": code, "role": "spice merchant", "_role_in_story": False})
+        self.assertEqual(self._npc(code)["role"], "spice merchant")
+        self._upsert({"name": "Arnulf", "code": code, "role": "smith", "_role_in_story": True})
+        self.assertEqual(self._npc(code)["role"], "smith")
+
+    def test_role_in_story_needs_the_job_beside_the_person(self):
+        here = self._stand_in_town("Cinderford Market")
+        code = self._person("Arnulf", here, role="merchant")
+        with connect().closing() as conn:
+            self.assertTrue(world._role_in_story(conn, {"code": code, "role": "smith"},
+                                                 f"Arnulf [[{code}]], the town smith, nods."))
+            self.assertFalse(world._role_in_story(conn, {"code": code, "role": "smith"},
+                                                  f"Arnulf [[{code}]] nods. A smith hammers nearby."))
+
+    def test_relationships_t15_and_items_t44_a_mood_is_no_stance(self):
+        here = self._stand_in_town("Cinderford Market")
+        idony = self._person("Idony", here, attitude="friendly")
+        notes = self._upsert({"name": "Idony", "code": idony, "role": "stablehand", "attitude": "tired"})
+        self.assertEqual(self._npc(idony)["attitude"], "friendly")
+        self.assertIn("attitude_mood_kept", notes)
+        self._upsert({"name": "Idony", "code": idony, "role": "stablehand", "attitude": "grateful"})
+        self.assertEqual(self._npc(idony)["attitude"], "friendly")
+        self._upsert({"name": "Idony", "code": idony, "role": "stablehand", "attitude": "wary"})
+        self.assertEqual(self._npc(idony)["attitude"], "wary")
+
+    def test_a_profile_fill_never_heals_a_hurt_person(self):
+        here = self._stand_in_town("Cinderford Market")
+        code = self._person("Rhys Trask", here, role="tinker", health=5, max_health=21, attack_min=0, attack_max=0)
+        with connect().closing() as conn:
+            world._ensure_combat_profiles_here(conn)
+            row = conn.execute("SELECT health, max_health, attack_max FROM npcs WHERE code = ?", (code,)).fetchone()
+        self.assertEqual((int(row[0]), int(row[1])), (5, 21))
+        self.assertGreater(int(row[2]), 0)
+
+
+# ---------------------------------------------------------------------------------------------------------
+# B6, B8. A place's own code is no new place; a told name names the person spoken to
+# ---------------------------------------------------------------------------------------------------------
+
+
+class NamesOfPlacesAndPeople(_People):
+    def test_fighting_t27_cinderford_market_l1_is_cinderford_market(self):
+        market = self._stand_in_town("Cinderford Market")
+        code = self._code(market)
+        with _notes() as ledger, connect().closing() as conn:
+            before = conn.execute("SELECT COUNT(*) FROM locations").fetchone()[0]
+            found = world._find_location_id(conn, f"Cinderford Market {code}")
+            after = conn.execute("SELECT COUNT(*) FROM locations").fetchone()[0]
+        self.assertEqual(found, market)
+        self.assertEqual(before, after)
+        self.assertIn("code_suffix_is_the_place", _decisions(ledger))
+
+    def test_map_t2_im_elara_names_the_woman_spoken_to(self):
+        from app import unnamed
+
+        here = self._stand_in_town("Sect Outer Court Gate")
+        with connect().closing() as conn:
+            shell = world.create_shell_npc(conn, here, role="guard", kind="Woman")
+            conn.commit()
+        code = shell["code"]
+        narr = ('The woman looks at you, surprised. "Hello," she says. "I didn\'t expect to be greeted so kindly. '
+                'I\'m Elara. And who might you be?"')
+        self.assertTrue(unnamed.told_own_name(narr, "Elara"))
+        self.assertFalse(unnamed.told_own_name("You think of Elara, your sister.", "Elara"))
+        with _notes(), connect().closing() as conn:
+            world._ensure_npcs_from_narration(conn, {"npcs": []}, narr, here, focus={code})
+            rows = conn.execute("SELECT code, name FROM npcs WHERE name = 'Elara'").fetchall()
+        self.assertEqual([(r[0], r[1]) for r in rows], [(code, "Elara")])
+
+
 if __name__ == "__main__":
     unittest.main()

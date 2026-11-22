@@ -2057,6 +2057,35 @@ def addressed_numbered(conn, location_id: int | None, role: str, focus: Any) -> 
     return rows[0] if len(rows) == 1 else None
 
 
+_SELF_INTRO_RE = r"\b(?:I'm|I\s+am|I’m|my\s+name(?:'s|’s|\s+is)|name(?:'s|’s)|call\s+me)\s+"
+
+
+def told_own_name(text: str, name: str) -> bool:
+    """Someone in the scene says the name as their own, inside speech ("I'm Elara", "my name is Elara")."""
+    name = str(name or "").strip()
+    if not name:
+        return False
+    for quote in re.findall(r"[\"“]([^\"”]{1,400})[\"”]", str(text or "")):
+        if re.search(_SELF_INTRO_RE + re.escape(name) + r"(?![\w])", quote, re.I):
+            return True
+    return False
+
+
+def addressed_one_numbered(conn, location_id: int | None, focus: Any) -> Any:
+    """The one still-numbered person here whom this turn is about (any kind); None when none or several."""
+    focus = {str(c).upper() for c in focus or () if str(c).strip()}
+    if not location_id or not focus:
+        return None
+    try:
+        rows = conn.execute(
+            "SELECT * FROM npcs WHERE location_id = ? AND COALESCE(died_turn, 0) = 0", (int(location_id),)
+        ).fetchall()
+    except Exception:
+        return None
+    rows = [r for r in rows if still_numbered(r) and str(r["code"] or "").upper() in focus]
+    return rows[0] if len(rows) == 1 else None
+
+
 def give_name(conn, row: Any, name: str) -> dict[str, Any]:
     """A numbered row takes the name the scene gives it, keeping its code and number; the old label is an alias."""
     name = str(name or "").strip()

@@ -2353,6 +2353,77 @@ def _social_attitude_held(stored: str, rolled: str, outcome: str, weight: str) -
     return rolled, ""
 
 
+def _stance_not_a_mood(existing: Any, attitude: str) -> str:
+    """A stored stance (a word of the engine's attitude scale) is replaced only by another stance.
+
+    "tired" (relationships T15, from a scene) and "grateful" (items T44, for a
+    gift the engine refused) overwrote a person's stance toward the player
+    (staged run 2026-11-23 full7). A mood is how the scene shows them, not how
+    they stand with the player; the stance stays. Noted ``attitude_mood_kept``.
+    """
+    try:
+        stored = str(existing["attitude"] or "").strip().lower()
+    except Exception:
+        return attitude
+    given = str(attitude or "").strip().lower()
+    if not given or given == stored or stored not in _ATTITUDE_WARMTH or given in _ATTITUDE_WARMTH:
+        return attitude
+    try:
+        name = str(existing["name"] or "")
+    except Exception:
+        name = ""
+    turn_ledger.note("npc", "attitude_mood_kept", name=name, kept=stored, given=given)
+    return stored
+
+
+def _role_head(role: str) -> str:
+    words = [w for w in re.findall(r"[a-z]+", str(role or "").lower()) if w not in _ATTITUDE_WARMTH]
+    if not words:
+        return ""
+    head = words[-1]
+    return head[:-1] if len(head) > 4 and head.endswith("s") and not head.endswith("ss") else head
+
+
+def _role_change_shown(stored: str, given: str, npc: dict[str, Any]) -> bool:
+    """May an op's role replace a person's stored job? A fuller form of the same job, or one the story states."""
+    if "_role_in_story" not in npc:
+        return True  # not a player's turn read against its story (setup, the opening, other callers)
+    s_head, g_head = _role_head(stored), _role_head(given)
+    if not g_head or g_head == s_head:
+        return True
+    stored_words = set(re.findall(r"[a-z]+", str(stored or "").lower()))
+    if g_head in stored_words:
+        return True
+    return bool(npc.get("_role_in_story"))
+
+
+def _role_in_story(conn, npc: dict[str, Any], narration: str) -> bool:
+    """The op's job word stands in a sentence of the kept story that names this person (code or name)."""
+    head = _role_head(str(npc.get("role") or ""))
+    text = str(narration or "")
+    if not head or not text:
+        return False
+    code = norm_name(str(npc.get("code") or ""))
+    name = norm_name(str(npc.get("name") or ""))
+    marks = []
+    if code and not _is_place_or_item_code(code):
+        marks.append(re.escape(f"[[{code.upper()}]]"))
+        try:
+            row = conn.execute("SELECT name FROM npcs WHERE code = ?", (code,)).fetchone()
+            if row is not None and str(row["name"] or ""):
+                marks.append(r"(?<![\w])" + re.escape(str(row["name"])) + r"(?![\w])")
+        except Exception:
+            pass
+    if name:
+        marks.append(r"(?<![\w])" + re.escape(name) + r"(?![\w])")
+    if not marks:
+        return False
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        if re.search("|".join(marks), sentence, re.I) and re.search(rf"\b{re.escape(head)}(?:s|es)?\b", sentence, re.I):
+            return True
+    return False
+
+
 def _attitude_not_warmed_by_blows(conn, existing: Any, attitude: str) -> str:
     """The attitude to write for a person row: never warmer than stored for someone the player struck in the fight.
 
@@ -2797,6 +2868,11 @@ def _ensure_combat_profiles_here(conn, ids: list[int] | None = None) -> list[str
         if combat["max_health"] > 0 and combat["attack_max"] > 0:
             continue
         derived = _derive_npc_combat_profile(npc, state)
+        if combat["max_health"] > 0:
+            # Health already on record (only the attack numbers were missing):
+            # the fill never heals a hurt person (staged run 2026-11-23 full7
+            # review of map T10, where Gideon's 0/0 row was a first fill).
+            derived = dict(derived, health=int(npc.get("health") or 0), max_health=int(combat["max_health"]))
         conn.execute(
             "UPDATE npcs SET health = ?, max_health = ?, attack_min = ?, attack_max = ?, defense = ?, dodge = ? WHERE id = ?",
             (derived["health"], derived["max_health"], derived["attack_min"], derived["attack_max"], derived["defense"],
@@ -12223,7 +12299,10 @@ def _hold_unasked_move(conn, result: dict[str, Any], report: dict[str, Any], pla
     typed = bool(_TYPED_PLACE_CODE_RE.search(_player_line(player_input)))
     if typed:
         return report
-    if _line_goes_out_not_in(player_input, dest, town_plan if town_walk else None):
+    # A travel turn ("I set off along the river road", which the line readers
+    # miss) counts as asking for the rules that ran because it was travel.
+    travel_turn = status == "repaired" and rule not in _PROSE_ONLY_RULES and str(intent or "") == "travel"
+    if not travel_turn and _line_goes_out_not_in(player_input, dest, town_plan if town_walk else None):
         # A line whose last doorway motion is out ("I walk out through the town
         # gate onto the east road") asks to leave; entering a building it does
         # not name is not that (staged run 2026-11-23 full6, factions T15: the
@@ -12238,9 +12317,6 @@ def _hold_unasked_move(conn, result: dict[str, Any], report: dict[str, Any], pla
             town_turn["plan"] = None
         return {"status": "dropped_unshown", "from": report.get("from"), "destination": held,
                 "rule": "enter_on_leave", "dropped_rule": rule or status, "held_offer": ""}
-    # A travel turn ("I set off along the river road", which the line readers
-    # miss) counts as asking for the rules that ran because it was travel.
-    travel_turn = status == "repaired" and rule not in _PROSE_ONLY_RULES and str(intent or "") == "travel"
     if not travel_turn and not line_asks_to_go(conn, player_input):
         held = str(dest["name"] or "") if dest is not None else str(
             patch.get("move_to_location") or report.get("destination") or "").strip()
@@ -12253,7 +12329,8 @@ def _hold_unasked_move(conn, result: dict[str, Any], report: dict[str, Any], pla
             town_turn["plan"] = None
         return {"status": "dropped_unshown", "from": report.get("from"), "destination": held, "rule": "unasked_move",
                 "dropped_rule": rule or status, "held_offer": held if dest is not None else ""}
-    untied = _destination_untied(conn, report, patch, dest, town_plan if town_walk else None, player_input, narration)
+    untied = _destination_untied(conn, report, patch, dest, town_plan if town_walk else None, player_input, narration,
+                                 map_walk=result.get("map_walk"))
     if not untied:
         return report
     # The line asks to go, but where the player ends is a place the line names
@@ -12326,7 +12403,8 @@ def _kind_nouns(dest: Any, town_plan: dict[str, Any] | None, name: str) -> list[
 
 
 def _destination_untied(conn, report: dict[str, Any], patch: dict[str, Any], dest: Any,
-                        town_plan: dict[str, Any] | None, player_input: str, narration: str) -> str:
+                        town_plan: dict[str, Any] | None, player_input: str, narration: str,
+                        map_walk: Any = None) -> str:
     """The destination's name when neither the player's line nor the kept story ties the player to it, else "".
 
     One test by the engine's own facts, the destination row or the town plan's
@@ -12354,11 +12432,24 @@ def _destination_untied(conn, report: dict[str, Any], patch: dict[str, Any], des
     name = name.strip()
     if not name:
         return ""
+    if not str(narration or "").strip():
+        return ""  # no story to read the move against (a caller with no narration)
     line = _player_line(player_input)
     named = _place_named_in(line, name, code)
     if named is None or named:
         return ""
-    if _place_named_in(_unspoken(narration or ""), name, code):
+    # The whole story the player reads, quotes included: a sign or a speaker
+    # naming the place is the story naming it (the shop sign "Furlong's
+    # Cookshop" of live batch 4).
+    if _place_named_in(narration or "", name, code):
+        return ""
+    if map_walk and isinstance(map_walk, dict) and map_walk.get("direction") and town_plan is None and (
+        dest is None or not (int(venues._field(dest, "parent_id", 0) or 0) or str(venues._field(dest, "kind", "") or "")
+                             or str(venues._field(dest, "plot_id", "") or ""))
+    ) and not venues.venue_kind_from_name(name):
+        # A walk the line points by direction ("I walk northeast") onto open
+        # ground: the ground the marker reaches is no building the story owes a
+        # mention.
         return ""
     _line, acts = _line_acts(player_input)
     acts_low = str(acts or "").lower()
@@ -12370,7 +12461,11 @@ def _destination_untied(conn, report: dict[str, Any], patch: dict[str, Any], des
         if re.search(rf"\b(?:to|into|inside|toward|towards|onto|through|in\s+at){tail}", acts_low):
             return ""
         if re.search(rf"\b(?:into|inside|enter|enters|entered|reach|reaches|reached|arrive\s+at|arrives\s+at|"
-                     rf"arrived\s+at){tail}", story_low):
+                     rf"arrived\s+at)[,:]?{tail}", story_low):
+            return ""
+        # The story stands the player in that kind of place ("The street is
+        # quiet." after stepping out; "Inside, the shop is cluttered.").
+        if re.search(rf"(?:^|[.!?]\s+|\n)(?:inside,\s+|outside,\s+)?the\s+{re.escape(noun)}\b", story_low):
             return ""
     doorway = venue_move_intent(acts)
     here = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
@@ -16321,6 +16416,18 @@ def _find_location_id(
         row = _match_location_by_name(conn, value)
         if row:
             return int(row["id"])
+        # A name with a place's own code stuck to it is that place: "Cinderford
+        # Market L1" (an event's LOC copying the prose's "Cinderford Market
+        # [[L1]]") filed a second market, where a person was later refiled
+        # (staged run 2026-11-23 full7, fighting T27/T47).
+        coded = re.fullmatch(r"(.+?)\s*\[?\[?#?(L\d+)\]?\]?", value.strip(), re.I)
+        if coded:
+            row = conn.execute("SELECT id, name FROM locations WHERE code = ?", (coded.group(2).upper(),)).fetchone()
+            said = set(re.findall(r"[a-z]+", coded.group(1).lower())) - {"the", "a", "an", "of"}
+            named = set(re.findall(r"[a-z]+", str(row["name"] if row is not None else "").lower())) - {"the", "a", "an", "of"}
+            if row is not None and said and (said <= named or named <= said):
+                turn_ledger.note("place", "code_suffix_is_the_place", name=value, code=coded.group(2).upper())
+                return int(row["id"])
         # A placeholder is no place: LOC "Unknown" for Captain Veyra, only spoken
         # of, minted a place called Unknown (8B run 118, T3). Someone whose place
         # is not known is filed in the town the player is in.
@@ -16761,6 +16868,67 @@ def _repair_role_name_drift(conn, text: str) -> tuple[str, list[dict[str, Any]]]
         out = re.sub(rf"\b{re.escape(title)}\s+(?={re.escape(given)}\b)", "", out)
         changes.append({"why": "wrong_title", "title": title, "person": person, "held_by": holders[0]})
     return out, changes
+
+
+def _stays_with_player(conn, existing, location_id: Any, npc: dict[str, Any]) -> bool:
+    """A living person who stands where the player is, and whom this turn's kept story shows, stays there.
+
+    An NPC op's LOC is often where the person works or lives, not where they
+    are now: Idony's op named "Idony's Stable" while the story had her in the
+    market with the player, Giselle's named her new store while the player
+    spoke to her, Rhys's named a second market row while the player punched
+    him (staged run 2026-11-23 full7: relationships T13, items T16, fighting
+    T47-48), and each later line found them absent. The story the player read
+    decides: shown here this turn, they are here. When the player moves this
+    turn the arrival rules place the people who come along, so this holds
+    only on a turn with no move.
+    """
+    try:
+        if _dead_row(existing) or not npc.get("_shown_here"):
+            return False
+        if npc.get("_player_moving"):
+            return False
+        here_row = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+        here = int((here_row[0] if here_row else 0) or 0)
+        at = int(existing["location_id"] or 0)
+        asked = int(location_id or 0)
+    except Exception:
+        return False
+    if not here or at != here or asked == here:
+        return False
+    turn_ledger.note("npc", "kept_with_player", name=str(existing["name"] or ""),
+                     code=str(existing["code"] or ""), asked=asked, here=here,
+                     why="shown in this turn's story where the player is")
+    return True
+
+
+def _shown_in_story(conn, npc: dict[str, Any], narration: str) -> bool:
+    """The kept story shows this op's person: their [[code]] or their stored name (the op's name as fallback)."""
+    text = str(narration or "")
+    if not text:
+        return False
+    code = norm_name(str(npc.get("code") or ""))
+    name = norm_name(str(npc.get("name") or ""))
+    row = None
+    try:
+        if code and re.fullmatch(r"[A-Za-z]{1,3}", code):
+            row = conn.execute("SELECT code, name FROM npcs WHERE code = ?", (code,)).fetchone()
+        if row is None and name:
+            row = conn.execute("SELECT code, name FROM npcs WHERE name = ? COLLATE NOCASE LIMIT 1", (name,)).fetchone()
+    except Exception:
+        row = None
+    names = {name}
+    codes = {code} if code else set()
+    if row is not None:
+        names.add(str(row["name"] or ""))
+        codes.add(str(row["code"] or ""))
+    for c in codes:
+        if c and f"[[{c.upper()}]]" in text.upper():
+            return True
+    for n in names:
+        if n and re.search(r"(?<![\w])" + re.escape(n) + r"(?![\w])", text, re.I):
+            return True
+    return False
 
 
 def _known_person_place(conn, code: str, name: str, loc_ref: Any) -> int:
@@ -17643,6 +17811,8 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
                 name = str(existing["name"] or name)
                 npc["name"] = name
                 role = str(existing["role"] or role)
+        if existing is not None and _stays_with_player(conn, existing, location_id, npc):
+            location_id = int(existing["location_id"])
         if (
             existing is not None
             and int(existing["location_id"] or 0) != int(location_id or 0)
@@ -17664,6 +17834,9 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
             turn_ledger.note("npc", "body_not_moved", code=str(existing["code"] or ""), asked=location_id)
         location_id = int(existing["location_id"])
 
+    if existing is not None and _stays_with_player(conn, existing, location_id, npc):
+        location_id = int(existing["location_id"])
+
     if existing:
         # Shell / nameless / background: refuse full-cast promotion from LLM dumps
         try:
@@ -17679,6 +17852,7 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
             facts = _json(existing["known_facts"] or "[]", [])
             trust = int(existing["trust"] or 0) + trust_delta
             shell_summary = str(existing["summary"] or "")
+            attitude = _stance_not_a_mood(existing, attitude)
             attitude = _attitude_not_warmed_by_blows(conn, existing, attitude)
             if short_sum and short_sum[:40] not in shell_summary:
                 shell_summary = _merge_text(shell_summary, short_sum, 400)
@@ -17720,6 +17894,15 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
                 turn_ledger.note("npc", "role_kept", name=str(existing["name"] or ""), kept=stored_role, given=role,
                                  why="another_persons_role")
                 role = stored_role
+            elif not _role_change_shown(stored_role, role, npc):
+                # A person's job is a fact of the world: an op's new one lands
+                # only as a fuller form of the stored job ("merchant" -> "spice
+                # merchant") or when the kept story says it beside them. Gideon
+                # the scholar became a shopkeeper, Eda "angry merchant" off a
+                # punch (staged run 2026-11-23 full7, map T20, fighting T30).
+                turn_ledger.note("npc", "role_kept", name=str(existing["name"] or ""), kept=stored_role, given=role,
+                                 why="new_job_not_in_story")
+                role = stored_role
         # A re-declared person keeps how they feel and their rank against the
         # op's defaults: NPC_NEW "Delia" (no ATTITUDE, so "neutral") reset her
         # from friendly to neutral after a kind word (factions stage
@@ -17730,6 +17913,7 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
             turn_ledger.note("npc", "attitude_kept", name=str(existing["name"] or ""), kept=stored_attitude,
                              given=attitude)
             attitude = stored_attitude
+        attitude = _stance_not_a_mood(existing, attitude)
         attitude = _attitude_not_warmed_by_blows(conn, existing, attitude)
         if not str(npc.get("rank") or npc.get("overall_rank") or "").strip():
             rank = ""
@@ -24037,6 +24221,14 @@ def _ensure_npcs_from_narration(
                 row = unnamed.addressed_numbered(conn, int(location_id), introduced["role"], focus)
                 if row is not None:
                     renamed = unnamed.give_name(conn, row, introduced["name"])
+            # The person the player speaks to answers with their own name ("I'm
+            # Elara" from Woman 1 @C, asked "What is your name?"): that row
+            # gains it, not a second person beside her (staged run 2026-11-23
+            # full7, map T2). Only one still-numbered person this turn is about.
+            if not renamed and unnamed.told_own_name(text, introduced["name"]):
+                row = unnamed.addressed_one_numbered(conn, int(location_id), focus)
+                if row is not None:
+                    renamed = unnamed.give_name(conn, row, introduced["name"])
         except Exception:
             renamed = None
         if renamed:
@@ -29371,6 +29563,18 @@ def apply_turn(
                     r"(?<![\w])" + re.escape(norm_name(str(npc.get("name") or ""))) + r"(?![\w])",
                     str(narration or ""), re.I,
                 ))
+            if isinstance(npc, dict) and input_kind == "player":
+                # Whether the story shows this person this turn, and whether the
+                # player moves: a person shown where the player is stays there
+                # (_stays_with_player).
+                try:
+                    npc["_shown_here"] = _shown_in_story(conn, npc, _unspoken(narration or "") or narration)
+                    npc["_role_in_story"] = _role_in_story(conn, npc, narration)
+                    ppatch = result.get("player") if isinstance(result.get("player"), dict) else {}
+                    npc["_player_moving"] = bool(ppatch.get("move_to_location") or ppatch.get("move_to_location_code")
+                                                 or result.get("map_walk"))
+                except Exception:
+                    pass
             upserted_id = _upsert_npc(conn, npc)
             _store_figure_aliases(conn, npc, upserted_id)
             if isinstance(npc, dict) and npc.get("_creature_kind"):

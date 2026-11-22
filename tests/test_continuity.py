@@ -259,6 +259,9 @@ class TestMovementRepair(unittest.TestCase):
         toward the water", described a river valley, and recorded a move back to
         Mosswake Gate. The prose and the map disagreed. The destination cannot be
         recovered from text that never names it, so this is reported, not guessed.
+
+        Since the full7 run (2026-11-23) the move is also held: a destination the line never names and the
+        kept story never reaches is not where the player is (world._destination_untied).
         """
         result = {"player": {"move_to_location_code": "L2"}}
         report = _move(
@@ -266,9 +269,10 @@ class TestMovementRepair(unittest.TestCase):
             "I leave and take the track down toward the water",
             narration="The banks grow steeper and the river runs loud below. Wildflowers fringe the mud.",
         )
-        self.assertEqual(report["status"], "model")
-        self.assertEqual(report.get("prose_mismatch"), "Redmill Ford")
-        self.assertEqual(result["player"]["move_to_location_code"], "L2")
+        self.assertEqual(report["status"], "dropped_unshown")
+        self.assertEqual(report.get("rule"), "destination_untied")
+        self.assertEqual(report.get("destination"), "Redmill Ford")
+        self.assertIsNone(result["player"]["move_to_location_code"])
 
     def test_a_destination_the_prose_does_name_is_not_flagged(self):
         result = {"player": {"move_to_location_code": "L2"}}
