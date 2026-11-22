@@ -2520,6 +2520,11 @@ def plan_turn(conn, text: str, *, input_kind: str = "player", context: dict[str,
         except Exception as exc:  # a planning bug must not cost the turn
             plan = {"kind": "error", "rule": "town_error", "error": f"{type(exc).__name__}: {exc}"[:200], "legs": [],
                     "minutes": 0, "enter": False, "blocked": False}
+        if plan is None:
+            try:
+                plan = _typed_plot_plan(conn, chart, pos, text, context)
+            except Exception:
+                plan = None
         try:
             plan = _answer_pending_lead(conn, chart, pos, text, plan, context)
         except Exception:
@@ -2530,6 +2535,47 @@ def plan_turn(conn, text: str, *, input_kind: str = "player", context: dict[str,
         contract = None
     return {"position": pos, "placed": placed, "plan": plan, "contract": contract,
             "map_id": str(chart.get("id") or ""), "city_id": str(city.get("id") or "")}
+
+
+def _typed_plot_plan(conn, chart: dict[str, Any], pos: dict[str, Any], text: str,
+                     context: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The walk into a plotted building of this town whose code the player typed ("I go to #L4"), before the draft.
+
+    The after-draft rule already goes there (resolve_town_movement, the typed
+    code); planned only then, the draft's town block said nothing of the walk and
+    the prose wandered off down a ravine while the save entered Gage's Shop
+    (staged run 2026-11-23 full4, map T14). Planned here, the block carries the
+    arrival the same way any other town walk does. The same deterministic
+    reading of a typed code the turn uses (entity_kinds._typed_code_travel).
+    """
+    from app import world as W
+    from app.entity_kinds import _typed_code_travel, _types_code
+
+    rows = conn.execute("SELECT id, code, name, parent_id, kind FROM locations ORDER BY id").fetchall()
+    current = _current_location(conn) or {}
+    typed = _typed_code_travel(rows, text, str(current.get("name") or ""))
+    if typed is not None:
+        code = str(typed[0]["code"] or "").upper()
+    else:
+        # "I go to #L4": one typed code on a line that goes somewhere. After the
+        # draft the going ask confirms it (entity_kinds.settle_place_reference);
+        # a plan the ask does not confirm is dropped (resolve_town_movement).
+        line = W._player_line(text)
+        own = [r for r in rows if r["code"] and int(r["id"]) != int(current.get("id") or 0)
+               and _types_code(line, str(r["code"]))]
+        if len(own) != 1 or not W.line_asks_to_go(conn, text):
+            return None
+        code = str(own[0]["code"] or "").upper()
+    row = conn.execute("SELECT * FROM locations WHERE code = ? COLLATE NOCASE", (code,)).fetchone()
+    if row is None or int(row["id"]) == int(current.get("id") or 0) or int(row["id"]) in W._places_denied_in(rows, text):
+        return None
+    plot = str(row["plot_id"] or "")
+    if not plot or plot == str(pos.get("inside") or ""):
+        return None
+    plan = plan_to_plot(conn, chart, pos, plot, enter=True, rule="town_enter", context=context)
+    if plan is not None:
+        plan["typed_code"] = code
+    return plan
 
 
 def _answer_pending_lead(conn, chart: dict[str, Any], pos: dict[str, Any], text: str, plan: dict[str, Any] | None,
@@ -2768,6 +2814,10 @@ def resolve_town_movement(conn, result: dict[str, Any], player_input: str, *, in
     # walked to and entered here; any other place is world travel for the
     # legacy rules, with no town walk of this turn's plan left to apply.
     typed_code = str(result.get("_place_by_typed_code") or "").strip().upper()
+    if isinstance(plan, dict) and plan.get("typed_code") and str(plan["typed_code"]).upper() != typed_code:
+        # Planned before the draft from a typed code the going ask did not confirm.
+        turn_ledger.note("movement", "typed_plan_unconfirmed", code=str(plan["typed_code"]))
+        town_turn["plan"] = plan = None
     if typed_code:
         typed_rows = conn.execute("SELECT id, code, name, parent_id, kind FROM locations ORDER BY id").fetchall()
         trow = conn.execute("SELECT * FROM locations WHERE code = ? COLLATE NOCASE", (typed_code,)).fetchone()

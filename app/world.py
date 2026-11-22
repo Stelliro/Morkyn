@@ -769,6 +769,11 @@ def is_plausible_place_name(name: str) -> bool:
         return False
     if n.lower().startswith("system "):
         return False
+    # Op text is never a toponym: "MOVE to L2 Hungry Fiddle Chandlery" became a
+    # place row (staged run 2026-11-23 full4, items T42).
+    if re.match(r"(?:MOVE|WALK|LOC_NEW|NPC_NEW|NPC_NOTE|GRANT|TAKE|GOLD|TALK|EVENT|GOAL|JOURNAL|SKILL)\b", n) or \
+            re.match(r"(?:move|go|walk|travel)\s+to\s+(?:[A-Za-z]{1,2}\d+\b|the\b)", n, re.I):
+        return False
     # Bare props / furniture / "first window" are not place names
     if re.fullmatch(r"(the\s+)?(first|second|third|only)\s+(window|door|gate|sill|ledge)", n, re.I):
         return False
@@ -7591,8 +7596,42 @@ def _travel_scoring_text(player_input: str) -> str:
     # house" walked the player to the guild hall).
     from app.tile_world import strip_sight_lines
 
-    text = strip_sight_lines(text)
+    text = strip_climbs_in_place(strip_sight_lines(text))
     return _MOVE_NOUN_RE.sub(" ", _MOVE_IDIOM_RE.sub(" ", strip_negated_clauses(text)))
+
+
+# Where a climb or a leave goes nowhere: what follows the verb, to the end of
+# its clause, holds no word of going somewhere.
+_CLAUSE_TAIL = r"(?:(?!\b(?:and|then|but|while)\b)[^.,;!?\"“”])*"
+_CLIMB_GOES_WORDS_RE = re.compile(
+    r"\b(?:to|into|toward|towards|through|inside|in(?=\s+(?:through|by|via)\b)|across|over|out|upstairs|downstairs|aboard|back|home|"
+    r"north\w*|south\w*|east|west|stair\w*|steps|ladder|rope)\b",
+    re.I,
+)
+_CLIMB_RE = re.compile(r"\bclimb(?:s|ed|ing)?\b(?P<tail>" + _CLAUSE_TAIL + ")", re.I)
+# Leaving a thing somewhere is setting it down, not going: "leave it there",
+# "leave the pouch on the counter" (staged run 2026-11-23 full4, items T42).
+_LEAVE_THING_RE = re.compile(
+    r"\b(?:leave|leaves|leaving|left)(?=\s+(?:it|them|this|that|these|those)\b"
+    r"|\s+(?:the|my|a|an|his|her|their|some)\s+(?:[\w'’!-]+\s+){0,4}?(?:on|upon|atop|there|here|beside|under)\b)",
+    re.I,
+)
+
+
+def strip_climbs_in_place(text: str) -> str:
+    """``text`` without a climb that goes nowhere, and without a leave that sets a thing down.
+
+    Climbing a thing is done where the player stands: "I climb onto the worn
+    mile marker stone" (staged run 2026-11-23 full4, skills T1) and "I climb
+    the broken arch of the ruin outside the alehouse door" (magic T7) walked
+    the player into the town. A climb is a way of going only when its clause
+    goes somewhere ("climb into the loft", "climb over the wall", "climb the
+    stairs", "climb down to the shore").
+    """
+    def climb(m: "re.Match[str]") -> str:
+        return m.group(0) if _CLIMB_GOES_WORDS_RE.search(m.group("tail")) else " " + m.group("tail")
+
+    return _LEAVE_THING_RE.sub("set", _CLIMB_RE.sub(climb, str(text or "")))
 
 
 # "ask (him) which road leads out of town", "asking where the hall is": the
@@ -9361,7 +9400,14 @@ def movement_contract(
         known.append({"code": code, "name": str(location.get("name") or "")})
         if len(known) >= 10:
             break
-    travel = intent == "travel" or travel_intent(player_input) or bool(venue_move_intent(player_input))
+    try:
+        from app.act_clauses import others_acts_blanked
+
+        # Another's step "out of the trees" is no doorway of the player's (full4 map T10).
+        own_line = others_acts_blanked(str(player_input or ""))
+    except Exception:
+        own_line = str(player_input or "")
+    travel = intent == "travel" or travel_intent(player_input) or bool(venue_move_intent(own_line))
     current_name = str(current.get("name") or "")
     contract: dict[str, Any] = {
         "current_location": {"code": current_code, "name": current_name},
@@ -11250,9 +11296,12 @@ def _line_acts(player_input: str) -> tuple[str, str]:
     line = _without_quoted_questions(str(player_input or ""))
     acts = re.sub(r'"[^"\n]*"|“[^”\n]*”', " ", _player_line(line))
     try:
-        from app.act_clauses import acts_now
+        from app.act_clauses import acts_now, others_acts_blanked
 
-        acts = acts_now(acts)
+        # Someone else's act is not the player going (staged run 2026-11-23
+        # full4, map T10: "A bandit steps out of the trees ... I punch the
+        # bandit" read the bandit's step out as the player leaving).
+        acts = others_acts_blanked(acts_now(acts))
     except Exception:
         pass
     return line, acts
@@ -11285,7 +11334,7 @@ def line_asks_to_go(conn, player_input: str) -> bool:
     # one test every unasked-move path uses (_hold_unasked_move).
     from app.tile_world import strip_sight_lines
 
-    own = _WALK_TO_PERSON_RE.sub(" ", strip_sight_lines(acts))
+    own = _WALK_TO_PERSON_RE.sub(" ", strip_climbs_in_place(strip_sight_lines(acts)))
     if _GOES_SOMEWHERE_RE.search(own) or _ASKS_ALONG_RE.search(_player_line(player_input)):
         return True
     try:
@@ -11862,15 +11911,23 @@ def _hold_unasked_move(conn, result: dict[str, Any], report: dict[str, Any], pla
     if not (status == "model" or (status == "repaired" and rule in _UNASKED_GATE_RULES)):
         return report
     patch = result.get("player") if isinstance(result.get("player"), dict) else None
-    if not patch or not (patch.get("move_to_location") or patch.get("move_to_location_code")):
+    # In a plotted town the draft's MOVE becomes the town's walk plan and the
+    # MOVE fields are cleared (town_moves.resolve_town_movement), so the walk
+    # rode past this test (staged run 2026-11-23 full4, skills T1: a climb onto
+    # a mile marker walked the player to Staggate Street on the draft's MOVE).
+    town_turn = result.get("_town_turn") if isinstance(result.get("_town_turn"), dict) else None
+    town_plan = (town_turn or {}).get("plan")
+    town_walk = isinstance(town_plan, dict) and town_plan.get("kind") in ("walk", "enter", "leave")
+    if not (patch and (patch.get("move_to_location") or patch.get("move_to_location_code"))) and not town_walk:
         return report
+    patch = patch if patch is not None else {}
     if str(player_input or "").lstrip().startswith("__") or _turn_kind(player_input) != "player_action":
         return report
     from app import where_ended
 
     if where_ended.forced_move_shown(narration):
         return report
-    dest = where_ended._destination_row(conn, patch)
+    dest = where_ended._destination_row(conn, patch) if patch else None
     here = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
     if dest is not None and here is not None and int(dest["id"]) == int(here[0] or 0):
         return report
@@ -11883,8 +11940,7 @@ def _hold_unasked_move(conn, result: dict[str, Any], report: dict[str, Any], pla
     patch["move_to_location"] = None
     patch["move_to_location_code"] = None
     result["map_walk"] = None
-    town_turn = result.get("_town_turn")
-    if rule == "town_shown" and isinstance(town_turn, dict):
+    if town_walk and isinstance(town_turn, dict):
         town_turn["plan"] = None
     return {"status": "dropped_unshown", "from": report.get("from"), "destination": held, "rule": "unasked_move",
             "dropped_rule": rule or status, "held_offer": held if dest is not None else ""}
@@ -12542,8 +12598,12 @@ def _resolve_movement(
             # Fiddle [[L2]], casts a flickering light" after reaching the
             # drowned chapel put Isk in the tavern (7B run 38, T3).
             s_start = max(tail.rfind(". ", 0, found.start()), tail.rfind("\n", 0, found.start())) + 1
-            s_end_dot = tail.find(". ", found.end())
-            s_end = len(tail) if s_end_dot < 0 else s_end_dot + 1
+            # The sentence ends at its stop or its line break: ". " alone ran a
+            # paragraph's last sentence into the next paragraph, whose "behind
+            # you" made "the edge of Stookworth [[L2]]'s gardens" an arrival and
+            # walked the player back into the town (staged run 2026-11-23 full4, map T19).
+            s_stop = re.compile(r"[.!?](?=\s|$)|\n").search(tail, found.end())
+            s_end = len(tail) if s_stop is None else s_stop.end()
             if not _TRAVEL_ARRIVAL_RE.search(tail[s_start:s_end]):
                 turn_ledger.note("movement", "narration_code_skipped", code=code, why="not_in_the_arrival_sentence")
                 continue

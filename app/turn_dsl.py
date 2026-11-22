@@ -1174,6 +1174,28 @@ _PLACE_SLOT_WORDS = frozenset({
 })
 
 
+_MOVE_LEAD_WORDS = frozenset({"move", "moveto", "goto", "travel", "to", "into", "toward", "towards"})
+
+
+def _move_value(args: list[Any]) -> str:
+    """A MOVE's destination without the op's own words copied into it.
+
+    'MOVE: MOVE to L2 "Hungry Fiddle Chandlery"' filed a place named "MOVE to
+    L2 Hungry Fiddle Chandlery" and moved the player into it (staged run
+    2026-11-23 full4, items T42). The op name and "to" before the value go; a
+    code beside a name goes too, so the name decides (an unlisted or guessed
+    code never moves the player); a code alone stays a code. Structural only.
+    """
+    words = [str(a).strip() for a in args if str(a).strip()]
+    while len(words) > 1 and words[0].strip("\"':").lower() in _MOVE_LEAD_WORDS:
+        words = words[1:]
+    if len(words) > 1:
+        named = [w for w in words if not re.fullmatch(r"[\"']?L\d+[\"',:]?", w, re.I)]
+        if named:
+            words = named
+    return " ".join(words).strip()
+
+
 def is_slot_token(value: Any) -> bool:
     """True when ``value`` is a lone snake_case identifier, not prose."""
     text = str(value or "").strip().strip("\"'\u201c\u201d").strip()
@@ -1574,7 +1596,7 @@ def _apply_op(turn: dict[str, Any], entry: dict[str, Any]) -> None:
         turn["player"]["karma_visibility"] = (visibility or "private")[:40]
         turn["player"]["karma_reason"] = flags.get("REASON") or (" ".join(args[1:]) if len(args) > 1 else "")
     elif op == "MOVE":
-        dest = " ".join(args).strip()
+        dest = _move_value(args)
         if not dest:
             raise TurnDslError(f"MOVE requires destination on line {entry['line']}")
         if dest.strip("\"'").lower() in _PLACE_SLOT_WORDS:

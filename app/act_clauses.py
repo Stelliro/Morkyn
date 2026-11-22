@@ -356,6 +356,74 @@ def acts_now(
     return "".join(chars)
 
 
+# A clause whose subject is someone else: he / she / they, a person's code, or a
+# noun phrase with its verb ("A bandit steps out of the trees", "The road leads
+# west"). Names are not read here: a player may write their own character's name.
+_OTHER_SUBJECT_RE = re.compile(r"^\s*(?:(?:he|she|they)\b|@[A-Za-z]\w*\s+[a-z]+(?:s|ed)\b)", re.I)
+# A noun phrase as the subject only where a sentence starts: after a comma or an
+# "and" it is as often a list ("the crates, the barrels and the sacks").
+_OTHER_NOUN_SUBJECT_RE = re.compile(
+    r"^\s*(?:a|an|the|this|that|his|her|their|its|some|two|three|four|several)\s+(?:[\w'’-]+\s+){0,3}?[a-z]+(?:s|ed)\b",
+    re.I,
+)
+_PLAYER_START_RE = re.compile(r"^\s*(?:i|we|me|my|our|you)\b", re.I)
+
+
+def others_acts_blanked(line: str) -> str:
+    """The line with the acts of someone other than the player blanked (offsets kept).
+
+    "A bandit steps out of the trees, blocks the road and reaches for my purse.
+    I punch the bandit hard in the jaw." (staged run 2026-11-23 full4, map T10):
+    the bandit's step "out of" read as the player leaving. A clause with another
+    subject, and the clauses after it in its sentence that have no subject of
+    their own, are that person's acts; a fresh "I" / "we" takes the act back.
+    """
+    text = str(line or "")
+    if not text.strip():
+        return text
+    masked = _mask_speech(text)
+    chars = list(text)
+    for s_start, s_end, _q in _stretches_by_sentence(masked):
+        owner = "player"
+        for k, (c_start, c_end) in enumerate(_pieces(masked, s_start, s_end)):
+            body = masked[c_start:c_end]
+            lead = _LEAD_RE.match(body)
+            core = body[lead.end():] if lead else body
+            core = core.replace(_MASK, " ")
+            if not core.strip():
+                continue
+            if _PLAYER_START_RE.match(core):
+                owner = "player"
+            elif _OTHER_SUBJECT_RE.match(core) or (k == 0 and not lead and _OTHER_NOUN_SUBJECT_RE.match(core)):
+                owner = "other"
+            elif _ANY_SUBJECT_START_RE.match(core) and not re.match(r"^\s*[A-Z][a-z]*\s", core):
+                owner = "player"
+            if owner == "other":
+                _blank(chars, c_start, c_end, False, masked)
+    return "".join(chars)
+
+
+def _stretches_by_sentence(masked: str) -> list[tuple[int, int, bool]]:
+    out: list[tuple[int, int, bool]] = []
+    pos = 0
+    for stop in list(_HARD_STOP_RE.finditer(masked)) + [None]:
+        end = stop.start() if stop else len(masked)
+        out.append((pos, end, bool(stop and "?" in stop.group(0))))
+        pos = stop.end() if stop else len(masked)
+    return out
+
+
+def _pieces(masked: str, start: int, end: int) -> list[tuple[int, int]]:
+    """A sentence cut at commas and at the connectors that start a clause."""
+    out: list[tuple[int, int]] = []
+    seg = start
+    for comma in list(_COMMA_RE.finditer(masked, start, end)) + [None]:
+        seg_end = comma.start() if comma else end
+        out.extend(_split_connectors(masked, seg, seg_end))
+        seg = comma.end() if comma else end
+    return out
+
+
 def _clause_end(masked: str, at: int) -> int:
     """Where the clause that starts at `at` ends: a stop, a comma, or a fresh
     "and I" / "then I" that takes the act back."""

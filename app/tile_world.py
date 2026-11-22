@@ -3780,6 +3780,14 @@ def plan_story_walk(
             # heading is the way to a place the engine has no tile for yet.
             return {"action": "steps", "direction": explicit["direction"], "steps": explicit["steps"],
                     "reason": "explicit_with_move"}
+        # A new place with no heading of its own ("I follow the side path into
+        # the trees"): one step on the way the last walk went, so the place gets
+        # its own tile beside the road, not a turn's walk toward the nearest
+        # town, which was back the way the player came (staged run 2026-11-23
+        # full4, factions T16: four tiles west after an east walk).
+        heading = canonical_direction(last_heading)
+        if heading:
+            return {"action": "steps", "direction": heading, "steps": 1, "reason": "outdoor_last_heading"}
         return {"action": "fallback", "reason": "outdoor_fallback"}
     direction = _direction_from_inputs(player_input, report, dest)
     if direction and (travel or status == "unresolved"):
