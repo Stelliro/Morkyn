@@ -2042,15 +2042,15 @@ _ATTRIBUTION_TAIL_RE = re.compile(
 # aim, not the verb: an act done so as not to be perceived. The senses are a closed set, so this reads the
 # aim by grammar ("without being/getting <sensed>", "un<sensed>", a quiet manner) on a clause the player
 # does now. It reads the line before acts_now, which blanks "without being seen" as a denied act.
+# A quiet manner alone is how an act is done, not an aim (full8 relationships T10: "I stand quietly and
+# watch the crowd" rolled stealth, a critical failure). The aim must be stated; a quiet way of moving is
+# the trigger table's ("move quietly", "creep past"), which reads the motion with it.
 _UNPERCEIVED_AIM_RE = re.compile(
     r"\bwithout\s+(?:being|getting|anyone|anybody|someone|them|him|her)\s+(?:\w+\s+)?"
     r"(?:seen|heard|noticed|spotted|detected|caught|seeing|hearing|noticing|spotting|detecting)\b|"
-    r"\b(?:unseen|unheard|unnoticed|undetected|unobserved)\b|"
-    r"\b(?:quietly|silently|soundlessly|noiselessly|stealthily)\b",
+    r"\b(?:unseen|unheard|unnoticed|undetected|unobserved)\b",
     re.I,
 )
-_TALK_VERB_RE = re.compile(r"\b(?:ask|asks|say|says|tell|tells|whisper|whispers|speak|speaks|talk|talks|call|calls|"
-                           r"reply|replies|answer|answers|murmur|murmurs|hum|hums|sing|sings|read|reads|pray|prays)\b", re.I)
 
 
 # "to <verb>": an infinitive, not "to <someone or something>" (infer_check_from_action, the rest's purpose).
@@ -2072,13 +2072,8 @@ def _aims_unperceived(own: str) -> bool:
         body = str(clause.get("text") or "")
         if clause.get("mood") != NOW or _OTHER_SUBJECT_RE.match(body):
             continue
-        hit = _UNPERCEIVED_AIM_RE.search(body)
-        if not hit:
-            continue
-        # A quiet word on talk is how it is said, not a sneak ("I quietly ask her the price").
-        if hit.group(0).lower().endswith("ly") and _TALK_VERB_RE.search(body):
-            continue
-        return True
+        if _UNPERCEIVED_AIM_RE.search(body):
+            return True
     return False
 
 

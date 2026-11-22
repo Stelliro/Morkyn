@@ -73,6 +73,8 @@ class FightingOffNoDamageBand(unittest.TestCase):
         _start()
         with connect().closing() as conn:
             result = self._result()
+            # A loss from the band stands on harm the prose shows (full8 fighting T12).
+            result["narration"] += " He swings back and his fist catches your cheek."
             world.resolve_turn_bands(conn, result, turn=11, options={}, player_input="I punch him.")
             self.assertLess(result["player"]["health_delta"], 0)
 

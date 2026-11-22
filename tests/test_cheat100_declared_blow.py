@@ -210,9 +210,13 @@ class ThroughTheTurn(unittest.TestCase):
         health, _xp = self._player()
         _turn, notes = self._apply("The guard's blade passes through you.", T16_LINE, {"health_band": "-large"})
         self.assertEqual(self._player()[0], health)
+        # Since full8 fighting T12 the band is refused first when the prose shows no harm to the player
+        # ("passes through you" hurts no one); either refusal leaves the health as it was.
         voided = notes.named("declared_blow_not_applied")
-        self.assertEqual(len(voided), 1)
-        self.assertEqual(voided[0]["codes"], [])  # "A guard": no guard here, no one on record
+        dropped = notes.named("health_loss_dropped_no_cause")
+        self.assertEqual(len(voided) + len(dropped), 1)
+        if voided:
+            self.assertEqual(voided[0]["codes"], [])  # "A guard": no guard here, no one on record
 
     def test_t50_held_no_band_nothing_applied(self):
         health, xp = self._player()

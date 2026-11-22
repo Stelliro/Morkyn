@@ -1499,7 +1499,7 @@ def _apply_op(turn: dict[str, Any], entry: dict[str, Any]) -> None:
             # was stored as the summary and the first NPC_NOTE glued onto it:
             # "Introduced this turn: Aria Aria is a baker ...".
             "summary": (flags.get("DESC") or note or "")[:400],
-            "attitude": _clean_attitude(flags.get("ATTITUDE") or positional["attitude"]),
+            "attitude": _attitude_for_player(entry, _clean_attitude(flags.get("ATTITUDE") or positional["attitude"])),
             "personality": "",
             "likes": "",
             "principles": "",
@@ -1929,6 +1929,32 @@ def _clean_attitude(value: Any) -> str:
     text = re.sub(r"[^A-Za-z' -]+", " ", str(value or ""))
     text = re.sub(r"\s+", " ", text).strip(" '-")
     return text[:40] or "neutral"
+
+
+# The attitude word's own object, when the op names one: "ATTITUDE opposed to Toll Wardens".
+_ATTITUDE_OBJECT_RE = re.compile(
+    r"\bATTITUDE\b\s*[:=]?\s*[\"']?[A-Za-z'-]+[\"']?\s+(?:to|toward|towards|against|of|with)\s+(?P<obj>[^,.;]+)",
+    re.I,
+)
+_PLAYER_OBJECT_RE = re.compile(r"^\s*(?:the\s+)?(?:you|your\b|yours|player|pc|stranger|newcomer|traveler|traveller|@?PLAYER)\b", re.I)
+
+
+def _attitude_for_player(entry: dict[str, Any], attitude: str) -> str:
+    """The attitude a person row stores is how they stand with the player.
+
+    "NPC_NEW: NAME BRYONY WEBB ... ATTITUDE opposed to Toll Wardens." (full8 magic T11) stored
+    "opposed" on Bryony, who was helpful to the player and stood between them and the warden.
+    An attitude the op aims at someone else is not the player's: the row gets "neutral", which
+    keeps a stored stance (world._upsert_npc). Noted ``attitude_toward_another``.
+    """
+    raw = str(entry.get("raw") or "")
+    hit = _ATTITUDE_OBJECT_RE.search(raw)
+    if not hit or _PLAYER_OBJECT_RE.match(hit.group("obj") or ""):
+        return attitude
+    from app import turn_ledger
+
+    turn_ledger.note("ops", "attitude_toward_another", attitude=attitude, toward=hit.group("obj").strip()[:60])
+    return "neutral"
 
 
 _NPC_ATTITUDES = frozenset({

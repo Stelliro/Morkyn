@@ -63,6 +63,26 @@ PHASE = "kind_words"
 Ask = Callable[[str, str], str]
 _ASK_OVERRIDE: list[Ask | None] = [None]
 _TONE_SYSTEM = "Answer with one word: kind, rude or plain."
+_TONE_SYSTEM_NO_RUDE = "Answer with one word: kind or plain."
+
+# Whether the words can be rude at all is the engine's to find, not the ask's (staged full8: items T17 and
+# T33 "Name your price for ...", factions T2 "Which side do you stand with?", persist T2 "Name the job and
+# the wage" were each answered "rude"; the 8B reads a plain imperative or question as rude). An insult
+# judges the person: a clause whose subject is the listener or something of theirs, with a verb that says
+# what they are or seem ("you are a cheat", "your stable is filthy", "you look like a thief"). The verbs
+# are the copula and its likeness verbs, a closed grammatical class, not a list of insults. With no such
+# clause the ask is kind or plain only, and no rude verdict can come back.
+_JUDGES_PERSON_RE = re.compile(
+    r"\byou\s+(?:(?:are|were|was|look|looks|seem|seems|smell|smells|sound|sounds|act|stink|stinks)\b|"
+    r"ha(?:ve|s)\s+(?:been|the\s+look)\b)|\byou['’]re\b|"
+    r"\byour\s+(?:[\w'’-]+\s+){1,2}(?:is|are|was|were|looks?|seems?|smells?|stinks?)\b",
+    re.I,
+)
+
+
+def judges_person(speech: str) -> bool:
+    """The player's words hold a clause about what the listener is or seems (see _JUDGES_PERSON_RE)."""
+    return bool(_JUDGES_PERSON_RE.search(str(speech or "")))
 
 
 def set_ask(ask: Ask | None) -> Ask | None:
@@ -98,10 +118,18 @@ def speech_of(player_input: str) -> str:
     return " ".join(m.group(0).strip("\"“”").strip() for m in _QUOTE_RE.finditer(str(player_input or ""))).strip()
 
 
-def tone(ask: Ask, speech: str, name: str) -> str:
-    """'kind', 'rude', 'plain', or '' when the answer is none of them."""
-    reply = ask(_TONE_SYSTEM, f'Someone says this to {name or "a person"}: "{speech}"\nIs it kind, rude or plain?')
+def tone(ask: Ask, speech: str, name: str, *, may_be_rude: bool = True) -> str:
+    """'kind', 'rude', 'plain', or '' when the answer is none of them.
+
+    ``may_be_rude`` False (no clause judges the person, judges_person): the ask is kind or plain only,
+    and a "rude" reply is read as plain."""
+    if may_be_rude:
+        reply = ask(_TONE_SYSTEM, f'Someone says this to {name or "a person"}: "{speech}"\nIs it kind, rude or plain?')
+    else:
+        reply = ask(_TONE_SYSTEM_NO_RUDE, f'Someone says this to {name or "a person"}: "{speech}"\nIs it kind or plain?')
     word = (re.findall(r"[a-z]+", str(reply or "").lower()) or [""])[0]
+    if word == "rude" and not may_be_rude:
+        return "plain"
     return word if word in {"kind", "rude", "plain"} else ""
 
 
@@ -174,12 +202,14 @@ def record(conn, result: dict[str, Any], player_input: str, resolution: dict[str
         code = targets[0]
         try:
             row = conn.execute("SELECT name FROM npcs WHERE code = ?", (code,)).fetchone()
-            said = tone(ask, speech[:400], str(row["name"] or "") if row else "")
+            may_be_rude = judges_person(speech)
+            said = tone(ask, speech[:400], str(row["name"] or "") if row else "", may_be_rude=may_be_rude)
         except Exception as exc:
             said = ""
+            may_be_rude = False
             turn_ledger.note("npc", "kind_words_ask_failed", error=f"{type(exc).__name__}: {exc}"[:160])
         turn_ledger.note("npc", "kind_words_read", code=code, tone=said or "unclear",
-                         word_classes=acts.get(code, ""))
+                         word_classes=acts.get(code, ""), may_be_rude=may_be_rude)
         if said == "kind":
             acts[code] = "word"
         elif said == "rude":

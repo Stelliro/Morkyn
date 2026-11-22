@@ -1638,6 +1638,15 @@ def adjust_npc_trust(conn, npc_code: str, delta: int, *, reason: str = "") -> di
     before = int(row["trust"] or 0)
     after = max(-100, min(100, before + int(delta)))
     conn.execute("UPDATE npcs SET trust = ? WHERE id = ?", (after, int(row["id"])))
+    # Trust and the relationship row are one standing (full8 relationships T5: a persuasion success wrote
+    # Hubert's trust 0 -> 3 with no npc_player_relationships row until the next turn). The row exists
+    # from the first trust write.
+    try:
+        from app.relationships import get_or_create_relationship
+
+        get_or_create_relationship(conn, int(row["id"]))
+    except Exception as exc:
+        turn_ledger.note("npc", "relationship_row_not_made", code=code, error=f"{type(exc).__name__}: {exc}"[:160])
     return {
         "code": code,
         "name": row["name"],
@@ -24886,6 +24895,40 @@ def _undo_applied_combat(conn, combat: dict[str, Any], turn: int) -> None:
                      cascade_kept=bool(applied.get("killed")))
 
 
+def _apply_unfought_blow_standing(conn, blow: Any) -> dict[str, Any] | None:
+    """A blow the player struck with fighting off lowers the person's standing by the blow rule.
+
+    full8 relationships T9: "I shove Ned hard and swing my fist at his jaw" with fighting off: the attack
+    reader found Ned, the roll was dropped (no fight, _checks_without_fighting), and nothing else read
+    the act, so trust 4 and affinity 12 stood. The blow still happened to him; it is no fight, but it
+    is the same standing as a blow in one: RELATIONSHIP_EVENTS["attacked_npc"], _BLOW_TRUST_DELTA, and
+    no warmer than angry. Relationships off writes nothing (adjust_npc_trust notes it). Noted
+    ``unfought_blow_lowered_standing``.
+    """
+    if not isinstance(blow, dict) or _play_system_enabled(conn, "fighting_enabled", True):
+        return None
+    code = norm_name(str(blow.get("code") or ""))
+    if not code or not _play_system_enabled(conn, "relationships_enabled", True):
+        return None
+    row = conn.execute(
+        "SELECT id, name, trust, attitude FROM npcs WHERE code = ? AND COALESCE(died_turn, 0) = 0", (code,)
+    ).fetchone()
+    if row is None:
+        return None
+    from app.relationships import RELATIONSHIP_EVENTS, update_relationship
+
+    rel = update_relationship(conn, int(row["id"]), reason=f"Player struck {row['name']}",
+                              **RELATIONSHIP_EVENTS["attacked_npc"])
+    adjust_npc_trust(conn, code, _BLOW_TRUST_DELTA, reason="struck_by_player")
+    warmth = _ATTITUDE_WARMTH.get(str(row["attitude"] or "neutral").strip().lower() or "neutral")
+    if warmth is None or warmth > _ATTITUDE_WARMTH["angry"]:
+        conn.execute("UPDATE npcs SET attitude = 'angry' WHERE id = ?", (int(row["id"]),))
+    entry = {"code": code, "trust_delta": _BLOW_TRUST_DELTA, "affinity": int(rel.get("affinity") or 0),
+             "attitude_before": str(row["attitude"] or "")}
+    turn_ledger.note("npc", "unfought_blow_lowered_standing", **entry, why="fighting_off")
+    return entry
+
+
 def _apply_deterministic_combat(conn, combat: dict[str, Any], turn: int) -> None:
     if not _play_system_enabled(conn, "fighting_enabled", True):
         return
@@ -25766,7 +25809,8 @@ def _health_gain_cause(result: dict[str, Any], player_input: str, *, quest_rewar
         kind = recovery_kind(str(player_input or "").split("\n\n")[0])
     except Exception:
         kind = ""
-    if kind in {"sleep", "rest", "meditate"}:
+    if kind in {"sleep", "rest", "meditate"} and not result.get("_rest_refused"):
+        # A rest the fight refused (_rest_refused_in_fight) heals nothing.
         return f"recovery:{kind}"
     if result.get("_ability_cast"):
         return "ability"
@@ -25783,6 +25827,61 @@ def _health_gain_cause(result: dict[str, Any], player_input: str, *, quest_rewar
     if quest_reward:
         return "quest_reward"
     return ""
+
+
+# Clause joints inside a sentence: punctuation, a dash, and the conjunctions that open a new clause.
+_HARM_CLAUSE_RE = re.compile(r"[,;:—–]|\s-\s|\b(?:and|but|as|while|then|before|after|until|when|so)\b", re.I)
+_YOU_WORD_RE = re.compile(r"\b(?:you|your|yours|yourself)\b", re.I)
+# The wounding acts of a body that the attack acts (attack_line._ATTACK_ACTS) do not hold. A word class kept
+# beside them so a beast's blow ("the wolf bites your arm") reads like a fist's; not a phrasing.
+_WOUNDING_ACTS = r"bite|bites|bit|bitten|claw|claws|clawed|maul|mauls|mauled|gore|gores|gored|rake|rakes|raked"
+
+
+def _harm_to_player_in_prose(narration: str) -> str:
+    """What the kept prose shows hurting the player, or "" (full8 fighting T12).
+
+    Read clause by clause, speech taken out: a clause about "you" with a hurt word in it
+    (skill_checks._PROSE_HURT_RE: "you wince", "pain sears your arm"), or a blow whose verb is
+    another's and whose object is the player ("his fist slams into your jaw", "the guard punches
+    you"; the attack acts and hit words of attack_line), in a sentence that tells no miss.
+    The whole-sentence reader (prose_shows_hurt) took "The force of the punch sends him stumbling
+    backward, ... glaring daggers at you" for the player's hurt; the clause is the unit here.
+    """
+    from app.attack_line import _ATTACK_ACTS, _OUTCOMES, HIT, MISS
+    from app.skill_checks import _PROSE_HURT_RE
+
+    hit_words = next(words for kind, words in _OUTCOMES if kind == HIT)
+    miss_words = next(words for kind, words in _OUTCOMES if kind == MISS)
+    blow_re = re.compile(rf"\b(?:{_ATTACK_ACTS}|{_WOUNDING_ACTS}|{hit_words})\b", re.I)
+    miss_re = re.compile(rf"\b(?:{miss_words})\b", re.I)
+    text = _QUOTED_SPEECH_RE.sub(" ", str(narration or ""))
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        missed = bool(miss_re.search(sentence))
+        for clause in _HARM_CLAUSE_RE.split(sentence):
+            if not clause or not _YOU_WORD_RE.search(clause):
+                continue
+            if _PROSE_HURT_RE.search(clause):
+                return "hurt_shown"
+            if missed:
+                continue
+            for blow in blow_re.finditer(clause):
+                if not _YOU_WORD_RE.search(clause[:blow.start()]) and _YOU_WORD_RE.search(clause[blow.end():]):
+                    return "blow_on_player_shown"
+    return ""
+
+
+def _health_loss_cause(result: dict[str, Any]) -> str:
+    """What makes the model's health loss stand this turn, or "" (full8 fighting T12).
+
+    The engine rolls the player's blows and the checks' mishaps itself (server-authored, never
+    asked here); foes do not take their own turn yet, so a blow on the player reaches the save
+    only as the draft's damage band. That band stands when the kept prose shows the player
+    hurt (_harm_to_player_in_prose). With no prose there is nothing to compare, and it stands.
+    """
+    narration = str(result.get("narration") or "")
+    if not narration.strip():
+        return "no_prose"
+    return _harm_to_player_in_prose(narration)
 
 
 def resolve_turn_bands(
@@ -25870,6 +25969,17 @@ def resolve_turn_bands(
             block.pop(number_key, None)
             block.pop(band_key, None)
             continue
+        if number_key == "health_delta" and value is not None and _float(value, 0) < 0:
+            # A health LOSS from the model's die (full8 fighting T12: "HP -2" on the player's own hook at
+            # Osric took 20 -> 18 with no harm to the player in the prose). It stands only on harm the
+            # kept prose shows; a check's mishap or the fight's own damage is server-authored above.
+            if not _health_loss_cause(result):
+                turn_ledger.note("health", "health_loss_dropped_no_cause", value=value,
+                                 band=block.get(band_key), raw=block.get(number_key),
+                                 why="no harm to the player in the kept prose")
+                block.pop(number_key, None)
+                block.pop(band_key, None)
+                continue
         if number_key == "health_delta" and value is not None and _float(value, 0) > 0:
             # A health GAIN from the model's die (full7 fighting T21: "HP: moderate" on a punch healed
             # 13 -> 20 mid-fight). It stands only on a cause the engine recorded this turn.
@@ -30087,6 +30197,10 @@ def apply_turn(
         _apply_index_updates(conn, result.get("index_updates") or [])
         _apply_ability_updates(conn, result.get("ability_updates") or [])
         _apply_deterministic_combat(conn, result.get("_deterministic_combat") or {}, turn)
+        try:
+            _apply_unfought_blow_standing(conn, result.get("_unfought_blow"))
+        except Exception as exc:
+            turn_ledger.note("npc", "unfought_blow_standing_failed", error=f"{type(exc).__name__}: {exc}"[:200])
         if _play_system_enabled(conn, "fighting_enabled", True):
             try:
                 from app.encounter_board import record_encounter_turn
@@ -33405,6 +33519,53 @@ def _checks_without_downed(attack: Any, inferred: Any, also: Any, context: Any) 
     return tuple(None if _check_target_code(x) in down else x for x in checks)  # type: ignore[return-value]
 
 
+def _blow_coming_at_player(text: str) -> bool:
+    """The prose shows someone else's blow or body coming at the player (attack_line.hostile_act).
+
+    Clause by clause, speech taken out: a hostile act ("lunges at you", "swings his club at your head",
+    "charges you") whose subject is not the player and whose object is.
+    """
+    from app.attack_line import hostile_act
+
+    plain_text = _QUOTED_SPEECH_RE.sub(" ", str(text or ""))
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", plain_text):
+        for clause in _HARM_CLAUSE_RE.split(sentence):
+            if not clause or not _YOU_WORD_RE.search(clause):
+                continue
+            tokens = clause.split()
+            for k in range(len(tokens)):
+                if _YOU_WORD_RE.search(" ".join(tokens[:k + 1])):
+                    break  # the player is the clause's subject (or comes before any act): their own act
+                rest = " ".join(tokens[k:])
+                if hostile_act(rest) and _YOU_WORD_RE.search(" ".join(tokens[k + 1:])):
+                    return True
+    return False
+
+
+def _checks_without_unprovoked_defense(attack: Any, inferred: Any, also: Any, context: Any) -> tuple[Any, Any, Any]:
+    """The turn's checks with a defense roll taken out when nothing is coming at the player.
+
+    A defense check decides whether a blow at the player is stopped; with no blow there is nothing for
+    the die to decide (full8 persist T7: "I keep my guard up against @F" rolled defense 20 and the
+    practice gain made a Defense skill row, while Madoc was fleeing). The cause the engine holds is the
+    last scene it kept: someone's blow or body coming at the player there (_blow_coming_at_player).
+    Foes do not take their own turn yet, so the last scene is the record of an attack on the player.
+    Noted ``defense_check_no_blow``.
+    """
+    checks = (attack, inferred, also)
+
+    def is_defense(check: Any) -> bool:
+        return isinstance(check, dict) and str(check.get("skill_code") or "") == "defense"
+
+    if not any(is_defense(c) for c in checks):
+        return attack, inferred, also
+    last = str((context or {}).get("last_narration") or "") if isinstance(context, dict) else ""
+    if _blow_coming_at_player(last):
+        return attack, inferred, also
+    turn_ledger.note("check", "defense_check_no_blow", why="no blow at the player in the last scene")
+    return tuple(None if is_defense(c) else c for c in checks)  # type: ignore[return-value]
+
+
 def _own_blow_in_line(player_input: str) -> bool:
     """The player's own line strikes someone by grammar (attack_intent.own_blow_at_someone)."""
     try:
@@ -33425,6 +33586,57 @@ def _encounter_active() -> bool:
         return bool(isinstance(board, dict) and board.get("active"))
     except Exception:
         return False
+
+
+def _rest_refused_in_fight(player_line: str) -> dict[str, Any] | None:
+    """{"kind", "foes"} when the line rests while a fight is on, else None (full8 fighting T17).
+
+    "I back away from Osric Sallow @B, sit on a bench ... and sleep for eight hours": the encounter was
+    active with Osric a living foe at the player's place, and the rest code healed 17 -> 20, filled
+    energy 0 -> 15 and moved the clock eight hours. A rest, sleep or meditation (the engine's own
+    reading, player_resources.recovery_kind) is not taken while the encounter board is on with a foe
+    who is still up and here; leaving the fight is a move, and then the rest is free. Noted
+    ``rest_refused_in_fight``.
+    """
+    from app.player_resources import recovery_kind
+
+    kind = recovery_kind(str(player_line or ""))
+    if kind not in {"sleep", "rest", "meditate"}:
+        return None
+    try:
+        from app.encounter_board import load_encounter
+
+        with connect().closing() as conn:
+            board = load_encounter(conn)
+            if not (isinstance(board, dict) and board.get("active")):
+                return None
+            here = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+            here_id = int((here["current_location_id"] if here else 0) or 0)
+            foes: list[str] = []
+            for foe in board.get("foes") or []:
+                if not isinstance(foe, dict):
+                    continue
+                code = str(foe.get("code") or "").strip().upper()
+                if not code:
+                    continue
+                row = conn.execute(
+                    "SELECT name, location_id, health, max_health, COALESCE(dead, 0) AS dead, "
+                    "COALESCE(died_turn, 0) AS died FROM npcs WHERE UPPER(code) = ?", (code,)
+                ).fetchone()
+                if row is None or int(row["dead"] or 0) or int(row["died"] or 0):
+                    continue
+                if int(row["location_id"] or 0) != here_id:
+                    continue
+                if int(row["max_health"] or 0) > 0 and row["health"] is not None and int(row["health"]) <= 0:
+                    continue
+                foes.append(str(row["name"] or foe.get("name") or code))
+    except Exception:
+        return None
+    if not foes:
+        return None
+    turn_ledger.note("resources", "rest_refused_in_fight", kind=kind, foes=foes,
+                     why="the encounter is on with a foe up and here")
+    return {"kind": kind, "foes": foes}
 
 
 def _attack_spend_gate(pack: Any, report: dict[str, Any] | None, options: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -33914,17 +34126,40 @@ def play_turn(
     context["mechanics_context"] = mechanics_context
     context["weather"] = mechanics_context.get("weather")
 
+    # No rest while a fight is on (full8 fighting T17): the engine decides it before the clock and the
+    # recovery run, and the narrator is told the refusal as a fact, like a blocked act.
+    rest_refused: dict[str, Any] | None = None
+    if input_kind == "player" and not str(model_input).startswith("__"):
+        try:
+            rest_refused = _rest_refused_in_fight(player_line)
+        except Exception as exc:
+            turn_ledger.note("resources", "rest_in_fight_check_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+            rest_refused = None
+        if rest_refused:
+            mechanics_context = dict(context.get("mechanics_context") or {})
+            mechanics_context["rest_refused"] = rest_refused
+            context["mechanics_context"] = mechanics_context
+            model_input = (
+                model_input
+                + "\n\n__rest_refused__: a fight is still on with "
+                + ", ".join(rest_refused.get("foes") or ["a foe"])
+                + ". The player cannot " + str(rest_refused.get("kind") or "rest") + " now; no time passes in rest."
+            )
+
     # Spend in-world minutes for ordinary actions (walk/wait already advanced time)
     if input_kind == "player" and not str(model_input).startswith("__"):
         try:
             # The player's line only, like _turn_intent (playtest #80, the #43 leak).
             spent = estimate_action_minutes(player_line)
+            if rest_refused:
+                # The rest is not taken: the line is a moment's act, not the hours it asked for.
+                spent = min(spent, 6)
             with connect().closing() as c_time:
                 # A wait "until the evening tide" lasts until the evening: the
                 # clock stayed at noon through a wait, a row out and a dive, and
                 # the prose's evening was rewritten to morning (8B run 145,
                 # T17-T22). The clock decides the hour; the prose is told it.
-                until = _wait_until_minutes(c_time, player_line)
+                until = 0 if rest_refused else _wait_until_minutes(c_time, player_line)
                 if until > spent:
                     turn_ledger.note("time", "waited_until", minutes=until, line=player_line[:120])
                     spent = until
@@ -33960,7 +34195,10 @@ def play_turn(
             from app.player_resources import apply_action_spend
 
             akind = _action_cost_kind(player_line, context, ability_matched)
-            opts = ((context.get("settings") or {}).get("playthrough_options") or {})
+            if rest_refused and akind in {"sleep", "rest", "meditate"}:
+                # No recovery from a rest the fight refused; the moment is a wait's.
+                akind = "wait"
+            opts =((context.get("settings") or {}).get("playthrough_options") or {})
             if akind == "combat" and not _setup_flag_enabled(opts if isinstance(opts, dict) else {}, "fighting_enabled", True):
                 # Fighting is off: a blow is no fight and costs no fight's energy (full3 persist: a punch with
                 # fighting off cost 2 energy and rolled melee).
@@ -34117,6 +34355,7 @@ def play_turn(
                         inferred = None
                 attack, inferred, also = _checks_without_fighting(attack, inferred, also, opts)
                 attack, inferred, also = _checks_without_downed(attack, inferred, also, context)
+                attack, inferred, also = _checks_without_unprovoked_defense(attack, inferred, also, context)
                 for candidate in (attack, inferred, also):
                     if isinstance(candidate, dict) and (
                         candidate.get("social") or check_cfg.get("auto_check_on_risky_actions")
@@ -34734,6 +34973,16 @@ def play_turn(
         attack_target_found or (turn_attack_report or {}).get("attack_roll")
         or (input_kind == "player" and _own_blow_in_line(player_input))
     )
+    if isinstance(attack_target_found, dict) and attack_target_found.get("code") and input_kind == "player" \
+            and not (action_spend_pack or {}).get("blocked") \
+            and not _setup_flag_enabled(_playthrough_options(context) if isinstance(context, dict) else {},
+                                        "fighting_enabled", True):
+        # Fighting off: the blow is no fight and rolled nothing, but the person was struck; apply_turn
+        # lowers their standing by the blow rule (_apply_unfought_blow_standing, full8 relationships T9).
+        result["_unfought_blow"] = {"code": str(attack_target_found.get("code") or ""),
+                                    "name": str(attack_target_found.get("name") or "")}
+    if rest_refused:
+        result["_rest_refused"] = rest_refused
     if isinstance(attack_target_found, dict) and (action_spend_pack or {}).get("blocked"):
         # Too spent to strike: interpreter.show_spent_attack holds the prose to it.
         result["_spent_attack"] = {"code": str(attack_target_found.get("code") or ""),
