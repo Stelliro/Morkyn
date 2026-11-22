@@ -18700,8 +18700,8 @@ def _run_quest_parser(
                 for q in rows
                 if isinstance(q, dict) and q.get("code") and q.get("title")
             ]
-            asked = qp.player_asks_for_work(player_input) or (
-                bool(memory.get("talking_to_someone")) and qp.player_asks_for_work(memory.get("previous_input") or "")
+            asked = qp.player_asks_for_work(player_input) or qp.answers_last_ask(
+                player_input, memory.get("previous_input") or "", bool(memory.get("talking_to_someone"))
             )
             # The player taking on work no job on record can be: the other
             # side's answer is read as the offer (fantasy100 F195).

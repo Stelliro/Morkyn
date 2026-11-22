@@ -1474,6 +1474,9 @@ _FOREIGN_SCRIPT_TOKEN_RE = re.compile(
 )
 
 
+_SIGIL_CODE_RE = re.compile(r"(?<![\w\[@#!&])[@#!&]([LIEQ]\d{1,4})(?![\w])")
+
+
 def _repair_codes(text: str, names: dict[str, str] | None, fixes: list[dict[str, Any]]) -> str:
     """The engine's code shapes the prose echoed, put back to the one form the page shows (full3 run).
 
@@ -1492,6 +1495,23 @@ def _repair_codes(text: str, names: dict[str, str] | None, fixes: list[dict[str,
         out = re.sub(r"(\[\[I\d+\]\])![^.,;!?\"“”\n]*", r"\1", out)
         fixes.append({"why": "item_tag_glued_text", "text": ", ".join(glued[:4])[:160]})
     known = {str(k).upper(): str(v or "").strip() for k, v in (names or {}).items() if k}
+    # The player's typed codes of a job, place, item or event echoed bare ("@Q1 is done", "#L2", "!I3"):
+    # in speech the record's name, outside it the tag the page shows (staged full6, factions T3).
+    numbered = [m.group(1) for m in _SIGIL_CODE_RE.finditer(out) if m.group(1) in known]
+    if numbered:
+        pieces = re.split(r"(\"[^\"\n]*\"|“[^”\n]*”)", out)
+        for index, piece in enumerate(pieces):
+            spoken = index % 2 == 1
+
+            def swap_numbered(m: re.Match[str], spoken: bool = spoken) -> str:
+                code = m.group(1)
+                if code not in known:
+                    return m.group(0)
+                return known[code] if spoken and known[code] else f"[[{code}]]"
+
+            pieces[index] = _SIGIL_CODE_RE.sub(swap_numbered, piece)
+        out = "".join(pieces)
+        fixes.append({"why": "bare_record_code", "text": ", ".join(numbered[:4])})
     bare = [m.group(1) for m in re.finditer(r"(?<![\w\[@])@([A-Z]{1,3})(?![\w])", out) if m.group(1) in known]
     if bare:
         pieces = re.split(r"(\"[^\"\n]*\"|“[^”\n]*”)", out)

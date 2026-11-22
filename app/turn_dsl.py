@@ -1325,6 +1325,22 @@ def _drop_slot_words(entry: dict[str, Any]) -> str:
     its error. Each one goes in the ledger as op_value_is_slot_word."""
     op = entry["op"]
     found: list[tuple[str, str]] = []
+    # The identity's label written bare before its value, in any case: 'EVENT:
+    # TITLE "Toll Warden Showdown" LOC L5 ...' and 'EVENT: title "Herb Gathering
+    # Spot"' filed events called "TITLE" and "title" (staged full6, magic T11,
+    # T14). The label is the op form; the value after it is the identity.
+    lead = list(entry.get("args") or [])
+    if (
+        op in _IDENTITY_FIRST_OPS
+        and len(lead) >= 2
+        and str(lead[0]).strip().strip("\"'“”:=").upper() in (_IDENTITY_LABELS | {op})
+        and str(lead[1]).strip().strip("\"'“”")
+    ):
+        entry["args"] = lead[1:]
+        from app import turn_ledger
+
+        turn_ledger.note("ops", "identity_label_dropped", op=op, label=str(lead[0])[:20],
+                         line=str(entry.get("raw") or "")[:160])
     flags = dict(entry.get("flags") or {})
     for key, value in list(flags.items()):
         word = op_slot_word(op, value)

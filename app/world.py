@@ -11917,6 +11917,118 @@ def _note_against_save(conn, content: str, result: dict[str, Any]) -> str:
     return ""
 
 
+def _note_names_open_job(conn, content: str) -> bool:
+    """A note shares a naming word with the title of a job offered or under way."""
+    from app.quest_parser import _title_words
+
+    words = set(re.findall(r"[a-z]{4,}", str(content or "").lower()))
+    try:
+        rows = conn.execute("SELECT title FROM quests WHERE status IN ('offered', 'active')").fetchall()
+    except Exception:
+        return False
+    return any(_title_words(str(r["title"] or "")) & words for r in rows)
+
+
+def _player_holdings(conn) -> dict[str, Any]:
+    """The player's pack ({name lower: quantity}) and purse in base units, to tell what a turn changed."""
+    items: dict[str, int] = {}
+    try:
+        for row in conn.execute("SELECT name, quantity FROM inventory").fetchall():
+            name = str(row["name"] or "").strip().lower()
+            if name:
+                items[name] = items.get(name, 0) + int(row["quantity"] or 0)
+    except Exception:
+        pass
+    try:
+        units = _purse.purse_units(conn)
+    except Exception:
+        units = 0
+    return {"items": items, "units": int(units or 0)}
+
+
+def _holdings_changed(start: dict[str, Any] | None, now: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+    """What the engine moved for the player this turn: item names changed and whether coin moved.
+
+    The Clerk's moves before the draft ride on ``clerk_applied``; the rest is the pack and purse now
+    against the turn's start."""
+    start = start if isinstance(start, dict) else {"items": {}, "units": now.get("units", 0)}
+    names = {n for n in set(start.get("items") or {}) | set(now.get("items") or {})
+             if int((start.get("items") or {}).get(n, 0)) != int((now.get("items") or {}).get(n, 0))}
+    coin = int(start.get("units") or 0) != int(now.get("units") or 0)
+    clerk_done = result.get("clerk_applied") if isinstance(result.get("clerk_applied"), dict) else {}
+    names |= {str(n).strip().lower() for n in clerk_done.get("items") or [] if str(n).strip()}
+    # ``coin_acts`` is set only for forms the Clerk applied (a buy and a sale at one price net 0 still moved coin).
+    coin = coin or bool(int(clerk_done.get("units") or 0)) or bool(clerk_done.get("coin_acts"))
+    return {"items": names, "coin": coin}
+
+
+# A note that claims the player gained, lost, bought, sold, paid or took something: the class is the change of
+# holding, read sentence by sentence with the player (or no one) as the subject. The verbs are the possession
+# verbs only (a word list for the class, not for a phrasing); the object decides coin or thing.
+_HOLDING_NOTE_RE = re.compile(
+    r"^\W*(?:(?:you|the\s+player|i)\s+(?:have\s+|has\s+|had\s+|then\s+|also\s+|now\s+)*)?"
+    r"(?P<verb>acquired|acquires|bought|buys|purchased|purchases|obtained|obtains|received|receives|took|takes|"
+    r"picked\s+up|picks\s+up|pocketed|pockets|stole|steals|looted|loots|sold|sells|paid|pays|gave|gives|"
+    r"handed\s+over|hands\s+over|spent|spends|traded|trades|bartered|barters)\b"
+    r"(?P<rest>[^.!?\n]*)",
+    re.I,
+)
+# A change of the player's legal standing: the engine keeps none yet (app/restraint.py is not wired), so a note
+# claiming one states a record that does not exist ("You were arrested by a Toll Warden for assaulting a
+# traveler", staged full6, factions T19).
+_LEGAL_NOTE_RE = re.compile(
+    r"\b(?:you|the\s+player)\s+(?:were|was|are|is|have\s+been|has\s+been|got|get|now\s+stand)\s+(?:now\s+)?"
+    r"(?:arrested|jailed|imprisoned|detained|fined|sentenced|outlawed|convicted|charged|banished|exiled|"
+    r"taken\s+into\s+custody|wanted|under\s+arrest)\b"
+    r"|\b(?:a\s+)?bounty\s+(?:is\s+|was\s+|has\s+been\s+)?(?:put\s+|placed\s+|set\s+)?on\s+(?:you|your\s+head|the\s+player)\b",
+    re.I,
+)
+_NOTE_LABEL_RE = re.compile(r"^\s*(?:fact|event|note|quest|memory|rumou?r|lore|clue|observation)\s*:\s*", re.I)
+
+
+def _note_claims_unapplied(content: str, changed: dict[str, Any]) -> str:
+    """Why a model note claims a change the engine did not apply this turn; "" when it does not.
+
+    A note that the player gained or lost coin or a thing, bought or sold, must match a move the engine
+    made this turn (the Clerk's applied list, the pack, the purse): "Acquired a waterskin in Gage's Shop for
+    2 gold" on a buy the Clerk countered (map T5), "You took Theobald's coin purse and knife" with items off
+    (fighting T31), "Took several silver and copper coins from him" while the purse stayed put (magic T11).
+    """
+    from app import clerk_read
+
+    text = str(content or "")
+    if _LEGAL_NOTE_RE.search(text):
+        return "legal_state_not_recorded"
+    cset = _currency.current_set()
+    items = {str(n).lower() for n in changed.get("items") or []}
+    item_words = {w for n in items for w in re.findall(r"[a-z]{3,}", n)}
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        match = _HOLDING_NOTE_RE.match(sentence)
+        if not match:
+            continue
+        rest = match.group("rest") or ""
+        names_coin = bool(clerk_read.amounts_in(rest, cset)) or bool(
+            re.search(r"\b(?:coins?|" + "|".join(map(re.escape, currency_words(cset))) + r")\b", rest, re.I))
+        noun = clerk_read.noun_after(rest, cset)
+        rest_words = set(re.findall(r"[a-z]{3,}", rest.lower()))
+        if noun is None and not names_coin:
+            continue  # "took a moment", "paid attention": no thing and no coin named
+        if rest_words & item_words:
+            continue  # a thing the engine moved this turn
+        if names_coin and changed.get("coin"):
+            continue  # coin the engine moved this turn
+        return "holding_not_applied"
+    return ""
+
+
+def currency_words(cset: dict[str, Any]) -> list[str]:
+    """The world's coin words (gold, silver, caps), for reading a note's coin."""
+    try:
+        return [w for w in _currency.coin_words(cset) if w]
+    except Exception:
+        return ["gold", "silver", "copper"]
+
+
 _IRREGULAR_PAST = {
     "took": "take", "went": "go", "gave": "give", "made": "make", "found": "find", "bought": "buy", "paid": "pay",
     "left": "leave", "told": "tell", "sat": "sit", "ran": "run", "brought": "bring", "caught": "catch", "held": "hold",
@@ -28194,12 +28306,22 @@ def _reconcile_prose_with_state(
     # exact engine shapes are repaired; the rest of the scene stays as written.
     try:
         names: dict[str, str] = {}
-        if re.search(r"(?<![\w\[])@[A-Z]", text):
-            # A person code written bare ("@A", the player's own words echoed) is that person's name in speech.
+        if re.search(r"(?<![\w\[])[@#!&][A-Z]", text):
+            # A person code written bare ("@A", the player's own words echoed) is that person's name in speech;
+            # a job, place, item or event code ("@Q1 is done", staged full6 factions T3) is that record's name.
             try:
                 with connect().closing() as c_names:
                     names = {str(r["code"] or "").upper(): str(r["name"] or "")
                              for r in c_names.execute("SELECT code, name FROM npcs").fetchall() if r["code"]}
+                    for table, column in (("quests", "title"), ("locations", "name"), ("inventory", "name"),
+                                          ("events", "title")):
+                        try:
+                            for r in c_names.execute(f"SELECT code, {column} AS name FROM {table}").fetchall():
+                                code = str(r["code"] or "").upper()
+                                if re.fullmatch(r"[LIEQ]\d{1,4}", code):
+                                    names.setdefault(code, str(r["name"] or ""))
+                        except Exception:
+                            continue
             except Exception:
                 names = {}
         text, leaks = prose_state.repair_meta_leaks(text, names=names)
@@ -28405,6 +28527,8 @@ def apply_turn(
         from app import whereabouts
 
         here_at_start = whereabouts.here_id(conn)
+        # The pack and purse as the turn began: a model note that claims a gain or loss is held to what changed.
+        holdings_at_start = _player_holdings(conn)
         # Who this turn is about (the player's @codes, the fight's foes): a
         # still-numbered one of them the scene names gains the name, not a twin.
         try:
@@ -29832,10 +29956,11 @@ def apply_turn(
                 if here_now and here_now != here_at_start:
                     row = conn.execute("SELECT name FROM locations WHERE id = ?", (here_now,)).fetchone()
                     moved_to = str((row["name"] if row else "") or "")
+                not_givers, fight_on = _quest_not_givers(conn, result)
                 quest_report = apply_quest_changes(
                     conn, changes, narration=_narration_text(result) or narration, player_input=player_input, turn=turn,
                     settled_ids=settled_quest_ids, passive=quest_passive, shown_unnamed=shown_unnamed,
-                    moved_to=moved_to,
+                    moved_to=moved_to, not_givers=not_givers, fight_on=fight_on,
                 )
             except Exception as exc:
                 quest_report = {"status": "error", "error": str(exc)[:300], "created": [], "updated": [], "rejected": []}
@@ -29975,6 +30100,7 @@ def apply_turn(
                 "INSERT INTO journal (turn, kind, content) VALUES (?, ?, ?)",
                 (turn, "system", f"{FALLBACK_JOURNAL_PREFIX}{reason}"[:1400]),
             )
+        holdings_changed: dict[str, Any] | None = None
         for entry in result.get("journal") or []:
             # "quest" lines are the engine's record of jobs offered, taken and
             # paid; a model note filed under it read as the finished
@@ -29984,6 +30110,17 @@ def apply_turn(
             filed_as = kind.strip().lower()
             if kind.strip().lower() in ENGINE_JOURNAL_KINDS:
                 kind = "fact"
+                # Kept as a fact, and held to everything a fact is unless it is about a job on record (7B run 5
+                # #130): "Find a good carpenter to fix your broken chair", filed under "quest" on a turn about
+                # thieves with no such job, skipped every check (staged full6, relationships T3).
+                if not _note_names_open_job(conn, str(entry.get("content") or "")):
+                    filed_as = "fact"
+            if filed_as in _MODEL_NOTE_KINDS and isinstance(entry.get("content"), str):
+                # The kind written into the text as a label ("fact: You were arrested ...", factions T19) is
+                # the op form, not the note.
+                stripped = _NOTE_LABEL_RE.sub("", entry["content"], count=1)
+                if stripped != entry["content"] and stripped.strip():
+                    entry = {**entry, "content": stripped}
             # A fact the scene never shows is no record of it: "The tallow
             # chandler is suspicious of the player's intentions" from a turn
             # with no chandler in it (8B run 24, T2). A note the model filed
@@ -30014,6 +30151,16 @@ def apply_turn(
             if clerk_mode_on and _CLERK_TRADE_NOTE_RE.search(str(entry.get("content") or "")):
                 turn_ledger.note("journal", "clerk_trade_note_dropped", kind=filed_as, content=str(entry.get("content") or "")[:200])
                 continue
+            # A gain or loss of coin or a thing, a purchase, or a change of the player's legal standing has to
+            # be one the engine applied this turn (staged full6: map T5, fighting T31, magic T11, factions T19).
+            if filed_as in _MODEL_NOTE_KINDS:
+                if holdings_changed is None:
+                    holdings_changed = _holdings_changed(holdings_at_start, _player_holdings(conn), result)
+                unapplied = _note_claims_unapplied(str(entry.get("content") or ""), holdings_changed)
+                if unapplied:
+                    turn_ledger.note("journal", "note_against_save_dropped", kind=filed_as, why=unapplied,
+                                     content=str(entry.get("content") or "")[:200])
+                    continue
             conn.execute(
                 "INSERT INTO journal (turn, kind, content) VALUES (?, ?, ?)",
                 (turn, kind, str(entry.get("content") or "")[:1400]),
@@ -31906,6 +32053,49 @@ def _hold_gains_shown_in_others_hands(conn, inv_changes: list[dict[str, Any]], n
     return kept
 
 
+_CLERK_TRADE_ACTS = frozenset({"buy", "sell", "pay", "trade", "barter"})
+
+
+def _quest_not_givers(conn, result: dict[str, Any]) -> tuple[dict[str, str], bool]:
+    """Who the engine's records say offers no job this turn, and whether a fight is on.
+
+    A job is work a present, non-hostile person hands the player for something in return. A foe in the
+    fight, the one the player struck at, a person on record as hostile, and the other side of a buy, sale
+    or payment the Clerk read this turn are not offering work: their words are a threat or the trade
+    (staged full6, map T5 and T9). Read from the encounter board, the turn's attack and the Clerk's
+    summary, never from the words.
+    """
+    barred: dict[str, str] = {}
+    fight_on = bool(result.get("_attack_attempted"))
+    try:
+        from app.encounter_board import load_encounter
+
+        board = load_encounter(conn)
+        if board.get("active") and board.get("foes"):
+            fight_on = True
+            for foe in board.get("foes") or []:
+                code = str((foe or {}).get("code") or "").strip().upper()
+                if code:
+                    barred.setdefault(code, "giver_is_a_foe")
+    except Exception as exc:
+        turn_ledger.note("quest", "not_givers_board_unread", error=f"{type(exc).__name__}: {exc}"[:160])
+    combat = result.get("_deterministic_combat") if isinstance(result.get("_deterministic_combat"), dict) else {}
+    target = str(((combat.get("target") or {}) if isinstance(combat.get("target"), dict) else {}).get("code") or "")
+    if target.strip():
+        barred.setdefault(target.strip().upper(), "giver_attacked_this_turn")
+    try:
+        for row in conn.execute("SELECT code FROM npcs WHERE LOWER(COALESCE(attitude, '')) = 'hostile'").fetchall():
+            if str(row["code"] or "").strip():
+                barred.setdefault(str(row["code"]).strip().upper(), "giver_is_hostile")
+    except Exception as exc:
+        turn_ledger.note("quest", "not_givers_attitude_unread", error=f"{type(exc).__name__}: {exc}"[:160])
+    clerk_done = result.get("clerk_applied") if isinstance(result.get("clerk_applied"), dict) else {}
+    for code in clerk_done.get("parties") or []:
+        if str(code or "").strip():
+            barred.setdefault(str(code).strip().upper(), "giver_is_trading_this_turn")
+    return barred, fight_on
+
+
 def _clerk_applied_summary(pack: dict[str, Any]) -> dict[str, Any]:
     """What the clerk already moved this turn, for the post-draft readers to leave alone (on mode)."""
     items: list[str] = []
@@ -31956,6 +32146,14 @@ def _clerk_applied_summary(pack: dict[str, Any]) -> dict[str, Any]:
             # The acts the clerk read in the line, kept or dropped by its ask (items T29: the pay's ask said no and
             # the prose take reader then granted "pot" and "small pile").
             "read_acts": [str((c or {}).get("act") or "") for c in pack.get("candidates") or [] if isinstance(c, dict)],
+            # Who the player bought from, sold to or paid this turn, read, decided or applied: their words on it
+            # are the trade, not a job offer (staged full6, map T5: the seller's remark filed "Sell waterskin").
+            "parties": sorted({
+                str(c.get("other") or c.get("_other") or "").strip().upper()
+                for c in [*(pack.get("candidates") or []), *(pack.get("requests") or []), *(pack.get("applied") or [])]
+                if isinstance(c, dict) and str(c.get("act") or "") in _CLERK_TRADE_ACTS
+                and re.fullmatch(r"[A-Za-z]{1,3}", str(c.get("other") or c.get("_other") or "").strip())
+            }),
             "refused": [str((r or {}).get("reason") or "") for r in pack.get("verdicts") or []
                         if isinstance(r, dict) and not r.get("ok")]}
 

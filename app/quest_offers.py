@@ -888,7 +888,9 @@ def typed_accepts(player_input: str, open_offers: list[dict[str, Any]] | None) -
         named = [o for o in offers if qp.quest_code_of(o) in codes]
         picked = named[0] if len(named) == 1 else None
     elif len(offers) == 1:
-        picked = offers[0]
+        # The one offer is what a yes means, not what a line offering other work
+        # means (staged full6, fighting T33: carrying crates took "watch for tinker").
+        picked = None if qp.names_other_work(line, offers[0]) else offers[0]
     else:
         named = [o for o in offers if qp._means_this_offer(o, offers, line)]
         picked = named[0] if len(named) == 1 else None
@@ -913,7 +915,7 @@ def accepts_unrecorded_work(player_input: str, open_jobs: list[dict[str, Any]] |
         return False
     jobs = [j for j in open_jobs or [] if isinstance(j, dict)]
     offered = [j for j in jobs if str(j.get("status") or "offered") == "offered"]
-    if len(offered) == 1:
+    if len(offered) == 1 and not qp.names_other_work(line, offered[0]):
         return False
     refs = {f"Q{n}" for n in re.findall(r"@Q(\d+)\b", line, re.I)}
     if any(str(j.get("code") or "").upper() in refs for j in jobs):

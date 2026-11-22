@@ -80,13 +80,15 @@ class PayFromTheGiversMeans(unittest.TestCase):
         self.assertLess(self._pay(self.beggar, 2, "normal"), self._pay(self.merchant, 2, "normal"))
         self.assertLess(self._pay(self.merchant, 2, "normal"), self._pay(self.noble, 2, "normal"))
 
-    def test_a_job_filed_with_no_pay_is_paid_from_the_giver_and_owed(self):
+    def test_a_job_filed_with_no_pay_is_paid_from_the_giver_but_not_owed(self):
+        # Pay nobody promised is what finishing pays, not a debt on the ledger (staged full6, fighting T5:
+        # market gossip filed as a job stood as 48900 owed).
         qid = quests.create_quest(self.conn, title=TITLE, steps=[{"title": "load"}, {"title": "cart"}], giver_npc_id=self.merchant)
         quest = quests.get_quest(self.conn, qid)
         self.assertEqual((int(quest["reward_units"]), int(quest["reward_gold"])), (87500, 9))
         self.assertEqual(quests.pay_text(quest), "8 gold, 75 silver")
         self.assertNotEqual(int(quest["reward_gold"]), 30)  # the old 15 a step
-        self.assertEqual(str(quest.get("pay_status") or ""), quests.PAY_OWED)
+        self.assertNotEqual(str(quest.get("pay_status") or ""), quests.PAY_OWED)
 
     def test_a_beggars_job_pays_coppers_not_gold(self):
         qid = quests.create_quest(self.conn, title="sweep the yard", steps=[{"title": "sweep"}], giver_npc_id=self.beggar, difficulty="easy")

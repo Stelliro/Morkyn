@@ -123,6 +123,11 @@ def create_quest(
     mult = DIFFICULTY_MULTIPLIERS.get(difficulty, 1.0)
     n_steps = len(steps)
     reward_units = max(0, int(reward_units or 0))
+    # Pay the story named (a sum, or units) is owed from the day the job is filed. Pay the engine sizes for a
+    # job that named none (default_pay_units, the giver's means) is what finishing it pays, but nobody promised
+    # it, so it is no debt on the ledger: "watch for tinker with tools", filed from market gossip, stood as
+    # 48900 owed (staged full6, fighting T5).
+    pay_stated = bool(reward_units) or (reward_gold is not None and int(reward_gold or 0) > 0)
     if reward_gold is None and not reward_units:
         reward_units = default_pay_units(conn, giver_npc_id=giver_npc_id, n_steps=n_steps, difficulty=difficulty, title=title)
     if reward_units:
@@ -170,8 +175,8 @@ def create_quest(
     if reward_units:
         conn.execute("UPDATE quests SET reward_units = ? WHERE id = ?", (reward_units, quest_id))
 
-    if int(reward_gold or 0) > 0:
-        # The pay ledger: a job with pay is owed from the day it is filed.
+    if int(reward_gold or 0) > 0 and pay_stated:
+        # The pay ledger: a job with stated pay is owed from the day it is filed.
         mark_pay_owed(conn, quest_id)
 
     for i, step in enumerate(steps, 1):

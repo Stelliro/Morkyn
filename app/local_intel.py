@@ -1264,6 +1264,20 @@ def typed_offer_choice(rows: list[Any], text: str) -> Any | None:
     if not rows:
         return None
     low = line.lower()
+    # Jobs bind by reference (CLAUDE.md, 2026-10-18): a line that names a job's
+    # code means that job and no other. '"@Q1 is done. What do you pay for the
+    # day's work?"' took the open offer Q2 "Fetch supplies" on the word
+    # "supplies" while Q1 was the active job being handed in (staged full6,
+    # factions T3).
+    from app.quest_parser import named_quest_codes
+
+    codes = {str(c).upper() for c in named_quest_codes(line)}
+    if codes:
+        named = [row for row in rows
+                 if str(_row_field(row, "code") or f"Q{_row_field(row, 'id') or ''}").upper() in codes]
+        if len(named) != 1 or not typed_accept(line):
+            return None
+        return named[0]
     if not typed_accept(line):
         # The job taken by its subject: "I'll take the Stormborn." for
         # "Salvage the Wreck of the Stormborn" (8B run 27, T3). Only a word of
@@ -1307,6 +1321,14 @@ def typed_offer_choice(rows: list[Any], text: str) -> Any | None:
         best = [row for score, row in scored if score == top]
         return best[0] if len(best) == 1 else None
     if len(rows) == 1:
+        # A line that commits to work of its own the offer does not name is no
+        # yes to it (staged full6, fighting T33: "I will carry crates for you").
+        from app.quest_parser import names_other_work
+
+        one = rows[0]
+        record = {"title": str(one["title"] or ""), "description": str(_row_field(one, "description") or "")}
+        if names_other_work(line, record):
+            return None
         # A bare "I'll take it" / "deal" is how a purchase is agreed too: it
         # takes the one offer only when the line is not buying something.
         if _ACCEPT_RE.search(line) or SIGN_ON_RE.search(line):
@@ -1319,7 +1341,7 @@ def typed_offer_choice(rows: list[Any], text: str) -> Any | None:
 def accept_offered_quest(conn, text: str, turn: int | None = None) -> dict[str, Any] | None:
     try:
         rows = conn.execute(
-            "SELECT q.id, q.title, q.description, COALESCE(n.name, '') AS giver FROM quests q "
+            "SELECT q.id, q.code, q.title, q.description, COALESCE(n.name, '') AS giver FROM quests q "
             "LEFT JOIN npcs n ON n.id = q.giver_npc_id WHERE q.status = 'offered' ORDER BY q.id DESC"
         ).fetchall()
     except Exception:

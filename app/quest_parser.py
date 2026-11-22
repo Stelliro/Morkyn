@@ -387,7 +387,70 @@ def _means_this_offer(quest: dict[str, Any], existing: list[dict[str, Any]] | No
     if words and words & set(re.findall(r"[a-z]{4,}", str(player_input or "").lower())):
         return True
     offered = [q for q in existing or [] if str(q.get("status") or "") == "offered"]
-    return len(offered) == 1 and offered[0].get("id") == quest.get("id")
+    return len(offered) == 1 and offered[0].get("id") == quest.get("id") and not names_other_work(player_input, quest)
+
+
+# The work the player's own line commits to: "I will carry crates for you",
+# "let me sweep the yard". The verbs of taking a job on ("I'll take it", "I'll
+# do it", "I'll gladly help", "I'll start now") name no work of their own.
+_OWN_WORK_RE = re.compile(
+    r"\b(?:i(?:['’]ll|\s+will|\s+can|\s+could|\s+would|['’]d)|let\s+me)\s+(?:[a-z]+ly\s+)?"
+    r"(?P<verb>[a-z]+)\b(?P<obj>(?:\s+[a-z'’]+){0,4})",
+    re.I,
+)
+_TAKING_ON_VERBS = frozenset({
+    "take", "accept", "do", "handle", "start", "begin", "help", "try", "get", "go", "head", "be", "see", "need",
+    "make", "agree", "manage", "sign", "say", "think", "want", "like", "know", "gladly", "happily", "certainly",
+    "have", "come", "work", "pitch", "lend", "ask", "tell", "let",
+})
+
+
+def names_other_work(player_input: str, quest: dict[str, Any] | None) -> bool:
+    """The player's own line commits to work of its own that this job's record does not name.
+
+    The one open offer is what a bare yes means, never what a line offering
+    other work means: "I will carry crates for you all afternoon, without pay,
+    if you will have me" took the open "watch for tinker with tools" (staged
+    full6, fighting T33). The line's own work is read against the job's own
+    words (title, description, open step); a clause that names any of them
+    means this job.
+    """
+    own = _player_own_line(str(player_input or ""))
+    if not own or not isinstance(quest, dict):
+        return False
+    about_text = " ".join(str(quest.get(k) or "") for k in ("title", "description", "summary", "current_step_text",
+                                                             "current_objective", "current_step_title"))
+    about = _work_stems(about_text)
+    other = False
+    for match in _OWN_WORK_RE.finditer(own):
+        verb = match.group("verb").lower()
+        if verb in _TAKING_ON_VERBS:
+            continue
+        objects = _work_stems(match.group("obj") or "")
+        if not objects:
+            continue  # "I'll find it", "I'll do that": the work named is the offer itself
+        if (objects | _work_stems(verb)) & about:
+            return False
+        other = True
+    return other
+
+
+_WORK_STOP = frozenset({
+    "the", "a", "an", "it", "that", "this", "them", "those", "these", "one", "for", "you", "your", "yours", "all",
+    "with", "from", "and", "to", "of", "in", "on", "at", "if", "me", "my", "him", "her", "his", "their", "some",
+    "any", "now", "then", "here", "there", "too", "again", "today", "tonight", "soon", "right", "away", "out",
+    "without", "will", "have", "gladly", "happily", "sure", "way", "best", "can",
+})
+
+
+def _work_stems(text: str) -> set[str]:
+    """The naming words of a stretch of text, stemmed: what work it names, not how it is said."""
+    try:
+        from app.local_intel import JOB_WORDS
+    except Exception:  # pragma: no cover - local_intel always importable in the app
+        JOB_WORDS = frozenset()
+    return {_stem(w) for w in re.findall(r"[a-z]{3,}", str(text or "").lower().replace("’", "'"))
+            if w not in _WORK_STOP and w not in JOB_WORDS}
 
 
 _ASKS_PAY_RE = re.compile(
@@ -400,6 +463,22 @@ _ASKS_PAY_RE = re.compile(
 def player_asks_for_work(text: str) -> bool:
     """The player's line asks for work, a hand to lend, or to be taught."""
     return bool(_ASKS_WORK_RE.search(str(text or "")))
+
+
+def answers_last_ask(player_input: str, previous_input: str, talking_to_someone: bool) -> bool:
+    """This turn's answer may still be the answer to last turn's ask for work.
+
+    Only while the same conversation goes on and this turn's own line puts no
+    question of its own: a new question is what the other side answers now.
+    "Who else in this market should I know?" the turn after "If you ever want
+    a hand carrying crates, I would gladly help" had the merchant's market
+    gossip ("keep an eye out for the tinker's stand") read as the answer to
+    the old ask and filed as a job (staged full6, fighting T5).
+    """
+    if not talking_to_someone or not player_asks_for_work(previous_input):
+        return False
+    own = _player_own_line(str(player_input or ""))
+    return "?" not in own
 
 
 def quest_parse_gate(
@@ -438,7 +517,7 @@ def quest_parse_gate(
         # The player names a job ("any work for me?").
         if re.search(r"\b(?:job|work|task|errand|bounty|contract|hire|quest)\b", player_input, re.I):
             return "player_names_job"
-    if talking_to_someone and player_asks_for_work(previous_input):
+    if answers_last_ask(player_input, previous_input, talking_to_someone):
         # The giver may answer a turn late ("I go into the forge" after asking
         # Bertram for work on the turn before).
         return "answer_to_last_ask"
@@ -1406,6 +1485,22 @@ def _offer_is_spoken(line: str, narration: str) -> bool:
     return False
 
 
+def not_a_giver(
+    giver: dict[str, Any] | None, giver_ref: str, not_givers: dict[str, str] | None, fight_on: bool
+) -> str:
+    """Why the engine's records say this offer has no giver who can hand out work; "" when it may."""
+    barred = {str(k or "").strip().upper(): str(v or "") for k, v in (not_givers or {}).items() if str(k or "").strip()}
+    if giver is not None:
+        code = str(giver.get("code") or "").strip().upper()
+        return barred.get(code, "") if code else ""
+    ref = str(giver_ref or "").strip()
+    if ref.upper() in barred:
+        return barred[ref.upper()]
+    if fight_on and ref != "the notice board":
+        return "unknown_voice_in_a_fight"
+    return ""
+
+
 def validate_quest_changes(
     changes: dict[str, Any],
     *,
@@ -1418,8 +1513,16 @@ def validate_quest_changes(
     passive: bool = False,
     shown_unnamed: list[str] | None = None,
     moved_to: str = "",
+    not_givers: dict[str, str] | None = None,
+    fight_on: bool = False,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Pure check. Returns (accepted_changes, rejected) where each rejected row is {"kind", "item", "reasons"}.
+
+    ``not_givers``: person code -> why the engine's own records say that
+    person offers no job this turn (a foe in the fight, someone the player
+    attacked or who is hostile, the other side of a buy or sale the Clerk read
+    this turn). ``fight_on``: a fight is on this turn, so an offer from a voice
+    the engine cannot name is no job (staged full6, map T5 and T9).
 
     ``settled_ids``: quests whose step the engine already decided this turn
     from the player's act and its roll (playtest #85b). No step_done or
@@ -1530,6 +1633,18 @@ def validate_quest_changes(
                 turn_ledger.note("quest", "giver_is_the_board", title=title, parser_giver=giver_ref)
                 giver, giver_ref = None, "the notice board"
         checked = ""
+        # The engine's records decide before any wording (staged full6): a job is
+        # work a present, non-hostile person hands the player. A bandit's "Pay the
+        # toll or we take what we want!" and "I'll teach you some manners!" were
+        # filed as two jobs with pay owed (map T9), and the seller's remark on the
+        # player's own purchase as the job "Sell waterskin" (map T5); the check's
+        # "who is to do it" was answered "the player" for each.
+        barred = not_a_giver(giver, giver_ref, not_givers, fight_on)
+        if barred:
+            from app import turn_ledger
+
+            turn_ledger.note("quest", "offer_from_no_giver", title=title, giver=giver_ref, why=barred)
+            reasons.append(barred)
         if not evidence_found(evidence, narration, player_input):
             reasons.append("evidence_not_in_text")
         elif raw.get("_from_mark") and re.search(r"\?\s*[\"”]?\s*$", str(offer_line or evidence)) and not judge_offer(
@@ -2675,6 +2790,8 @@ def apply_quest_changes(
     passive: bool = False,
     shown_unnamed: list[str] | None = None,
     moved_to: str = "",
+    not_givers: dict[str, str] | None = None,
+    fight_on: bool = False,
 ) -> dict[str, Any]:
     """Validate against the live DB, create/advance quests, journal + event-log each one. Returns a report for the trace.
 
@@ -2718,6 +2835,8 @@ def apply_quest_changes(
             passive=passive,
             shown_unnamed=shown_unnamed,
             moved_to=moved_to,
+            not_givers=not_givers,
+            fight_on=fight_on,
         )
         for r in rejected:
             if r["kind"] == "update" and str(r["item"].get("action") or "") in {"step_done", "complete", "done"}:
