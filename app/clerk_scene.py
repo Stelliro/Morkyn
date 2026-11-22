@@ -183,7 +183,10 @@ _FREED_CUE_RE = re.compile(r"\b(?:free|loose|clear)\b", re.I)
 _FIND_BEFORE_RE = re.compile(
     r"(?:a|an|the|some|two|three|four|five|six|\d+|one|another)\s+(?P<obj>[a-z][\w'’-]*(?:\s+[a-z][\w'’-]*){0,2}?)\s+"
     r"(?:lying|lies|lie|sits|sit|rests|rest|half-buried|buried|scattered|wedged|tucked|stuffed|hidden|forgotten|abandoned|"
-    r"left|waits|waiting|glints|glinting|gleams|gleaming|catches\s+your\s+eye|catches\s+the\s+light)\b",
+    # "left" as the verb ("a pack left behind", "a coin left on the step"), never the side ("a solid left hook":
+    # staged-full4 2026-11-23, skills T12 filed "solid").
+    r"left(?=\s+(?:behind|on|in|by|at|under|beside|near|there|here|over|lying|abandoned|for|out)\b)|"
+    r"waits|waiting|glints|glinting|gleams|gleaming|catches\s+your\s+eye|catches\s+the\s+light)\b",
     re.I,
 )
 _FIND_PLACE_RE = re.compile(
@@ -235,6 +238,7 @@ _PERSON_WORDS = (r"(?:someone|anyone|somebody|anybody|people|person|persons|folk
                  r"traders?|merchants?|vendors?|sellers?|dealers?|buyers?|shopkeepers?|keepers?|peddlers?|hawkers?|"
                  r"guards?|guardsmen|watchmen|soldiers?|officers?|men|man|women|woman|boys?|girls?|kids?|child|children|"
                  r"strangers?|smiths?|healers?|doctors?|medics?|bartenders?|barkeeps?|innkeepers?|guides?|fixers?|"
+                 r"riders?|horsem[ae]n|figures?|wardens?|bandits?|thie(?:f|ves)|"
                  r"brokers?|contacts?|partners?|companions?|mechanics?|scavengers?|runners?|couriers?|cooks?|farmers?|"
                  r"fishers?|hunters?|priests?|captains?|workers?|clerks?|bankers?|lenders?|crew|gang|locals?|"
                  r"survivors?|travell?ers?|wanderers?|owners?|bosses|boss|leaders?|elders?|chiefs?|mayors?|sheriffs?)")
@@ -622,6 +626,25 @@ def _line_items(player_line: str, player_offers: list[dict[str, Any]] | None, op
     return out
 
 
+# "you" as the subject of a clause: at the start, after a clause mark or a joining word. "looks at you warily, then"
+# has "you" as an object and is no act of the player's (staged-full4 2026-11-23, items T28: "Wymarc looks at you
+# warily, then fishes out a length of twine ... and hands it over" was read as the player's own hand-over).
+_SUBJECT_YOU_RE = re.compile(r"(?:^|[,;:\"“”—–(]\s*|\b(?:and|then|as|while|when|so|but|before|after)\s+)you\b", re.I)
+
+
+def _player_is_subject(before: str, people: list[dict[str, Any]] | None = None) -> bool:
+    """The clause the verb ends is the player's: its last subject "you" has no he / she / they or person here's
+    name after it."""
+    found = list(_SUBJECT_YOU_RE.finditer(before or ""))
+    if not found:
+        return False
+    rest = before[found[-1].end():]
+    if re.search(r"[.;!?]", rest) or re.search(r"\b(?:he|she|they)\b", rest, re.I):
+        return False
+    names = {w.lower() for p in people or [] for w in clerk_read._name_words(str((p or {}).get("name") or ""))}
+    return not any(w.lower() in names for w in re.findall(r"[A-Z][\w'’-]+", rest))
+
+
 def _handed_candidates(every, body, people, inventory_rows, cset) -> list[dict[str, Any]]:
     from app.interpreter import players_own
 
@@ -637,8 +660,7 @@ def _handed_candidates(every, body, people, inventory_rows, cset) -> list[dict[s
         for m in matches:
             before = sent[:m.start()]
             # The player's own act ("You hand her ...") is no gift to the player.
-            if re.search(r"\byou\b[^.;]*$", before, re.I) and not re.search(r"\b(?:he|she|they)\b[^.;]*$", before, re.I) \
-                    and m.re is _HANDED_RE:
+            if _player_is_subject(before, people) and m.re is _HANDED_RE:
                 continue
             if m.re is not _HANDED_RE and (own_speech or players_own(sent)):
                 continue
@@ -709,7 +731,7 @@ def _handed_it(every, i: int, body: str, people, inventory_rows, cset) -> dict[s
     if not m:
         return None
     before = sent[:m.start()]
-    if re.search(r"\byou\b[^.;]*$", before, re.I) and not re.search(r"\b(?:he|she|they)\b[^.;]*$", before, re.I):
+    if _player_is_subject(before, people):
         return None  # "You hand it to her": the player's own act
     tail = sent[m.end():m.end() + 40]
     if not (re.search(r"\b(?:to|toward|towards|at)\s+you\b", tail, re.I) or re.search(r"\byou\b", m.group(0), re.I)
@@ -764,13 +786,24 @@ def _find_candidates(every, body, people, inventory_rows, cset, place, player_li
 
     # The things the player's own line took or searched for, when the scene has them.
     if line:
-        for form in clerk_read.candidates(line, inventory_rows=inventory_rows, people_here=people, cset=cset):
+        line_forms = clerk_read.candidates(line, inventory_rows=inventory_rows, people_here=people, cset=cset)
+        bought = [str(f["item"].get("name") or "") for f in line_forms
+                  if f.get("act") in ("buy", "pay") and isinstance(f.get("item"), dict)]
+        for form in line_forms:
             if form.get("act") != "take" or not form.get("item"):
                 continue
             name = str(form["item"].get("name") or "")
             if not name or _held(name, inventory_rows):
                 continue
+            if form.get("other") or any(clerk_read._same_thing(name, b) for b in bought if b):
+                # Taken from a person ("take the package from her"), or the thing the line buys ("pay @G the six
+                # silver ... and take the waterskin"): that person's to hand over, never a find lying here
+                # (staged-full4 2026-11-23, factions T6 and map T6 filed both at the place, and map T15 then took
+                # the place's waterskin beside the one bought).
+                continue
             for i, (_s, _e, sent) in enumerate(every):
+                if _GIVEN_TO_YOU_RE.search(sent) and _person_in(sent, people) is not None:
+                    continue  # a person hands it over: not lying here
                 if clerk_read._mentions(sent.lower(), name.lower()) and (_FIND_PLACE_RE.search(sent) or _FIND_AFTER_RE.search(sent)
                                                                          or _FIND_BEFORE_RE.search(sent) or re.search(r"\byou\b", sent, re.I)):
                     add(name, int(form["item"].get("qty") or 1), sent, i)
@@ -877,6 +910,15 @@ def wares_of(every: list[tuple[int, int, str]], body: str, index: int, people: l
     return {"owner": _speaker(every, index, body, people), "sentence": _norm(sent)}
 
 
+def _body_feature(sentence: str, name: str) -> bool:
+    """The thing named is how a body part looks: "<face / eyes / hair ...> with <name>"."""
+    from app.unnamed import BODY_PARTS
+
+    parts = "|".join(sorted({p for p in BODY_PARTS} | {p + "s" for p in BODY_PARTS}, key=len, reverse=True))
+    return bool(re.search(r"\b(?:" + parts + r")\s+with\s+(?:[\w'’-]+\s+){0,2}?" + re.escape(name.lower()) + r"\b",
+                          str(sentence or "").lower()))
+
+
 def list_finds(reply: Any, *, cset: dict[str, Any], people: list[dict[str, Any]], inventory_rows: list[dict[str, Any]],
                already: list[str] | None = None, report: dict[str, Any] | None = None, narration: str = "",
                seed: int = 0, turn: int = 0) -> list[tuple[str, int]]:
@@ -943,9 +985,18 @@ def list_finds(reply: Any, *, cset: dict[str, Any], people: list[dict[str, Any]]
         if any(same(name, s) for s in seen):
             dropped.append({"name": answer, "why": "already found"})
             continue
+        if re.fullmatch(_PERSON_WORDS, name.split()[-1], re.I):
+            # A person by a kind word ("hooded rider"): a figure, never a thing lying here (staged-full4
+            # 2026-11-23, skills T6).
+            dropped.append({"name": answer, "why": "a person"})
+            continue
         owner = None
         if every:
             at = _sentence_naming(every, name)
+            if at is not None and _body_feature(every[at][2], name):
+                # "a woman's face with sharp angles": how someone looks, not a thing (skills T6).
+                dropped.append({"name": answer, "why": "a feature of someone"})
+                continue
             if at is not None and own_gear_sentence(every[at][2], body):
                 dropped.append({"name": answer, "why": "the player's own gear"})
                 continue
@@ -1173,6 +1224,30 @@ def held_by_other(narration: str, item_name: str, people_here: list[dict[str, An
     return None
 
 
+_ECHO_WORDS = 5
+
+
+def _echo_words(text: str) -> list[str]:
+    plain = re.sub(r"\[\[[A-Z]{1,3}\d*\]\]|[@#!&][A-Z]{1,3}\d*\b", " ", str(text or ""))
+    return re.findall(r"[a-z0-9][a-z0-9'’]*", plain.lower())
+
+
+def _echoes_line(sentence: str, player_line: str) -> bool:
+    """A quoted sentence that tells back the player's own line: it has a quote, some run of _ECHO_WORDS words of it
+    is in the line word for word, and nearly all its words are the line's. A seller answering in the line's words
+    ("A small sack of birdseed costs two silver") brings words of their own and is no echo."""
+    if not player_line or not re.search(r"[\"“”]", sentence or ""):
+        return False
+    said = _echo_words(sentence)
+    words = _echo_words(player_line)
+    line = " " + " ".join(words) + " "
+    if len(said) < _ECHO_WORDS or len(line) < 10:
+        return False
+    if sum(1 for w in said if w in set(words)) < 0.8 * len(said):
+        return False
+    return any(" " + " ".join(said[i:i + _ECHO_WORDS]) + " " in line for i in range(len(said) - _ECHO_WORDS + 1))
+
+
 def proposals_from_scene(
     narration: str,
     *,
@@ -1189,15 +1264,20 @@ def proposals_from_scene(
     open_offers: list[dict[str, Any]] | None = None,
     seed: int = 0,
     turn: int = 0,
+    kinds: tuple[str, ...] | None = None,
 ) -> list[dict[str, Any]]:
     """The records the scene proposes, nothing applied: offers (a price quoted; the player's own offer with the
     other side's counter) and holdings (a thing held out by a person here; a thing lying here after the player
     searched or looked; coin lying here as the place's coin holding). ``report`` gets "candidates", "asks",
     "dropped", "capped". ``skip_sentences`` are the beats the must-show contradicted
     (clerk_line.contradicted_sentences): no candidate is read from them. ``open_offers`` are the trade offers on
-    record here (a quote with no thing in it is for one of them, F-AF); ``seed`` and ``turn`` seed the coin roll."""
+    record here (a quote with no thing in it is for one of them, F-AF); ``seed`` and ``turn`` seed the coin roll.
+    ``kinds`` (default all) limits the read to some of "offer", "handed" and "find": the turn reads the finds
+    before the draft's things are applied and the offers and hand-overs after the scene's people are filed
+    (staged-full4 2026-11-23, map T5 / factions T9: the shopkeeper first seen in the scene had no row yet)."""
     from app.interpreter import _ask, _has_quote, players_own, yes_no
 
+    wanted = set(kinds or ("offer", "handed", "find"))
     report.setdefault("asks", [])
     report.setdefault("dropped", [])
     body = str(narration or "")
@@ -1207,9 +1287,12 @@ def proposals_from_scene(
     out: list[dict[str, Any]] = []
     candidates: list[dict[str, Any]] = []
     skip = {_norm(s) for s in skip_sentences or [] if _norm(s)}
+    # The player's own words told back in the scene ('"Here, a gift for your kindness."' for the line's own
+    # "Here, a gift for your kindness."): never the scene's showing (staged-full4 2026-11-23, map T17 filed "gift").
+    skip |= {_norm(s) for _a, _b, s in every if _echoes_line(s, player_line)}
 
     # The player's own offer from the line (stage 2 confirmed it): filed as it stands; the answer may counter.
-    for offer in player_offers or []:
+    for offer in (player_offers or []) if "offer" in wanted else []:
         if not isinstance(offer, dict) or offer.get("act") not in ("buy", "sell"):
             continue
         item = str(((offer.get("item") or {}).get("name") if isinstance(offer.get("item"), dict) else offer.get("item")) or "")
@@ -1237,12 +1320,14 @@ def proposals_from_scene(
                                "unit_price": sums[0], "owner": owner, "evidence": _norm(sent), "index": i, "counter_of": proposal})
             break
 
-    if every:
+    if every and "offer" in wanted:
         line_items = _line_items(player_line, player_offers, open_offers, rows, people, cset)
         candidates.extend(_offer_candidates(every, body, people, rows, cset, line_items,
                                             line_sums=clerk_read.amounts_in(_norm(player_line), cset),
                                             asked=_asked_thing(player_line, cset)))
+    if every and "handed" in wanted:
         candidates.extend(_handed_candidates(every, body, people, rows, cset))
+    if every and "find" in wanted:
         candidates.extend(_find_candidates(every, body, people, rows, cset, place, player_line, seed=seed, turn=turn, report=report))
     # A beat the must-show contradicted (the clerk refused it, or it says otherwise than the settled form) is
     # no evidence for a record (stage1 F-D).
@@ -1301,7 +1386,7 @@ def proposals_from_scene(
     # that the regex path did not find are filed as the place's holdings with no further ask. It counts
     # toward the ask cap like any other.
     line = _norm(player_line)
-    if every and ask is not None and line and is_search_line(line):
+    if every and ask is not None and line and is_search_line(line) and "find" in wanted:
         found_already = [str(c.get("item") or "") for c in candidates if c.get("kind") == "holding" and c.get("by") == "find"]
         if asked >= MAX_ASKS:
             report["list"] = {"asked": False, "why": "ask cap", "answers": [], "kept": [], "dropped": []}
