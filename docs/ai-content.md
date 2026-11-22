@@ -109,6 +109,18 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   ALTER TABLE (a SQLite authorizer on the init connection; db.backup_save keeps the newest three) (TODO g13).
 - user_store._read_secrets asks is_file before reading, so a missing secrets.bin is no longer a swallowed error on
   every settings read (TODO g21).
+- Fourth full staged 8B run (docs/showcase/hermes-staged-full4-findings-2026-11-23.md) and its fixes
+  (tests/test_staged_full4_*_2026_11_23.py): no item move without a Clerk act
+  (world._drop_item_moves_no_clerk_act, note clerk_item_not_settled), asked-for hand-overs taken
+  (world._clerk_accept_asked_gift), drops of unheld things refused, offers read after people are filed
+  (clerk_scene `kinds`), job things are the giver's (world._clerk_job_item_of); others' acts ask no move
+  (act_clauses.others_acts_blanked), world.strip_climbs_in_place, town plans face world._hold_unasked_move,
+  last-heading step (tile_world reason outdoor_last_heading), turn_dsl._move_value, typed code planned before
+  the draft (town_moves._typed_plot_plan); quiet newcomers keep the target (conversation.next_state, note
+  quiet_newcomer_not_target), packed NPC args split (turn_dsl._classify_npc_args), unshown names kept as
+  aliases, world._role_held_by_other_here, app/kind_acts.py (kind words, help and gifts move standing, engine
+  only), prose_state._repair_letter_codes; rolled checks practise (world._practice_counts), stealth words,
+  skill_checks.AWAITED_FIGHT_RE, play_turn reads state after the revive commits.
 - Third full staged 8B run (docs/showcase/hermes-staged-full3-findings-2026-11-22.md) and its fixes
   (tests/test_staged_full3_*_2026_11_22.py): the attack line replaces contradicting sentences
   (attack_line.replace_units, interpreter._put_line), knocked out is `down=1` (interpreter.is_down, DOWN_RULE sent
