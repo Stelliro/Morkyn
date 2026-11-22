@@ -164,10 +164,11 @@ class AFiledJobHoldsOnlyWhatTheLineSaid(unittest.TestCase):
         qo.run_offer_pass(CRATES, DOCK_INPUT, npcs=RAFE, asked_for_work=True, ask=ask)
         self.assertNotIn("steps", calls[0]["user"]["return"])
 
-    def test_the_check_asks_two_questions_not_whether_it_is_specific(self):
+    def test_the_check_asks_who_does_it_not_whether_it_is_specific(self):
+        # "in_text" is the engine's since staged full7 (magic T5: the 8B's "no" lost a real job).
         ask, calls = _fake_ask(CRATES_CARD)
         qo.run_offer_pass(CRATES, DOCK_INPUT, npcs=RAFE, asked_for_work=True, ask=ask)
-        self.assertEqual(sorted(calls[1]["user"]["questions"]), ["in_text", "who_does_it"])
+        self.assertEqual(sorted(calls[1]["user"]["questions"]), ["who_does_it"])
 
     def test_steps_a_reply_still_writes_are_not_filed(self):
         ask, _calls = _fake_ask(CRATES_CARD)

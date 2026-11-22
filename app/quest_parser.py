@@ -363,6 +363,39 @@ def named_quest_codes(player_input: str) -> set[str]:
     return {f"Q{m.group(1)}" for m in _QUEST_CODE_RE.finditer(_player_own_line(player_input))}
 
 
+def _job_the_line_names(player_input: str, existing: list[dict[str, Any]] | None,
+                        giver: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The one open job (offered or active) the player's line names by code, when this giver may be its giver."""
+    codes = named_quest_codes(player_input)
+    if not codes:
+        return None
+    named = [q for q in existing or [] if isinstance(q, dict) and quest_code_of(q) in codes
+             and str(q.get("status") or "") in {"offered", "active"}]
+    if len(named) != 1:
+        return None
+    job = named[0]
+    if giver is not None and job.get("giver_npc_id") and giver.get("id") and int(job["giver_npc_id"]) != int(giver["id"]):
+        return None
+    return job
+
+
+_PERSON_CODE_RE = re.compile(r"(?<![\w\[])@([A-Z]{1,3})(?![\w])")
+
+
+def addressed_to_another(player_input: str, giver_code: str) -> bool:
+    """The player's line names people by code and the job's giver is not one of them.
+
+    An acceptance is about the job only when it is said to the one who offered it: "Thank you for the compress of
+    herbs, Giselle. I accept it gladly." to @E took Osbert's open job "Counting Supplies" (staged full7, items
+    T39). The codes are the engine's own references, so no wording is read.
+    """
+    code = str(giver_code or "").strip().upper()
+    if not code:
+        return False
+    codes = {m.group(1).upper() for m in _PERSON_CODE_RE.finditer(str(player_input or ""))}
+    return bool(codes) and code not in codes
+
+
 def quest_code_of(quest: dict[str, Any] | None) -> str:
     if not isinstance(quest, dict):
         return ""
@@ -1501,6 +1534,15 @@ def not_a_giver(
     return ""
 
 
+def _offer_is_the_trade(raw: dict[str, Any], title: str, traded_items: list[str] | tuple[str, ...]) -> bool:
+    """The offer's own work (title, summary, steps) names a thing bought or sold this turn."""
+    steps = " ".join(f"{s.get('title') or ''} {s.get('description') or ''}" for s in raw.get("steps") or []
+                     if isinstance(s, dict))
+    work = _stems(f"{title} {raw.get('summary') or ''} {raw.get('description') or ''} {steps}") - _GENERIC_JOB_STEMS
+    traded = set().union(*(_stems(name) for name in traded_items)) if traded_items else set()
+    return bool(work & traded)
+
+
 def validate_quest_changes(
     changes: dict[str, Any],
     *,
@@ -1515,6 +1557,7 @@ def validate_quest_changes(
     moved_to: str = "",
     not_givers: dict[str, str] | None = None,
     fight_on: bool = False,
+    traded_items: list[str] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Pure check. Returns (accepted_changes, rejected) where each rejected row is {"kind", "item", "reasons"}.
 
@@ -1523,6 +1566,8 @@ def validate_quest_changes(
     attacked or who is hostile, the other side of a buy or sale the Clerk read
     this turn). ``fight_on``: a fight is on this turn, so an offer from a voice
     the engine cannot name is no job (staged full6, map T5 and T9).
+    ``traded_items``: the things the player's line bought or sold this turn;
+    given, the trade's other side is barred only from work about one of them.
 
     ``settled_ids``: quests whose step the engine already decided this turn
     from the player's act and its roll (playtest #85b). No step_done or
@@ -1640,6 +1685,16 @@ def validate_quest_changes(
         # player's own purchase as the job "Sell waterskin" (map T5); the check's
         # "who is to do it" was answered "the player" for each.
         barred = not_a_giver(giver, giver_ref, not_givers, fight_on)
+        if barred == "giver_is_trading_this_turn" and traded_items is not None and not _offer_is_the_trade(
+                raw, title, traded_items):
+            # The other side of this turn's buy may still hand out other work in the same breath: Wulfstan sold
+            # the rope the line bought and offered the letters run it accepted (staged full7, persist T3). Only
+            # work about the thing traded ("Sell waterskin", map T5 of run 6) is the trade itself.
+            from app import turn_ledger
+
+            turn_ledger.note("quest", "trade_party_offers_other_work", title=title, giver=giver_ref,
+                             traded=list(traded_items)[:4])
+            barred = ""
         if barred:
             from app import turn_ledger
 
@@ -1783,6 +1838,15 @@ def validate_quest_changes(
         told_as = _resolve_quest(str(raw.get("retells") or "").strip(), existing) if raw.get("retells") else None
         if told_as is not None and str(told_as.get("status") or "") not in {"offered", "active"}:
             told_as = None
+        if told_as is None and not _MORE_WORK_RE.search(f"{offer_line} {evidence}"):
+            # The player's own line names one open job by its code: the scene answering that line tells that
+            # job, it does not mint another. "I accept @Q2, @A. I will deliver the small packages" filed a second
+            # "Package Delivery" beside Q2 "deliver small packages" (staged full7, factions T3).
+            told_as = _job_the_line_names(player_input, existing, giver)
+            if told_as is not None:
+                from app import turn_ledger
+
+                turn_ledger.note("quest", "offer_bound_to_named_job", title=title, quest=quest_code_of(told_as))
         dup = told_as or _is_duplicate(
             {"title": title, "step_text": " ".join(f"{s['title']} {s.get('description') or ''}" for s in steps[:1])},
             list(existing or []) + taken_this_turn, giver.get("id") if giver else None, first_place,
@@ -1872,6 +1936,12 @@ def validate_quest_changes(
             or (_PLAYER_PAYS_RE.search(offer_line or evidence) and not _PAYS_THE_PLAYER_RE.search(offer_line or evidence))
         ):
             reasons.append("player_pays_for_a_service")
+        # Direction, read off the card's own work: a job is the player paid for doing something, so work that
+        # is only the player paying (a toll, a fee, a fine) is a demand, whatever the line's wording. Helewise's
+        # "You'll have to pay the toll yourself now!" was filed as "Pay Toll" with the engine's sized pay
+        # (staged full7, skills T15).
+        if not reasons and _work_is_paying([*step_titles, title]) and not pays_for_work(offer_line or evidence):
+            reasons.append("demand_to_pay_not_a_job")
         deal_gold = None
         quote_reasons = {"evidence_is_not_an_offer", "evidence_not_in_text"}
         # The giver's own offer sentence grounds the job when the parser quoted
@@ -2792,6 +2862,7 @@ def apply_quest_changes(
     moved_to: str = "",
     not_givers: dict[str, str] | None = None,
     fight_on: bool = False,
+    traded_items: list[str] | None = None,
 ) -> dict[str, Any]:
     """Validate against the live DB, create/advance quests, journal + event-log each one. Returns a report for the trace.
 
@@ -2837,6 +2908,7 @@ def apply_quest_changes(
             moved_to=moved_to,
             not_givers=not_givers,
             fight_on=fight_on,
+            traded_items=traded_items,
         )
         for r in rejected:
             if r["kind"] == "update" and str(r["item"].get("action") or "") in {"step_done", "complete", "done"}:
@@ -2926,10 +2998,12 @@ def apply_quest_changes(
                 owed = conn.execute("SELECT * FROM quests WHERE id = ?", (int(quest_id),)).fetchone()
                 amount = int(owed["reward_gold"] or 0) if owed else 0
                 if amount:
-                    from app.quests import pay_text
+                    from app.quests import PAY_PROMISED, pay_text
 
-                    _journal(conn, turn, f"Pay owed: {pay_text(dict(owed))}{giver} for {code} {item['title']}")
-                    turn_ledger.note("quest", "pay_owed", quest=code, gold=amount, giver=item["giver_name"],
+                    # Only offered yet: promised, owed when the player takes it on (quests.accept_offered).
+                    word = "promised" if str(owed["pay_status"] or "") == PAY_PROMISED else "owed"
+                    _journal(conn, turn, f"Pay {word}: {pay_text(dict(owed))}{giver} for {code} {item['title']}")
+                    turn_ledger.note("quest", f"pay_{word}", quest=code, gold=amount, giver=item["giver_name"],
                                      promised=item["reward"]["text"][:120])
             if item["status"] == "active":
                 # Taken in the player's own words this turn: the one accept path journals it.
@@ -3358,6 +3432,65 @@ _ASKS_PRICE_RE = re.compile(
     r"four|five|six|seven|eight|nine|ten|twenty|fifty|a\s+hundred))\b",
     re.I,
 )
+
+
+# The direction of a spoken sum, the half the job reader owns: the sum is paid FOR DOING something. Either the
+# speaker pays the listener ("we can pay you 2 silver bits for the job"), the sum is for the work itself ("two
+# silver for the job / the delivery / the run"), or someone commits to do a thing for the sum ("I will deliver the
+# packages for two silver"): the thing named is the work's object, not goods changing hands. A sum the player pays
+# for a thing ("Sell me the rope", "five silver for the lantern") is the Clerk's.
+_FOR_THE_WORK_RE = re.compile(
+    r"\bfor\s+(?:the|this|that|your|each|every|a|one)\s+(?:\w+\s+)?"
+    r"(?:job|work|task|errand|run|trip|delivery|deliveries|haul|shift|day['’]s\s+work|labou?r|trouble|help|service)\b",
+    re.I,
+)
+_DO_FOR_A_SUM_RE = re.compile(
+    r"\b(?:i|we|you)(?:['’]ll|\s+will|\s+can|\s+could|['’]d|\s+would)\s+(?:\w+ly\s+)?(?P<verb>[a-z]+)\b"
+    r"[^.!?\"“”]{0,60}?\bfor\s+(?:\d|a\b|an\b|one\b|two\b|three\b|four\b|five\b|six\b|seven\b|eight\b|nine\b|ten\b|"
+    r"twenty\b|fifty\b|a\s+hundred\b|\$)",
+    re.I,
+)
+# Verbs that hand a thing over for the sum: a sale, not work.
+_SALE_VERBS = frozenset({"sell", "give", "let", "trade", "swap", "part", "offer", "buy", "take", "pay", "have", "want",
+                         "do", "accept", "need"})
+
+
+_PAYING_WORK_RE = re.compile(
+    r"^\W*(?:to\s+)?(?:pay(?:ing)?|cough(?:ing)?\s+up)\b"
+    r"(?:\s+(?:the|a|an|your|my|his|her|their|our|up|over))*"
+    r"\s*(?P<what>[a-z]+)?",
+    re.I,
+)
+# "Pay a visit", "pay attention", "pay respects" are no payment.
+_NOT_A_PAYMENT = frozenset({"visit", "attention", "respects", "heed", "mind", "homage", "court"})
+
+
+def _work_is_paying(works: list[str]) -> bool:
+    """Every naming of the work (the steps and the title) is the player paying out: "pay the toll yourself now"."""
+    named = [str(w or "").strip() for w in works if str(w or "").strip()]
+    if not named:
+        return False
+    for work in named:
+        match = _PAYING_WORK_RE.match(work)
+        if not match or (match.group("what") or "").lower() in _NOT_A_PAYMENT:
+            return False
+    return True
+
+
+def pays_for_work(sentence: str) -> bool:
+    """The spoken sum in this sentence is pay for doing work (the job reader's), not a price for a thing.
+
+    Direction decides, never the item: "we can pay you 2 silver bits for the job" (staged full7, persist T3) and
+    "I will deliver the packages for two silver" (factions T3) were filed by the scene reader as buy offers for
+    "letters tied" and "packages", which made the giver a trade party and lost the job. One sum is never both.
+    """
+    text = str(sentence or "")
+    if _PAYS_THE_PLAYER_RE.search(text):
+        return True
+    if _FOR_THE_WORK_RE.search(text):
+        return True
+    match = _DO_FOR_A_SUM_RE.search(text)
+    return bool(match and match.group("verb").lower() not in _SALE_VERBS)
 
 
 def asks_a_price(sentence: str) -> bool:

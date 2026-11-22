@@ -30143,10 +30143,12 @@ def apply_turn(
                     row = conn.execute("SELECT name FROM locations WHERE id = ?", (here_now,)).fetchone()
                     moved_to = str((row["name"] if row else "") or "")
                 not_givers, fight_on = _quest_not_givers(conn, result)
+                clerk_summary = result.get("clerk_applied") if isinstance(result.get("clerk_applied"), dict) else {}
                 quest_report = apply_quest_changes(
                     conn, changes, narration=_narration_text(result) or narration, player_input=player_input, turn=turn,
                     settled_ids=settled_quest_ids, passive=quest_passive, shown_unnamed=shown_unnamed,
                     moved_to=moved_to, not_givers=not_givers, fight_on=fight_on,
+                    traded_items=list(clerk_summary.get("traded_items") or []),
                 )
             except Exception as exc:
                 quest_report = {"status": "error", "error": str(exc)[:300], "created": [], "updated": [], "rejected": []}
@@ -32622,6 +32624,13 @@ def _quest_not_givers(conn, result: dict[str, Any]) -> tuple[dict[str, str], boo
     return barred, fight_on
 
 
+def _clerk_item_name(form: dict[str, Any]) -> str:
+    """The thing a Clerk form is about, lower case; "" when it names none."""
+    item = form.get("item")
+    name = item.get("name") if isinstance(item, dict) else item
+    return str(name or "").strip().lower() if isinstance(name, str) else ""
+
+
 def _clerk_applied_summary(pack: dict[str, Any]) -> dict[str, Any]:
     """What the clerk already moved this turn, for the post-draft readers to leave alone (on mode)."""
     items: list[str] = []
@@ -32680,6 +32689,13 @@ def _clerk_applied_summary(pack: dict[str, Any]) -> dict[str, Any]:
                 if isinstance(c, dict) and str(c.get("act") or "") in _CLERK_TRADE_ACTS
                 and re.fullmatch(r"[A-Za-z]{1,3}", str(c.get("other") or c.get("_other") or "").strip())
             }),
+            # The things those trades were about: a party's offer of work about one of them is the trade
+            # itself ("Sell waterskin"); other work in the same breath is still a job (staged full7, persist T3).
+            "traded_items": sorted({
+                _clerk_item_name(c)
+                for c in [*(pack.get("candidates") or []), *(pack.get("requests") or []), *(pack.get("applied") or [])]
+                if isinstance(c, dict) and str(c.get("act") or "") in _CLERK_TRADE_ACTS
+            } - {""}),
             "refused": [str((r or {}).get("reason") or "") for r in pack.get("verdicts") or []
                         if isinstance(r, dict) and not r.get("ok")]}
 

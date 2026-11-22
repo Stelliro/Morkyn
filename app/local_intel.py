@@ -1278,6 +1278,12 @@ def typed_offer_choice(rows: list[Any], text: str) -> Any | None:
         if len(named) != 1 or not typed_accept(line):
             return None
         return named[0]
+    # Said to someone else by code: not a yes to this giver's job (staged full7, items T39).
+    from app.quest_parser import addressed_to_another
+
+    rows = [row for row in rows if not addressed_to_another(line, str(_row_field(row, "giver_code") or ""))]
+    if not rows:
+        return None
     if not typed_accept(line):
         # The job taken by its subject: "I'll take the Stormborn." for
         # "Salvage the Wreck of the Stormborn" (8B run 27, T3). Only a word of
@@ -1341,7 +1347,8 @@ def typed_offer_choice(rows: list[Any], text: str) -> Any | None:
 def accept_offered_quest(conn, text: str, turn: int | None = None) -> dict[str, Any] | None:
     try:
         rows = conn.execute(
-            "SELECT q.id, q.code, q.title, q.description, COALESCE(n.name, '') AS giver FROM quests q "
+            "SELECT q.id, q.code, q.title, q.description, COALESCE(n.name, '') AS giver, "
+            "COALESCE(n.code, '') AS giver_code FROM quests q "
             "LEFT JOIN npcs n ON n.id = q.giver_npc_id WHERE q.status = 'offered' ORDER BY q.id DESC"
         ).fetchall()
     except Exception:

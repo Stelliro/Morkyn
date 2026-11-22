@@ -30,9 +30,11 @@ The split
    ``names_a_task``: the engine, not a model, then asks whether the card
    names a thing, place or act that the offering line itself says. A line
    that names none ("a job for you", "you'll be paid well") is no job yet.
-3. ``build_check_prompt``: a second small ask answers two questions against
-   the paragraph: who is to do this task (the player, or the giver), is it in
-   the text. The giver doing it, or a "no", drops the card (staged full5: the
+3. ``build_check_prompt``: a second small ask answers one question against
+   the paragraph: who is to do this task (the player, or the giver). Whether the
+   task is in the text is the engine's (``task_in_exchange``): the 8B's "no" lost a
+   job its own why described (staged full7, magic T5). The giver doing it, or a task
+   not in the exchange, drops the card (staged full5: the
    old "does the giver offer it" said yes to a sales pitch, a welcome, a gift). (The old third question,
    "is it a specific piece of work", said yes to bare offers run after run;
    the engine's naming test above replaced it, 2026-10-22.)
@@ -257,6 +259,20 @@ def _carries_offer(line: str, *, asked_for_work: bool, took_on_work: bool = Fals
     return ""
 
 
+# An unnamed speaker as the narration calls them: "the shopkeeper explains", "The shopkeeper strokes his beard",
+# "says the guard". Only a subject before a verb or after a speech verb counts, so "the glade" does not.
+_UNNAMED_SUBJECT_RE = re.compile(r"\b[Tt]he\s+([a-z]{3,})\s+(?:[a-z]+ly\s+)?(?:[a-z]+(?:s|ed))\b")
+_UNNAMED_AFTER_SPEECH_RE = re.compile(
+    r"\b(?:says|said|explains|explained|adds|added|replies|replied|answers|answered|asks|asked|admits|admitted|"
+    r"continues|continued|offers|offered)\s+the\s+([a-z]{3,})\b")
+
+
+def _unnamed_voices(paragraph: str) -> set[str]:
+    """The common-noun speakers named outside the quotes of one paragraph ("shopkeeper"), or an empty set."""
+    outside = re.sub(r"\[\[[^\]]*\]\]", " ", qp._SPEECH_RE.sub(" ", str(paragraph or "")))
+    return set(_UNNAMED_SUBJECT_RE.findall(outside)) | set(_UNNAMED_AFTER_SPEECH_RE.findall(outside))
+
+
 def find_offer_candidates(
     narration: str,
     player_input: str = "",
@@ -299,6 +315,24 @@ def find_offer_candidates(
         if speaker is None and kind != "posted":
             stranger = qp._unknown_offer_speaker(text, quote, rows, place_names)
         seen.add(key)
+        voices: set[str] = set()
+        if speaker is None and kind == "spoken":
+            # One voice the roster has no row for yet, called the same in two paragraphs ("the shopkeeper"
+            # explains, "The shopkeeper" strokes his beard), is one person making one offer, as a known speaker's
+            # lines across the turn are: "There's a few errands that need tending" and, a paragraph on, "Four,
+            # maybe five small packages ... two silver for the job" filed "tend errands" and "deliver small
+            # packages" (staged full7, factions T2). A different voice in the other paragraph keeps them apart.
+            voices = {stranger.lower()} if stranger else _unnamed_voices(_paragraph_of(text, quote))
+            same = next((c for c in candidates if c.get("speaker") is None and c.get("kind") == "spoken"
+                         and voices and voices == c.get("_voices")), None)
+            if same is not None:
+                same["line"] = f"{same['line']} {flat}"
+                if len(quote) > len(str(same.get("quote") or "")):
+                    same["quote"] = quote
+                paragraph = _paragraph_of(text, quote)
+                if paragraph not in same["paragraph"]:
+                    same["paragraph"] = f"{same['paragraph']}\n\n{paragraph}"
+                return
         candidates.append(
             {
                 "line": flat,
@@ -308,6 +342,7 @@ def find_offer_candidates(
                 "kind": kind,
                 "paragraph": _paragraph_of(text, quote),
                 "why": why,
+                "_voices": voices,
             }
         )
 
@@ -590,6 +625,52 @@ def names_a_task(card: dict[str, Any], candidate: dict[str, Any]) -> list[str]:
     return sorted(proposed & said)
 
 
+_WORK_NOUN_RE = re.compile(r"\b(?:work|job|jobs|errands?|tasks?|shifts?|labour|labor|(?:a|extra|spare)\s+hands?)\b", re.I)
+
+
+def is_a_price_not_a_wage(line: str, *, asked_for_work: bool = False, took_on_work: bool = False) -> bool:
+    """The line's sum is a price for things (the Clerk's), not pay for work (the job reader's). No model.
+
+    Direction decides which reader owns a spoken sum (quest_parser.pays_for_work): a sum named for things,
+    with no errand put to the player and no work asked for or taken on this turn, is a trade. Osbert's "A silver
+    each, for the cheese and the rye. I'll throw in a dozen eggs to make it worth your while." during a pack
+    check was filed as the job "Counting Supplies" with a silver owed (staged full7, items T19).
+    """
+    if asked_for_work or took_on_work:
+        return False
+    whole = str(line or "")
+    text = qp._offer_text(whole)
+    if not _names_pay(text):
+        return False
+    # Work put to the player anywhere in the speaker's lines makes the sum a wage: Ermengarde's debt talk ("Five
+    # silvers... That will cover half of what you owe me") and, later, "I could always use an extra hand with the
+    # candle-dipping ... Five silvers a day" are one candidate (fantasy100 T55).
+    return not (qp.pays_for_work(whole) or _ERRAND_VERB_RE.search(whole) or _SETS_TASK_RE.search(whole)
+                or qp._GIVER_OFFERS_JOB_RE.search(whole) or _WORK_NOUN_RE.search(whole))
+
+
+def task_in_exchange(card: dict[str, Any], candidate: dict[str, Any], player_input: str = "") -> bool:
+    """The card's task is said in this exchange (the giver's passage or the player's own line), not added. No model.
+
+    At least half of the task's naming words have to be found in the passage or in what
+    the player said to it: a task the player proposed and the giver answered
+    with pay is said; a card that grows work neither side named is not.
+    """
+    speaker = candidate.get("speaker") if isinstance(candidate.get("speaker"), dict) else {}
+    drop = {qp._stem(w) for w in re.findall(r"[a-z]{3,}", f"{speaker.get('name') or ''} {speaker.get('role') or ''}".lower())}
+    task = _naming_stems(str(card.get("task") or card.get("title") or ""), drop)
+    if not task:
+        return False
+    exchange = " ".join((
+        str(candidate.get("paragraph") or ""), str(candidate.get("line") or ""),
+        qp._player_own_line(str(player_input or "")),
+    ))
+    found = task & _naming_stems(exchange)
+    # Half is enough: fills retell ("recover the Shattered Tides' cargo" for "a salvage contract ... the
+    # Shattered Tides"), and a card that adds work names more that is not there.
+    return len(found) * 2 >= len(task)
+
+
 def build_check_prompt(
     candidate: dict[str, Any], card: dict[str, Any], player_input: str = "",
     open_jobs: list[dict[str, Any]] | None = None,
@@ -618,10 +699,8 @@ def build_check_prompt(
         "card": {"giver": giver, "title": card.get("title"), "task": card.get("task")},
         "questions": {
             "who_does_it": f"Who is to do this task: the player, or {giver}?",
-            "in_text": "Is this task stated in the passage, not added to it?",
         },
-        "return": {"who_does_it": f"the player, or {_short_label(giver)}", "in_text": "yes or no",
-                   "why": "one short sentence"},
+        "return": {"who_does_it": f"the player, or {_short_label(giver)}", "why": "one short sentence"},
     }
     jobs = [
         {"code": str(j.get("code") or ""), "title": str(j.get("title") or "")[:80], "giver": str(j.get("giver") or "")[:60]}
@@ -792,6 +871,13 @@ def run_offer_pass(
     if not candidates or ask is None:
         return report
     for candidate in candidates:
+        if is_a_price_not_a_wage(str(candidate.get("line") or ""), asked_for_work=asked_for_work,
+                                 took_on_work=took_on_work):
+            from app import turn_ledger
+
+            report["dropped"].append({"line": str(candidate.get("line") or "")[:240], "why": "price_not_a_wage"})
+            turn_ledger.note("quest", "offer_is_a_price", line=str(candidate.get("line") or "")[:200])
+            continue
         system, user = build_fill_prompt(candidate, player_input, locations=locations)
         try:
             raw = ask(system, user, max_tokens=FILL_MAX_TOKENS, phase=FILL_PHASE)
@@ -846,6 +932,16 @@ def run_offer_pass(
             report["checks"].append({"title": card["title"], "error": f"{exc.__class__.__name__}: {exc}"[:200]})
             continue
         check = parse_check(raw)
+        # Whether the task is in the text is the engine's: it holds the giver's
+        # passage and the player's own line, and reads the card's naming words
+        # against them. The 8B answered "in_text": "no" to "saddle this horse and
+        # lead it out to the trail" while its own why said "Eldridge asks the
+        # player to saddle the horse and lead it out for twenty silver pieces"
+        # (staged full7, magic T5): the work was the player's proposal and the
+        # giver's line set the pay, so the job was lost and T7's handshake paid
+        # an unknown job. The ask keeps its one question, who does the work.
+        check["in_text"] = task_in_exchange(card, candidate, player_input)
+        check["ok"] = bool(check.get("offered")) and check["in_text"]
         # The engine checks the reference: the code has to be a listed open job,
         # and its giver this line's speaker when both are known.
         retells = _verified_retell(check.get("same_job") or "", open_jobs, candidate)

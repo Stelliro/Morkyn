@@ -18555,8 +18555,30 @@ def _quest_parser_inputs(context: dict[str, Any] | None) -> dict[str, list[dict[
         "npcs": npcs[:16],
         "locations": places[:12],
         "active_quests": [q for q in (ctx.get("active_quests") or []) if isinstance(q, dict)][:8],
-        "open_offers": [o for o in (ctx.get("open_offers") or []) if isinstance(o, dict)][:12],
+        "open_offers": _parser_open_offers(ctx),
     }
+
+
+def _parser_open_offers(ctx: dict[str, Any]) -> list[dict[str, Any]]:
+    """The offers on record, each with its code, for the parser's reference binding.
+
+    The prompt's slim ``open_offers`` rows carry an id and no code, so every job
+    was dropped from ``open_jobs`` and no retell could bind by reference (staged
+    full7, factions T3: accepting @Q2 minted a second "Package Delivery").
+    A job's code is "Q" and its id (quests.create_quest), so the id is read as
+    the code; the engine's own list (``open_quest_offers``) lends the giver.
+    """
+    full = {str(o.get("id")): o for o in (ctx.get("open_quest_offers") or []) if isinstance(o, dict)}
+    out: list[dict[str, Any]] = []
+    for row in [o for o in (ctx.get("open_offers") or []) if isinstance(o, dict)][:12]:
+        row = dict(row)
+        if not row.get("code") and str(row.get("id") or "").isdigit():
+            row["code"] = f"Q{int(row['id'])}"
+        record = full.get(str(row.get("id")))
+        if record and not row.get("giver") and record.get("giver"):
+            row["giver"] = record.get("giver")
+        out.append(row)
+    return out
 
 
 def _quest_gate_memory(context: dict[str, Any] | None) -> dict[str, Any]:

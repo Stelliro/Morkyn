@@ -566,6 +566,13 @@ def _offer_candidates(every, body, people, inventory_rows, cset, line_items: lis
         if players_own(sent) and not _has_quote(sent):
             # The player's own act ("You ..., offering ten bottle caps") is the player's offer, not a quote.
             continue
+        if _is_wage(sent):
+            # Pay for doing work is the job reader's sum, never a price of goods (staged full7, persist T3: "We can
+            # pay you 2 silver bits for the job" filed a buy of "letters tied" and lost the job).
+            from app import turn_ledger
+
+            turn_ledger.note("clerk", "clerk_scene_wage_left_to_jobs", sentence=_norm(sent)[:200])
+            continue
         if _PLAYER_TAGGED_QUOTE_RE.search(sent):
             # The player's own words told back ('"Three silver for the belt knife, then," you say to her'): an offer
             # comes from the seller or the engine's counter, never the player's bid (staged-full 2026-11-22, magic T9).
@@ -628,6 +635,13 @@ def _presented_thing(every, j: int, body: str, people, inventory_rows, cset, who
     if not noun or not _is_thing(noun[0], cset, people) or _held(noun[0], inventory_rows):
         return None
     return noun[0]
+
+
+def _is_wage(sentence: str) -> bool:
+    """The sum in this sentence is pay for doing work: quest_parser.pays_for_work decides, for both readers."""
+    from app.quest_parser import pays_for_work
+
+    return pays_for_work(_norm(sentence))
 
 
 def quoted_sums(sentence: str, cset: dict[str, Any]) -> list[int]:
@@ -1254,7 +1268,7 @@ def spoken_prices(narration: str, cset: dict[str, Any], limit: int = 4) -> list[
         if not _has_quote(sent) or is_engine_line(sent) or _players_sentence(every, i, body):
             continue
         sums = quoted_sums(sent, cset)
-        if not sums:
+        if not sums or _is_wage(sent):
             continue
         before = every[i - 1][2] if i > 0 and _same_paragraph(body, every[i - 1], every[i]) else ""
         out.append({"units": int(sums[-1]), "sentence": _norm(sent), "passage": _plain(_norm(f"{before} {sent}"))})

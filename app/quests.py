@@ -176,7 +176,9 @@ def create_quest(
         conn.execute("UPDATE quests SET reward_units = ? WHERE id = ?", (reward_units, quest_id))
 
     if int(reward_gold or 0) > 0 and pay_stated:
-        # The pay ledger: a job with stated pay is owed from the day it is filed.
+        # The pay ledger: stated pay is promised while the job is only offered and owed once the player has
+        # taken it on (accept_offered). "deliver small packages" stood as owed the turn it was offered, before
+        # anyone agreed to anything (staged full7, factions T2).
         mark_pay_owed(conn, quest_id)
 
     for i, step in enumerate(steps, 1):
@@ -284,6 +286,13 @@ def accept_offered(conn, quest_id: int, *, turn: int = 0, player_line: str = "")
     )
     _offer_journal(conn, turn, f"Quest accepted: {quest['title']}{_giver_suffix(conn, quest)}")
     quest["status"] = "active"
+    if str(quest.get("pay_status") or "") == PAY_PROMISED:
+        # Taken on: the promised pay is owed from now (see the pay ledger below).
+        conn.execute("UPDATE quests SET pay_status = ? WHERE id = ? AND pay_status = ?",
+                     (PAY_OWED, int(quest_id), PAY_PROMISED))
+        quest["pay_status"] = PAY_OWED
+        code = str(quest.get("code") or f"Q{int(quest_id)}")
+        _offer_journal(conn, turn, f"Pay owed: {pay_text(quest)}{_giver_suffix(conn, quest)} for {code} {quest['title']}")
     if player_line and int(quest.get("total_steps") or 1) > 1 and signs_on_now(quest, player_line):
         done = complete_quest_step(conn, int(quest_id), turn=turn, source="accept")
         if done.get("ok"):
@@ -540,14 +549,21 @@ def pay_quest_reward(
 # when it is turned down, failed or abandoned. pay_quest_reward reads it, so a
 # job is never paid twice whichever completion path closes it.
 PAY_OWED, PAY_SETTLED, PAY_VOID = "owed", "settled", "void"
+# Stated pay on a job only offered: nobody owes it until the player takes the job on (staged full7, factions T2).
+PAY_PROMISED = "promised"
 
 
 def mark_pay_owed(conn, quest_id: int) -> bool:
-    """Record the job's pay as owed (unless it is already settled or void). True when written."""
+    """Record the job's pay on the ledger (unless it is already settled or void). True when written.
+
+    Owed when the job is the player's; promised while it is only offered (accept_offered makes it owed).
+    """
     try:
+        row = conn.execute("SELECT status FROM quests WHERE id = ?", (int(quest_id),)).fetchone()
+        status = PAY_PROMISED if row is not None and str(row["status"] or "") == "offered" else PAY_OWED
         cur = conn.execute(
             "UPDATE quests SET pay_status = ? WHERE id = ? AND COALESCE(pay_status, '') = ''",
-            (PAY_OWED, int(quest_id)),
+            (status, int(quest_id)),
         )
         return bool(cur.rowcount)
     except Exception as exc:  # a save the column has not reached yet
@@ -572,8 +588,8 @@ def void_pay(conn, quest_id: int, *, turn: int = 0) -> bool:
     """A job turned down, failed or abandoned pays nothing: owed pay becomes void. True when written."""
     try:
         cur = conn.execute(
-            "UPDATE quests SET pay_status = ?, pay_turn = ? WHERE id = ? AND pay_status = ?",
-            (PAY_VOID, int(turn), int(quest_id), PAY_OWED),
+            "UPDATE quests SET pay_status = ?, pay_turn = ? WHERE id = ? AND pay_status IN (?, ?)",
+            (PAY_VOID, int(turn), int(quest_id), PAY_OWED, PAY_PROMISED),
         )
         return bool(cur.rowcount)
     except Exception:
