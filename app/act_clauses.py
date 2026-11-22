@@ -481,6 +481,29 @@ def others_acts_blanked(line: str) -> str:
     return "".join(chars)
 
 
+# A relative or embedded clause has its own subject, the pronoun: "to learn who has
+# come through this morning" (staged run 2026-11-23 full7, skills T1: "come through"
+# read as the player going in at the door), "the man who walked out", "see what lies
+# beyond". Grammar, not a verb list: the pronoun, an optional helper verb, a verb.
+_RELATIVE_CLAUSE_RE = re.compile(
+    r"\b(?:who|whom|whoever|which|whichever|what|whatever)\s+"
+    r"(?:(?:has|have|had|is|are|was|were|will|would|might|may|could|can|did|does|do|must|should)\s+)?"
+    r"(?:(?:not|just|already|ever|never|recently|since)\s+)?(?:been\s+)?(?:[a-z]+ly\s+)?[a-z]+\b",
+    re.I,
+)
+
+
+def relative_clauses_blanked(line: str) -> str:
+    """``line`` with each who / which / what clause blanked to its clause end (offsets kept): what that clause
+    says is done by its own subject, not by the player. For the movement readers (world._line_acts)."""
+    text = str(line or "")
+    masked = _mask_speech(text)
+    chars = list(text)
+    for m in _RELATIVE_CLAUSE_RE.finditer(masked):
+        _blank(chars, m.start(), _clause_end(masked, m.start()), False, masked)
+    return "".join(chars)
+
+
 def _stretches_by_sentence(masked: str) -> list[tuple[int, int, bool]]:
     out: list[tuple[int, int, bool]] = []
     pos = 0

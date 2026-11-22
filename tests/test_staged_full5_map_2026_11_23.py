@@ -210,8 +210,11 @@ class APunchIsNoTravel(_World):
         result = {"player": {"move_to_location": self.town_name}}
         report = {"status": "repaired", "rule": "narration_place", "from": self._code(outside),
                   "destination": self.town_name}
+        # The recorded line names the town it runs back to; since full7 (2026-11-23) the destination must be
+        # named in the line or reached in the kept story, so the line here names this world's town.
+        line = MAP_T12.replace("Stookworth", self.town_name)
         with connect().closing() as conn:
-            out = world._hold_unasked_move(conn, result, report, MAP_T12, "You run back toward the town.")
+            out = world._hold_unasked_move(conn, result, report, line, "You run back toward the town.")
         self.assertEqual(out["rule"], "narration_place")
         self.assertEqual(result["player"]["move_to_location"], self.town_name)
 

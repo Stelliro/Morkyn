@@ -7393,6 +7393,27 @@ def _in_world_currency(fn):
     return wrapper
 
 
+def _place_write_gate(fn):
+    """Around apply_turn: on a player's own line, the player's place is written only after an accepted move.
+
+    app/place_guard.py: the guard sits at the writes of player.current_location_id
+    and the town position, so no path can move the player that the one unasked-move
+    test did not accept (staged run 2026-11-23 full7, skills T1, magic T9, persist T1).
+    """
+
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        from app import place_guard
+
+        player_input = kwargs.get("player_input", args[1] if len(args) > 1 else "")
+        input_kind = kwargs.get("input_kind", args[4] if len(args) > 4 else "player")
+        gated = str(input_kind or "player") == "player" and not str(player_input or "").lstrip().startswith("__")
+        with place_guard.turn_gate(gated):
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
 def _turn_start_record(fn):
     """Around a turn entry point: its rewind record holds the turn-start state (TURN_START_*).
 
@@ -11340,12 +11361,14 @@ def _line_acts(player_input: str) -> tuple[str, str]:
     line = _without_quoted_questions(str(player_input or ""))
     acts = re.sub(r'"[^"\n]*"|“[^”\n]*”', " ", _player_line(line))
     try:
-        from app.act_clauses import acts_now, others_acts_blanked
+        from app.act_clauses import acts_now, others_acts_blanked, relative_clauses_blanked
 
         # Someone else's act is not the player going (staged run 2026-11-23
         # full4, map T10: "A bandit steps out of the trees ... I punch the
-        # bandit" read the bandit's step out as the player leaving).
-        acts = others_acts_blanked(acts_now(acts))
+        # bandit" read the bandit's step out as the player leaving), nor is
+        # what a who/which/what clause says (full7, skills T1: "to learn who
+        # has come through this morning" read as the player going in).
+        acts = relative_clauses_blanked(others_acts_blanked(acts_now(acts)))
     except Exception:
         pass
     return line, acts
@@ -12174,8 +12197,6 @@ def _hold_unasked_move(conn, result: dict[str, Any], report: dict[str, Any], pla
     # line asking by itself; every other rule asks line_asks_to_go below.
     if status not in {"model", "repaired"} or rule in _LINE_TYPED_RULES:
         return report
-    if status == "repaired" and rule not in _PROSE_ONLY_RULES and str(intent or "") == "travel":
-        return report
     patch = result.get("player") if isinstance(result.get("player"), dict) else None
     # In a plotted town the draft's MOVE becomes the town's walk plan and the
     # MOVE fields are cleared (town_moves.resolve_town_movement), so the walk
@@ -12200,7 +12221,9 @@ def _hold_unasked_move(conn, result: dict[str, Any], report: dict[str, Any], pla
     if dest is not None and here is not None and int(dest["id"]) == int(here[0] or 0):
         return report
     typed = bool(_TYPED_PLACE_CODE_RE.search(_player_line(player_input)))
-    if not typed and _line_goes_out_not_in(player_input, dest, town_plan if town_walk else None):
+    if typed:
+        return report
+    if _line_goes_out_not_in(player_input, dest, town_plan if town_walk else None):
         # A line whose last doorway motion is out ("I walk out through the town
         # gate onto the east road") asks to leave; entering a building it does
         # not name is not that (staged run 2026-11-23 full6, factions T15: the
@@ -12215,19 +12238,161 @@ def _hold_unasked_move(conn, result: dict[str, Any], report: dict[str, Any], pla
             town_turn["plan"] = None
         return {"status": "dropped_unshown", "from": report.get("from"), "destination": held,
                 "rule": "enter_on_leave", "dropped_rule": rule or status, "held_offer": ""}
-    if typed or line_asks_to_go(conn, player_input):
+    # A travel turn ("I set off along the river road", which the line readers
+    # miss) counts as asking for the rules that ran because it was travel.
+    travel_turn = status == "repaired" and rule not in _PROSE_ONLY_RULES and str(intent or "") == "travel"
+    if not travel_turn and not line_asks_to_go(conn, player_input):
+        held = str(dest["name"] or "") if dest is not None else str(
+            patch.get("move_to_location") or report.get("destination") or "").strip()
+        turn_ledger.note("movement", "move_held_unasked", destination=held, rule=rule or status,
+                         line=str(_player_line(player_input))[:160])
+        patch["move_to_location"] = None
+        patch["move_to_location_code"] = None
+        result["map_walk"] = None
+        if town_walk and isinstance(town_turn, dict):
+            town_turn["plan"] = None
+        return {"status": "dropped_unshown", "from": report.get("from"), "destination": held, "rule": "unasked_move",
+                "dropped_rule": rule or status, "held_offer": held if dest is not None else ""}
+    untied = _destination_untied(conn, report, patch, dest, town_plan if town_walk else None, player_input, narration)
+    if not untied:
         return report
-    held = str(dest["name"] or "") if dest is not None else str(
-        patch.get("move_to_location") or report.get("destination") or "").strip()
-    turn_ledger.note("movement", "move_held_unasked", destination=held, rule=rule or status,
+    # The line asks to go, but where the player ends is a place the line names
+    # or the kept story reaches, never one only the draft's MOVE, a place op or
+    # a word reader produced (staged run 2026-11-23 full7: map T12's "MOVE /
+    # LOC_NEW The Wandering Hart Inn" in a draft whose inn sentences were cut;
+    # skills T10's step into bracken onto a town street; persist T1's greeting
+    # walked to a general store; magic T9's climb in a stable to another stable).
+    turn_ledger.note("movement", "move_held_destination_untied", destination=untied, rule=rule or status,
                      line=str(_player_line(player_input))[:160])
     patch["move_to_location"] = None
     patch["move_to_location_code"] = None
     result["map_walk"] = None
     if town_walk and isinstance(town_turn, dict):
         town_turn["plan"] = None
-    return {"status": "dropped_unshown", "from": report.get("from"), "destination": held, "rule": "unasked_move",
-            "dropped_rule": rule or status, "held_offer": held if dest is not None else ""}
+    return {"status": "dropped_unshown", "from": report.get("from"), "destination": untied,
+            "rule": "destination_untied", "dropped_rule": rule or status,
+            "held_offer": untied if dest is not None else ""}
+
+
+# Moves whose own rule already ties them to the line or to someone leading: the
+# way out of a building, back to where the player came from, a follow, a walk
+# with someone, a place the line named (read from the line itself).
+_TIED_BY_RULE = frozenset({
+    "venue_exit", "venue_exit_to", "venue_return", "follow_named", "follow", "town_exit", "town_leave", "town_led",
+    "player_named", "player_input",
+})
+
+
+def _place_named_in(text: str, name: str, code: str = "") -> bool | None:
+    """``text`` names the place: its [[code]] or #code, its last words side by side, or a word of its own name
+    before the kind word ("Gilchrist" of "Gilchrist's Lodge"). None when the name has no word to test."""
+    low = str(text or "").lower()
+    if code and (f"[[{code.lower()}]]" in low or re.search(rf"#{re.escape(code.lower())}\b", low)):
+        return True
+    words = _place_words(name)
+    if not words:
+        return None
+    if _line_names_place(low, words):
+        return True
+    return any(re.search(rf"\b{re.escape(w)}\b", low) for w in words[:-1] if len(w) > 3)
+
+
+def _kind_nouns(dest: Any, town_plan: dict[str, Any] | None, name: str) -> list[str]:
+    """The words a line uses for the kind of place the destination is: its name's last word, its venue kind."""
+    nouns: list[str] = []
+    words = _place_words(name)
+    if words:
+        nouns.append(words[-1])
+    kinds = []
+    if dest is not None:
+        kinds.append(str(venues._field(dest, "kind", "") or ""))
+    target = (town_plan or {}).get("target") if isinstance(town_plan, dict) else None
+    if isinstance(target, dict):
+        kinds.append(str(target.get("vk") or ""))
+        label = str(target.get("label") or "").split()
+        if label:
+            nouns.append(label[-1].lower())
+    for kind in kinds:
+        if kind:
+            label = venues.kind_label(kind).lower().split()
+            if label:
+                nouns.append(label[-1])
+    out = []
+    for noun in nouns:
+        stem = noun[:-1] if len(noun) > 4 and noun.endswith("s") and not noun.endswith("ss") else noun
+        if stem and stem not in out:
+            out.append(stem)
+    return out
+
+
+def _destination_untied(conn, report: dict[str, Any], patch: dict[str, Any], dest: Any,
+                        town_plan: dict[str, Any] | None, player_input: str, narration: str) -> str:
+    """The destination's name when neither the player's line nor the kept story ties the player to it, else "".
+
+    One test by the engine's own facts, the destination row or the town plan's
+    target, for every move that is not a typed code or a forced one: the line
+    names the place (or goes to / into its kind of place, or in through the door
+    right here), or the narration the player reads, outside its speech, names it.
+    A place only the draft's MOVE, a place op, or a word reader of the line
+    produced, and that the kept story never mentions, is not where the player
+    is (staged run 2026-11-23 full7, map T12, skills T10, persist T1, magic T9).
+    """
+    rule = str(report.get("rule") or "")
+    if rule in _TIED_BY_RULE or report.get("follow") or report.get("led_by"):
+        return ""
+    code = ""
+    if isinstance(town_plan, dict):
+        if town_plan.get("kind") in ("exit", "leave") or town_plan.get("led_by") or town_plan.get("typed_code"):
+            return ""
+        target = town_plan.get("target") or {}
+        if target.get("gate") or target.get("checkpoint"):
+            return ""  # a gate is planned only from the line's own "to the gate"
+        name = str(target.get("name") or target.get("label") or "")
+    else:
+        name = str(venues._field(dest, "name", "") or "") if dest is not None else str(patch.get("move_to_location") or "")
+        code = str(venues._field(dest, "code", "") or "") if dest is not None else ""
+    name = name.strip()
+    if not name:
+        return ""
+    line = _player_line(player_input)
+    named = _place_named_in(line, name, code)
+    if named is None or named:
+        return ""
+    if _place_named_in(_unspoken(narration or ""), name, code):
+        return ""
+    _line, acts = _line_acts(player_input)
+    acts_low = str(acts or "").lower()
+    story_low = _unspoken(narration or "").lower()
+    for noun in _kind_nouns(dest, town_plan, name):
+        tail = rf"\s+(?:the|a|an|that|this)?\s*(?:[\w'’-]+\s+){{0,3}}?{re.escape(noun)}(?:s|es)?\b"
+        # The line goes to / into that kind of place ("I walk to the inn"), or the
+        # story takes the player in or there ("you step into the bakery").
+        if re.search(rf"\b(?:to|into|inside|toward|towards|onto|through|in\s+at){tail}", acts_low):
+            return ""
+        if re.search(rf"\b(?:into|inside|enter|enters|entered|reach|reaches|reached|arrive\s+at|arrives\s+at|"
+                     rf"arrived\s+at){tail}", story_low):
+            return ""
+    doorway = venue_move_intent(acts)
+    here = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+    here_id = int((here[0] if here else 0) or 0)
+    if doorway == "enter":
+        # In through the door right here: the plot the player stands at, or a place inside this one.
+        if isinstance(town_plan, dict) and int(town_plan.get("minutes") or 0) == 0:
+            return ""
+        if dest is not None and int(venues._field(dest, "parent_id", 0) or 0) == here_id:
+            return ""
+    if doorway == "exit" and dest is not None:
+        # Out to a place this one stands in.
+        seen: set[int] = set()
+        row = _location_row(conn, here_id) if here_id else None
+        parent = int(venues._field(row, "parent_id", 0) or 0) if row is not None else 0
+        while parent and parent not in seen:
+            if parent == int(venues._field(dest, "id", 0) or 0):
+                return ""
+            seen.add(parent)
+            row = _location_row(conn, parent)
+            parent = int(venues._field(row, "parent_id", 0) or 0) if row is not None else 0
+    return name
 
 
 def _line_goes_out_not_in(player_input: str, dest: Any, town_plan: dict[str, Any] | None) -> bool:
@@ -21200,6 +21365,15 @@ def _apply_player(conn, player_patch: dict[str, Any]) -> None:
     turn_line = player_patch.pop("_turn_line", None)
     left_for = player_patch.pop("_left_for", None)
     if move_to:
+        from app import place_guard
+
+        same = conn.execute(
+            "SELECT id FROM locations WHERE id = ? AND (UPPER(code) = UPPER(?) OR LOWER(name) = LOWER(?))",
+            (previous_location_id, str(move_to), str(move_to)),
+        ).fetchone()
+        if same is None and not place_guard.allow("world._apply_player", destination=str(move_to)[:120]):
+            move_to = None
+    if move_to:
         refusal: dict[str, Any] = {}
         try:
             top_before = int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM locations").fetchone()[0] or 0)
@@ -25889,6 +26063,13 @@ def _apply_story_map_walk(
         turn_ledger.note("movement", "map_walk_no_accepted_move", line=str(_player_line(player_input))[:160],
                          walk=result.get("map_walk") if isinstance(result, dict) else None)
         return {"status": "skipped", "steps_taken": 0, "reason": "no_accepted_move"}
+    if not in_town and not moved_place:
+        # The line asks to go (or types a place code): the marker's walk is an
+        # accepted move, and the place may follow the marker into or out of a
+        # town (app/place_guard.py).
+        from app import place_guard
+
+        place_guard.accept("story_walk")
     if (
         not in_town
         and moved_place
@@ -28665,7 +28846,19 @@ def _reconcile_movement_report(report: Any, player_patch: Any) -> Any:
 TURN_STATE_TELEMETRY_KEYS: tuple[str, ...] = ("dice_rolls", "movement", "map_walk", "voice_check", "gear_check", "quest_report")
 
 
+def _gate_settled_move(report: Any) -> None:
+    """Tell the place-write gate what the movement rules decided: a move they made stands, a held one does not."""
+    from app import place_guard
+
+    status = str((report or {}).get("status") or "") if isinstance(report, dict) else ""
+    if status in {"model", "repaired"}:
+        place_guard.accept(f"movement:{(report or {}).get('rule') or status}")
+    elif status.startswith("dropped") or status == "refused":
+        place_guard.withdraw()
+
+
 @_in_world_currency
+@_place_write_gate
 def apply_turn(
     result: dict[str, Any],
     player_input: str,
@@ -28741,6 +28934,7 @@ def apply_turn(
             )
         except Exception as exc:
             movement_report = {"status": "error", "error": f"{type(exc).__name__}: {exc}"[:200]}
+        _gate_settled_move(movement_report)
 
         town_error = result.pop("_town_error", None)
         if town_error and isinstance(movement_report, dict):
@@ -28831,6 +29025,7 @@ def apply_turn(
                 movement_report = where_ended.settle(conn, result, movement_report, player_input)
             except Exception as exc:
                 turn_ledger.note("movement", "where_ended_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+            _gate_settled_move(movement_report)
         else:
             result.pop("_where_ended", None)
 

@@ -957,7 +957,9 @@ def enter_town(conn, chart: dict[str, Any], came_from: tuple[int, int] | None, *
             int(here.get("id") or 0) == settle
             or (_location_in_city(conn, city) and not str(here.get("plot_id") or ""))
         )
-        if not stays:
+        from app import place_guard
+
+        if not stays and place_guard.allow_place(conn, settle, "town_moves.enter_town"):
             conn.execute("UPDATE player SET current_location_id = ? WHERE id = 1", (settle,))
     return pos
 
@@ -1269,11 +1271,11 @@ def sync_after_world_move(conn, chart: dict[str, Any] | None, came_from: tuple[i
                 city = city_by_id(chart, str(pos.get("city_id") or ""))
                 side = cardinal(here[0] - int(came_from[0]), here[1] - int(came_from[1]))
                 code = outside_code(conn, city, side) if city is not None and _location_in_city(conn, city, stood_here=True) else ""
-                if code:
-                    conn.execute(
-                        "UPDATE player SET current_location_id = (SELECT id FROM locations WHERE code = ?) WHERE id = 1",
-                        (code,),
-                    )
+                from app import place_guard
+
+                out_row = conn.execute("SELECT id FROM locations WHERE code = ?", (code,)).fetchone() if code else None
+                if out_row is not None and place_guard.allow_place(conn, out_row["id"], "town_moves.follow_marker"):
+                    conn.execute("UPDATE player SET current_location_id = ? WHERE id = 1", (int(out_row["id"]),))
                     report["location"] = code
             return report
         return {"status": "outside"}
@@ -2028,7 +2030,10 @@ def _commit_walk(conn, plan: dict[str, Any], pos: dict[str, Any], context: dict[
     code = (result.get("player") or {}).get("move_to_location_code")
     if code:
         row = conn.execute("SELECT id FROM locations WHERE code = ?", (str(code),)).fetchone()
-        if row is not None:
+        from app import place_guard
+
+        # The map button and click-walk run outside a turn, so the gate is open; inside one it is the same guard.
+        if row is not None and place_guard.allow_place(conn, row["id"], "town_moves._commit_walk"):
             conn.execute("UPDATE player SET current_location_id = ? WHERE id = 1", (int(row["id"]),))
     return report
 
@@ -2099,7 +2104,13 @@ def plan_town_move(conn, chart: dict[str, Any], city: dict[str, Any], text: str,
         return None
     from app import world as W
 
-    doorway = W.venue_move_intent(words)
+    # The doorway is the player's own act (world._line_acts): not a who/which
+    # clause ("to learn who has come through", staged run 2026-11-23 full7,
+    # skills T1), not speech.
+    try:
+        doorway = W.venue_move_intent(W._travel_scoring_text(W._line_acts(text)[1]))
+    except Exception:
+        doorway = W.venue_move_intent(words)
     # A gate named after "by" / "at" is where something is, not a walk: it
     # moves the player only beside a movement word (staged run 2026-11-18,
     # magic T4 "I crouch by the gate road and use Tracking").
@@ -2162,7 +2173,15 @@ def plan_town_move(conn, chart: dict[str, Any], city: dict[str, Any], text: str,
             return _plan_walk(view, (cx, cy), goals, kind="enter" if enter else "walk",
                               rule="town_enter" if enter else "town_walk", target=target, enter=enter, context=context)
 
-    word, kind = _trade_asked(low, _era(conn))
+    # The trade is read from what the player does, not from what they say: a
+    # sentence of speech split from its quotes kept "a river trader's daughter"
+    # and walked a greeting to the general store (staged run 2026-11-23 full7,
+    # persist T1).
+    try:
+        trade_low = _norm(W._travel_scoring_text(W._line_acts(text)[1]))
+    except Exception:
+        trade_low = low
+    word, kind = _trade_asked(trade_low, _era(conn))
     if kind:
         # A door right here first: "enter the inn" at the inn's door.
         if enter:
@@ -3138,6 +3157,14 @@ def apply_town_turn(conn, town_turn: dict[str, Any] | None, result: dict[str, An
     if preview["blocked"]:
         report["blocked"] = True
         report["reasons"] = preview["reasons"]
+        return report
+    from app import place_guard
+
+    # The town walk writes the town position and the place: only after a move
+    # the movement rules accepted this turn (app/place_guard.py).
+    if not place_guard.allow("town_moves.apply_town_turn", rule=str(plan.get("rule") or ""),
+                             to=str((plan.get("target") or {}).get("name") or "")):
+        report["refused"] = "no_accepted_move"
         return report
     from app import world as W
 
