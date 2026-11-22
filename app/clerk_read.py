@@ -898,11 +898,21 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
                     # factions T10, map T7, magic T7): the sum is the one that person's open offer holds, and the
                     # pay is the buy of its thing at that price. Nothing priced on record: nothing to pay.
                     bound = _priced_offer_of(other, open_offers, text, cset)
-                    if bound is None:
+                    open_thing = thing_for(after, cset) if bound is None and other is not None else None
+                    if bound is not None:
+                        act, item, amount = "buy", {"name": bound["name"], "code": None}, bound["price"]
+                        dropped.append({"act": "pay", "phrase": clause,
+                                        "why": f"a pay with no sum is the buy of the {bound['name']} at its offer"})
+                    elif open_thing:
+                        # "I pay @A the price she named for the loaf of bread" with no offer on record: the buy of the
+                        # loaf from her with the sum still open; the engine fills it from what she said (world.
+                        # _clerk_spoken_price) or refuses it (staged-full6 2026-11-23, factions T7: only the take was
+                        # built, and the loaf came as a find lying here).
+                        act, item, amount = "buy", {"name": open_thing, "code": None}, None
+                        dropped.append({"act": "pay", "phrase": clause,
+                                        "why": f"a pay with no sum for the {open_thing} is its buy, the sum still open"})
+                    else:
                         continue
-                    act, item, amount = "buy", {"name": bound["name"], "code": None}, bound["price"]
-                    dropped.append({"act": "pay", "phrase": clause,
-                                    "why": f"a pay with no sum is the buy of the {bound['name']} at its offer"})
                 # "I pay @H three silver for the belt knife": a sum for a thing is a purchase of it, whatever the
                 # verb (staged-full 2026-11-18, map T10 / items T30 / magic T5: a bare pay took the coin and the
                 # thing never came). A debt, a fee, a service or an insult (_NOT_A_THING) stays a payment.
@@ -948,6 +958,20 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
                     continue
                 else:
                     item, by = held, held["by"]
+                    own = noun_after(after, cset, people_here) if held["by"] != "code" else None
+                    low_after = after.lower()
+                    at_own = low_after.find(own[0].lower()) if own else -1
+                    at_held = low_after.find(str(held.get("name") or "").lower()) if own else -1
+                    if own and not _IT_RE.match(after) and not _same_thing(own[0], str(held.get("name") or "")) \
+                            and 0 <= at_own < at_held:
+                        # The verb's own object decides, never another held thing named later in the clause ("I use
+                        # the whetstone to scrape the mud from my worn boots" used the boots: staged-full6
+                        # 2026-11-23, items T29). Nothing of that name held: the clerk refuses it (clerk_not_held).
+                        own_row = held_item_in(own[0], inventory_rows)
+                        if own_row is not None:
+                            item, by = own_row, own_row["by"]
+                        else:
+                            item, qty, by = {"name": own[0], "code": None}, own[1], "name"
                 amount = None
                 other = None
                 if act == "consume" and _PART_EATEN_RE.search(clause):
@@ -1126,7 +1150,22 @@ def _one_transaction(found: list[dict[str, Any]], report: dict[str, Any]) -> lis
     eaten = [str(f["item"]["name"]) for f in found if f.get("act") == "consume" and f.get("item")]
     found = [f for f in found if not (f.get("act") == "use" and f.get("item")
                                       and any(_same_thing(str(f["item"]["name"]), e) for e in eaten))]
-    buys =[f for f in found if f.get("act") == "buy" and f.get("amount")]
+    # One buy line settles one buy of a thing from one seller (staged-full6 2026-11-23, map T15: two forms of the one
+    # waterskin from Humphrey paid two gold twice). A later buy of the same thing from the same seller is dropped.
+    single: list[dict[str, Any]] = []
+    for form in found:
+        if form.get("act") == "buy" and form.get("item") and any(
+                b.get("act") == "buy" and b.get("item")
+                and str(b.get("other") or "").upper() == str(form.get("other") or "").upper()
+                and _same_thing(str(b["item"].get("name") or ""), str(form["item"].get("name") or ""))
+                for b in single):
+            report.setdefault("dropped", []).append({"act": "buy", "phrase": str(form.get("clause") or ""),
+                                                     "why": "one transaction: the same thing bought once"})
+            continue
+        single.append(form)
+    found = single
+    # A buy with the sum still open (the engine fills it from what the seller said) still owns the take of its thing.
+    buys = [f for f in found if f.get("act") == "buy" and (f.get("amount") or (f.get("other") and f.get("item")))]
     if not buys:
         return found
     kept: list[dict[str, Any]] = []
@@ -1146,7 +1185,7 @@ def _one_transaction(found: list[dict[str, Any]], report: dict[str, Any]) -> lis
             })
             continue
         if form.get("act") == "pay" and not form.get("item") and form.get("amount"):
-            twin = next((b for b in buys if int(b["amount"]) == int(form["amount"])
+            twin = next((b for b in buys if int(b.get("amount") or 0) == int(form["amount"])
                          and (not form.get("other") or not b.get("other")
                               or str(b["other"]).upper() == str(form["other"]).upper())), None)
             if twin is not None:
@@ -1170,6 +1209,11 @@ def _pay_and_take(found: list[dict[str, Any]], report: dict[str, Any]) -> list[d
     if len(pays) != 1 or len(takes) != 1:
         return found
     pay, take = pays[0], takes[0]
+    if any(f.get("act") == "buy" and f.get("item") and _same_thing(str(f["item"].get("name") or ""), str(take["item"]["name"]))
+           for f in found):
+        # The line buys that very thing in its own words ("I pay @B two gold for the simple waterskin and take the
+        # waterskin"): the take is that buy's, never a second purchase (staged-full6 2026-11-23, map T15).
+        return found
     if found.index(take) < found.index(pay) or _DEBT_WORDS_RE.search(str(pay.get("clause") or "")):
         # "I take the discs ... and pay forty caps toward my debt": the take came first and the coin is a debt's.
         return found
@@ -1245,8 +1289,16 @@ def requests_from_line(line: str, *, inventory_rows: list[dict[str, Any]], peopl
                      holdings_here=holdings_here, npc_holdings=npc_holdings, open_offers=open_offers, report=report)
     shown = plain(shown_line(line, people_here, inventory_rows))
     rebound: dict[str, Any] | None = None
+    if answer is not None and answer.get("action") in ("accept", "haggle") and not amounts_in(line, cset) \
+            and asked_price_thing(line, cset):
+        # A question about a price with no sum of the player's is never a buy (staged-full6 2026-11-23, items T11:
+        # "How much for one apple? Name your price and I will pay it." accepted the apple held out at no price and
+        # the apple came free). The line asks; the seller's answer is the scene's to file.
+        report["dropped"].append({"act": answer.get("action"), "phrase": answer_text(line)[:200],
+                                  "why": "a question about a price is never a buy"})
+        answer = None
     if answer is not None and answer.get("action") in ("accept", "haggle"):
-        named = [f for f in own if f.get("act") in ("buy", "take", "sell") and f.get("item")]
+        named =[f for f in own if f.get("act") in ("buy", "take", "sell") and f.get("item")]
         offer_name = str(answer["offer"].get("item_name") or "")
         if named and not any(_same_thing(str(f["item"].get("name") or ""), offer_name) for f in named):
             from app.clerk import _offer_price

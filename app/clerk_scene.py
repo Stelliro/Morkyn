@@ -197,8 +197,11 @@ _FIND_PLACE_RE = re.compile(
     re.I,
 )
 _COIN_WORD_RE = re.compile(r"\b(?:coins?|coinage|change|money|cash|currency|purse|tender)\b", re.I)
+# A verb right after an article is a noun ("to get a look over the rooftops": staged-full6 2026-11-23, magic T8 ran
+# the list ask on a climb): grammar, not another word.
+_NOT_AFTER_ARTICLE = r"(?<!\ba\s)(?<!\ban\s)(?<!\bthe\s)"
 _SEARCHED_RE = re.compile(
-    r"\b(?:look\w*|search\w*|dig\w*|rummag\w*|scan\w*|check\w*|examin\w*|sift\w*|comb\w*|forag\w*|scaveng\w*|tak\w*|took|"
+    _NOT_AFTER_ARTICLE + r"\b(?:look\w*|search\w*|dig\w*|rummag\w*|scan\w*|check\w*|examin\w*|sift\w*|comb\w*|forag\w*|scaveng\w*|tak\w*|took|"
     r"pick\w*|grab\w*|find|finds|pull\w*|tug\w*|pry\w*|gather\w*|collect\w*|loot\w*|scoop\w*|reach\w*|feel\w*|prob\w*|"
     r"root\w*|hunt\w*|scour\w*|inspect\w*|peer\w*|pok\w*|lift\w*|turn\w*\s+over|open\w*|sweep\w*|salvag\w*|retriev\w*|"
     r"snatch\w*|pocket\w*|recover\w*)\b",
@@ -213,7 +216,7 @@ _CONTAINER = (r"(?:drawer|crate|box|chest|cupboard|cabinet|shelf|shelves|pile|he
               r"glovebox|dashboard|backpack|satchel|clothes|coat|jacket|belongings|supplies|stock|wares|goods|"
               r"inventory|tunnel|cellar|basement|attic|loft|ditch|gutter|grave|mound|nest|den|lair|camp|campsite)s?")
 _LIST_SEARCH_RE = re.compile(
-    r"\b(?:search\w*|rummag\w*|dig\w*|sift\w*|comb\w*|forag\w*|scaveng\w*|scour\w*|loot\w*|ransack\w*|"
+    _NOT_AFTER_ARTICLE + r"\b(?:search\w*|rummag\w*|dig\w*|sift\w*|comb\w*|forag\w*|scaveng\w*|scour\w*|loot\w*|ransack\w*|"
     r"look\w*\s+(?:around|about|through|for|over|under|behind|inside|in)\b|"
     r"(?:go|goes|going|went|sort\w*|root\w*|rifl\w*|pick\w*|hunt\w*)\s+through\b|"
     r"(?:check\w*|examin\w*|inspect\w*|open\w*|empty\w*|turn\w*\s+out|turn\w*\s+over)\s+"
@@ -823,11 +826,28 @@ def _handed_it(every, i: int, body: str, people, inventory_rows, cset) -> dict[s
     return None
 
 
+def searched_or_took(line: str) -> bool:
+    """Does the player's line itself search or take (the finds' gate)? Only their own acts count: words they say
+    aloud and their questions are no search ('"who do I take it to?" I ask': staged-full6 2026-11-23, factions T12
+    filed the drover as a find), and a chore is no search ("sweep out the rooms": factions T2 filed the floorboards;
+    the chore verbs are _CHORE_VERB_RE's)."""
+    from app.venues import strip_speech
+
+    text = strip_speech(_norm(line))
+    text = " ".join(s for s in re.split(r"(?<=[.!?])\s+", text) if not s.rstrip().endswith("?"))
+    chores = [m.span() for m in _CHORE_VERB_RE.finditer(text)]
+    for m in _SEARCHED_RE.finditer(text):
+        if any(a <= m.start() < b for a, b in chores):
+            continue
+        return True
+    return False
+
+
 def _find_candidates(every, body, people, inventory_rows, cset, place, player_line, *, seed: int = 0, turn: int = 0,
                      report: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     line = _norm(player_line)
-    if line and not _SEARCHED_RE.search(line):
+    if line and not searched_or_took(line):
         return out
     if line and is_own_gear_check(line):
         # Looking over their own things is no search of the place (staged-full 2026-11-18, items T30 "front desk").
@@ -1129,6 +1149,52 @@ def scene_phrase(sentence: str, item_name: str) -> str:
     return f"{'an' if words[:1] in 'aeiou' else 'a'} {words}"
 
 
+def _players_sentence(every: list[tuple[int, int, str]], i: int, body: str) -> bool:
+    """Is sentence ``i`` the player's own (their act, their speech tag, or a bare quote right after one)?"""
+    from app.interpreter import _has_quote, players_own
+
+    sent = every[i][2]
+    if players_own(sent) or _PLAYER_SPEECH_RE.search(sent):
+        return True
+    # A bare quote follows its speech tag: the player's when the sentence before it is the player's.
+    if _has_quote(sent) and not _THIRD_PERSON_RE.search(_plain(sent)) and i > 0 \
+            and _same_paragraph(body, every[i - 1], every[i]):
+        return _players_sentence(every, i - 1, body)
+    return False
+
+
+def spoken_prices(narration: str, cset: dict[str, Any], limit: int = 4) -> list[dict[str, Any]]:
+    """The sums someone other than the player says aloud in a scene, newest first: {"units", "sentence",
+    "passage"} for each quoted sentence (not the player's, not the engine's own line) that names a sum; the last
+    sum of the sentence is the one it settles on ("Two silver, but for you, three copper"). ``passage`` is the
+    sentence with the one before it, so the thing priced ("this beauty") has its context. Pure; no model."""
+    from app.clerk_line import is_engine_line
+    from app.interpreter import _has_quote
+
+    body = str(narration or "")
+    every = _sentences(body)
+    out: list[dict[str, Any]] = []
+    for i in range(len(every) - 1, -1, -1):
+        sent = every[i][2]
+        if not _has_quote(sent) or is_engine_line(sent) or _players_sentence(every, i, body):
+            continue
+        sums = quoted_sums(sent, cset)
+        if not sums:
+            continue
+        before = every[i - 1][2] if i > 0 and _same_paragraph(body, every[i - 1], every[i]) else ""
+        out.append({"units": int(sums[-1]), "sentence": _norm(sent), "passage": _plain(_norm(f"{before} {sent}"))})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def spoken_price_ask_text(coins: str, item_name: str, passage: str) -> str:
+    """The one yes/no of a spoken price: is this sum the price asked for this thing (who said it does not matter)."""
+    name = clerk_read._bare(str(item_name or ""))
+    thing = f"{'an' if name[:1] in 'aeiou' else 'a'} {name}"
+    return f"Read this.\n\n{passage}\n\nIs {coins} the price asked for {thing} in this text? Answer yes or no."
+
+
 def shown_before(narration: str, item_name: str, limit: int = 3, skip_player: bool = False) -> dict[str, Any] | None:
     """Does the previous scene name this thing (stage1 F-C)? {"passage": the sentence(s) that mention it, plain;
     "sentences": them as written; "phrase": the thing in the scene's own words (scene_phrase)} for the first
@@ -1137,26 +1203,15 @@ def shown_before(narration: str, item_name: str, limit: int = 3, skip_player: bo
     sentences and their quoted words ("Fifteen for a whiskey if you've got one.") are left out too: a seller's
     stock is shown by the scene, never by the player's asking (F-AG). Pure."""
     from app.clerk_line import is_engine_line
-    from app.interpreter import _has_quote, players_own
 
     name = clerk_read._bare(str(item_name or ""))
     if not name:
         return None
     every = _sentences(str(narration or ""))
     body = str(narration or "")
-
-    def players(i: int) -> bool:
-        sent = every[i][2]
-        if players_own(sent) or _PLAYER_SPEECH_RE.search(sent):
-            return True
-        # A bare quote follows its speech tag: the player's when the sentence before it is the player's.
-        if _has_quote(sent) and not _THIRD_PERSON_RE.search(_plain(sent)) and i > 0 \
-                and _same_paragraph(body, every[i - 1], every[i]):
-            return players(i - 1)
-        return False
-
     hits = [_norm(sent) for i, (_s, _e, sent) in enumerate(every)
-            if clerk_read._mentions(sent.lower(), name) and not is_engine_line(sent) and not (skip_player and players(i))]
+            if clerk_read._mentions(sent.lower(), name) and not is_engine_line(sent)
+            and not (skip_player and _players_sentence(every, i, body))]
     if not hits:
         return None
     hits = hits[:limit]

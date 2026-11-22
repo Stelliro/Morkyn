@@ -770,6 +770,11 @@ def _price_on_record(conn: sqlite3.Connection, kind: str, name: str, qty: int, n
         if answered is not None and answered.get("status") in (*trade.OPEN_STATES, "accepted"):
             return {"basis": "offer", "offer_id": _int(answered.get("id")), "offer": answered, "price": _offer_price(answered)}
     offer = _offer_for(conn, kind, name, npc_id)
+    if offer is not None and _int(stated) > 0 and _offer_price(offer) <= 0:
+        # A thing held out at no price (a gift) never prices a trade at a sum the player states (staged-full6
+        # 2026-11-23, factions T9: "buy the loaf of bread from @A for 2 copper" settled on the gift at 0 and paid
+        # nothing): the stated sum goes on to the asking price.
+        offer = None
     if offer is None and stated:
         offer = _agreed_offer_for(conn, name, npc_id, _int(stated))
     if offer is not None:
@@ -1404,8 +1409,13 @@ def propose_price(
     check_settings: dict[str, Any] | None = None,
     rng: Any = None,
     stock_denied: bool = False,
+    spoken: int = 0,
 ) -> dict[str, Any] | None:
-    """A buy or sell at a sum the player states with no price on record ("I offer @A twenty caps for the
+    """``spoken`` (base units, buy only) is the price the seller said aloud for the thing, found and confirmed by
+    the wiring (world._clerk_spoken_price): it is the asking price, before the ledger and the reference, so a
+    reference never overrides a price the seller spoke (staged-full6 2026-11-23, items T13 / T34, magic T7).
+
+    A buy or sell at a sum the player states with no price on record ("I offer @A twenty caps for the
     knife", "I sell him the radio for fifteen caps"): the player's offer is filed (trade.open_offer, kind =
     the act, the other side's asking price from the ledger or the reference) and the engine answers for
     them with the haggle check (trade.resolve_haggle on the engine's roll), the mirror of answer_offer.
@@ -1490,7 +1500,10 @@ def propose_price(
         facts["price"] = stated
         out.update({"decision": "cannot_pay", "verdict": _verdict(False, CANNOT_PAY, facts, req)})
         return out
-    asking, basis = _asking_price(conn, name, qty, cset)
+    if act == "buy" and _int(spoken) > 0:
+        asking, basis = _int(spoken), "spoken"
+    else:
+        asking, basis = _asking_price(conn, name, qty, cset)
     if asking <= 0:
         asking, basis = stated, "stated"
     elif act == "sell":
@@ -1533,7 +1546,7 @@ def propose_price(
     decision = str(haggle.get("decision") or "")
     price = _int(haggle.get("price"))
     softened = False
-    if decision == "insulted" and basis != "ledger":
+    if decision == "insulted" and basis not in ("ledger", "spoken"):
         # Nobody quoted a price the sum could insult: a low sum against the reference is countered at it.
         decision, price, softened = "counter", asking, True
     if act == "sell" and not meets:

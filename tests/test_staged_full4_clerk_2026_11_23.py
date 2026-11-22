@@ -374,7 +374,9 @@ class F2InTheTurn(_DbCase):
         self.scene_ask.default = "Yes"
         trace = self._play(ITEMS_T28_LINE, ITEMS_T28_NARR)
         self.assertEqual(self._inventory().get("length of twine"), 1, self._notes(trace, "clerk_scene_filed"))
-        self.assertTrue(self._notes(trace, "clerk_gift_accepted"))
+        # Decided before the item readers since staged-full6 (world._clerk_hand_over_early); the late gift accept stays
+        # for people filed this turn.
+        self.assertTrue(self._notes(trace, "clerk_gift_accepted") or self._notes(trace, "clerk_hand_over_taken"))
 
     def test_a_hand_over_nobody_asked_for_is_only_filed(self):
         self.scene_ask.default = "Yes"
