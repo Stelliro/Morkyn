@@ -109,6 +109,18 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   ALTER TABLE (a SQLite authorizer on the init connection; db.backup_save keeps the newest three) (TODO g13).
 - user_store._read_secrets asks is_file before reading, so a missing secrets.bin is no longer a swallowed error on
   every settings read (TODO g21).
+- Third full staged 8B run (docs/showcase/hermes-staged-full3-findings-2026-11-22.md) and its fixes
+  (tests/test_staged_full3_*_2026_11_22.py): the attack line replaces contradicting sentences
+  (attack_line.replace_units, interpreter._put_line), knocked out is `down=1` (interpreter.is_down, DOWN_RULE sent
+  only with the flag), yielding closes a fight (act_clauses.stands_down), pronoun targets
+  (attack_intent.pronoun_target), code leaks (prose_state._repair_codes); quotes filed as offers and prices
+  (clerk_scene._asked_thing), stock by trade (clerk.stock_plausible), a sumless pay buys at the priced offer
+  (clerk_read._priced_offer_of), refusals replace their sentences (clerk_line._replace_spans), wear equips
+  (clerk._equip_worn), clerk.clean_item_name; one unasked-move test (world._hold_unasked_move,
+  line_asks_to_go), walk on keeps the heading (tile_world.continues_on), town_moves.follow_place and
+  outside_side_swap; numbered figures gain the scene's name (unnamed.rename_told, world._bind_new_to_numbered),
+  job pay from the offer line (quest_parser.offered_pay_units), hand-in on shown pay
+  (quest_offers._hand_in_paid), slot restore makes trade tables first (trade.ensure_schema).
 - Second full staged 8B run (docs/showcase/hermes-staged-full2-findings-2026-11-22.md) and its fixes
   (tests/test_staged_full2_*_2026_11_22.py): attacks by grammar before the ask (attack_intent.own_blow_at),
   a tried blow resets quiet_turns, one energy gate (world._attack_spend_gate, interpreter.show_spent_attack),
