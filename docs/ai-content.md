@@ -110,6 +110,19 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   ALTER TABLE (a SQLite authorizer on the init connection; db.backup_save keeps the newest three) (TODO g13).
 - user_store._read_secrets asks is_file before reading, so a missing secrets.bin is no longer a swallowed error on
   every settings read (TODO g21).
+- Sixth full staged 8B run (docs/showcase/hermes-staged-full6-findings-2026-11-23.md) and its fixes
+  (tests/test_staged_full6_*_2026_11_23.py): spoken price at buy time (world._clerk_spoken_price,
+  clerk_scene.spoken_prices, clerk.propose_price `spoken`), early hand-over ask
+  (world._clerk_hand_over_early), finds gated by clerk_scene.searched_or_took; check target order
+  (skill_checks._check_with_opposition), merges keep codes (sketches.code_now, merged_codes_in_line),
+  kind_acts.tone (kind / rude / plain ask, preset rude_word_npc), world.after_player_leaves,
+  turn_dsl._trim_stray_brackets; world._quest_not_givers and not_a_giver, quest_parser.answers_last_ask and
+  names_other_work, owed only with named pay (quests.create_quest), world._note_claims_unapplied;
+  _apply_story_map_walk needs an accepted move (note map_walk_no_accepted_move),
+  act_clauses.others_acts_after_let_blanked, world._line_goes_out_not_in, world._reprice_unmade_blow,
+  packet rule echo cut (prose_state.repair_meta_leaks), turn_dsl.cut_code_fence, tile_world.distance_words.
+- Staged-run grading (CLAUDE.md, 2026-11-23): a stage fails only when broken, when its own pass line is not met,
+  or on a save fault in its own system; other faults are `SAVE:` or `PROSE:` notes.
 - Fifth full staged 8B run (docs/showcase/hermes-staged-full5-findings-2026-11-23.md) and its fixes
   (tests/test_staged_full5_*_2026_11_23.py): head nouns must agree (clerk._heads_agree), unnamed hand-overs
   (clerk_scene._HANDED_OVER_RE, world._clerk_take_already_given), pointed-at quotes
