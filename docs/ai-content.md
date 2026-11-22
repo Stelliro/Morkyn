@@ -109,6 +109,16 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   ALTER TABLE (a SQLite authorizer on the init connection; db.backup_save keeps the newest three) (TODO g13).
 - user_store._read_secrets asks is_file before reading, so a missing secrets.bin is no longer a swallowed error on
   every settings read (TODO g21).
+- Second full staged 8B run (docs/showcase/hermes-staged-full2-findings-2026-11-22.md) and its fixes
+  (tests/test_staged_full2_*_2026_11_22.py): attacks by grammar before the ask (attack_intent.own_blow_at),
+  a tried blow resets quiet_turns, one energy gate (world._attack_spend_gate, interpreter.show_spent_attack),
+  cease lines (act_clauses._CEASE_RE); Clerk act `consume`, pay+take is one buy (clerk_read._pay_and_take),
+  place stock is the seller's (clerk.seller_stock), no coin lost without a Clerk act (note
+  clerk_loss_not_settled), items off silences the Clerk; the marker follows the settled place
+  (tile_world.plan_story_walk own_words, world._into_town_of_place, town_moves.outside_distance);
+  slots carry every campaign table (world.WORLD_TABLES / SLOT_EXCLUDED_TABLES), accepts bind by code
+  (quest_parser.named_quest_codes), faded people come back when named (sketches.revive_named_by_player),
+  plain talk keeps standing (world._social_attitude_held), recovery_kind reads meditation.
 - tests/test_no_other_games_names_in_shipped_content.py: no other game's names in content/, static/, config/, the
   preset / pool / template modules or the README (TODO g1).
 - With httpx installed the full suite is green on Linux (5,572 tests); test_tts isolates the per-user store per
