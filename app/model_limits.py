@@ -284,6 +284,10 @@ def _file_size(path: Path) -> int:
 
 
 def _int_or_none(value: Any) -> int | None:
+    # GGUF metadata often lacks a key (key_length, head_count_kv): absent is
+    # None without raising.
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
     try:
         number = int(value)
     except (TypeError, ValueError):

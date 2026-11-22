@@ -119,7 +119,47 @@ WORLD_TABLES = [
     "holdings",
     # What the player owes whom (app/clerk.py, docs/Clerk.md stage 4).
     "debts",
+    # Staged full run 2026-11-22 (persist): a slot saved and loaded lost these.
+    # The Clerk's offers and the prices the world quoted (app/trade.py).
+    "trade_offers",
+    "price_index",
+    "price_ledger",
+    # The campaign's roll audit (app/rng.py); _clear_playthrough empties it.
+    "dice_rolls",
+    # People state keyed to npcs rows: the ones who faded, the party, the
+    # private feelings, agendas and family ties, the watch list, and the
+    # titles held (the catalogue rides with them, replace-only below).
+    "faded_people",
+    "party_members",
+    "npc_private_feelings",
+    "npc_agendas",
+    "npc_family_ties",
+    "watched_npcs",
+    "titles",
+    "entity_titles",
 ]
+# Tables in the schema a slot deliberately does NOT carry. Every table init_db
+# creates is in WORLD_TABLES or here (tests/test_staged_full2_save_jobs_people_2026_11_22.py).
+SLOT_EXCLUDED_TABLES = {
+    # The rewind record. Each row is a copy of whole tables for one turn; a
+    # slot would carry many copies of the world it already holds, and a loaded
+    # game starts a fresh rewind history (RESTORE_ORDER empties it on load,
+    # so an undo after a load never rolls into the world that was replaced).
+    "turn_snapshots": "rewind record; emptied on load, never saved",
+    # Remembers the games before this one so a new game does not hand back the
+    # last character's name (app/example_pools.py). Machine-wide by design.
+    "player_name_history": "machine-wide memory across games",
+    # The user's own library and setup presets, shared by every save.
+    "content_packs": "user library",
+    "content_pack_entries": "user library",
+    "world_presets": "user setup presets",
+    # Tile art cache: images and their keys, rebuilt or reused per machine.
+    "tile_states": "image cache",
+    "tile_images": "image cache",
+    "tile_image_run_disable": "image cache",
+    # SQLite's own counter table.
+    "sqlite_sequence": "sqlite internal",
+}
 # Slots written before a table joined the export do not name it. Loading one
 # must not wipe rows that slot never stored. An empty list still replaces:
 # that save had none.
@@ -130,6 +170,10 @@ _REPLACE_ONLY_WHEN_EXPORTED = frozenset({
     "npc_player_relationships",
     "quest_clocks",
     "name_ledger",
+    # Text-keyed price memory (app/trade.py's checklist) and the titles
+    # catalogue (seeded with the game): an older slot keeps what is here.
+    "price_index",
+    "titles",
 })
 OPENING_SCENE_INPUT = (
     "__opening_scene_request__: Begin the playthrough before the player acts. "
@@ -240,6 +284,19 @@ SNAPSHOT_SETTING_KEYS = (
 )
 RESTORE_ORDER = [
     "turn_snapshots",
+    # Children of npcs / titles first (staged full run 2026-11-22).
+    "party_members",
+    "npc_private_feelings",
+    "npc_agendas",
+    "npc_family_ties",
+    "watched_npcs",
+    "entity_titles",
+    "titles",
+    "faded_people",
+    "trade_offers",
+    "price_ledger",
+    "price_index",
+    "dice_rolls",
     "response_drafts",
     "model_logs",
     "verification_memory",
@@ -922,6 +979,11 @@ def _next_alpha_code(conn, table: str = "npcs") -> str:
 
 
 def _json(value: Any, fallback: Any) -> Any:
+    # A blank column ('' from an empty TEXT field) is "no value", not bad JSON:
+    # answer the fallback without raising (the fighting stage logged 46 such
+    # raises a turn).
+    if isinstance(value, str) and not value.strip():
+        return fallback
     try:
         return json.loads(value) if isinstance(value, str) else value
     except json.JSONDecodeError:
@@ -932,8 +994,28 @@ def _settings(conn) -> dict[str, Any]:
     rows = conn.execute("SELECT key, value FROM settings").fetchall()
     result: dict[str, Any] = {}
     for row in rows:
-        result[row["key"]] = _json(row["value"], row["value"])
+        result[row["key"]] = _setting_value(row["value"])
     return result
+
+
+def _setting_value(raw: Any) -> Any:
+    """A settings value: JSON when it was stored as JSON, else the plain text.
+
+    _set_setting stores strings raw ('frontier fantasy market town'), so a
+    plain label is not bad JSON; it is returned as is without a decode
+    attempt. Old saves hold 'None' for a cleared value (str(None)); that
+    reads as None.
+    """
+    if not isinstance(raw, str):
+        return raw
+    text = raw.strip()
+    if text == "None":
+        return None
+    if text in ("true", "false", "null"):
+        return json.loads(text)
+    if not text or text[0] not in '{["-0123456789':
+        return raw
+    return _json(raw, raw)
 
 
 def _pacing_get(conn, key: str, default: str = "0") -> str:
@@ -2168,6 +2250,10 @@ def create_shell_npc(
 
 
 def _float(value: Any, fallback: float = 0.0) -> float:
+    # A missing value (None, a NULL column, a blank field) is the fallback
+    # itself; only a present, unreadable value goes through the except.
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return fallback
     try:
         return float(value)
     except (TypeError, ValueError):
@@ -2175,6 +2261,8 @@ def _float(value: Any, fallback: float = 0.0) -> float:
 
 
 def _int_from_any(value: Any, fallback: int = 0) -> int:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return fallback
     try:
         return int(float(value))
     except (TypeError, ValueError):
@@ -5371,7 +5459,8 @@ def _move_cast_here(conn, cast: dict[str, Any], narration: str) -> list[str]:
 
 
 def _set_setting(conn, key: str, value: Any) -> None:
-    encoded = json.dumps(value) if isinstance(value, (dict, list, bool, int, float)) else str(value)
+    # None is stored as JSON null, not the text 'None'.
+    encoded = json.dumps(value) if value is None or isinstance(value, (dict, list, bool, int, float)) else str(value)
     conn.execute(
         "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         (key, encoded),
@@ -5493,6 +5582,13 @@ def _clear_playthrough(conn) -> None:
         "debts",
     ):
         conn.execute(f"DELETE FROM {table}")
+    # Campaign tables a slot carries that the npcs cascade does not reach:
+    # the last game's offers and quoted prices, and the titles it awarded.
+    for table in ("trade_offers", "price_ledger", "price_index", "entity_titles"):
+        try:
+            conn.execute(f"DELETE FROM {table}")
+        except Exception:
+            pass
     conn.execute(
         """
         DELETE FROM sqlite_sequence
@@ -6550,7 +6646,12 @@ def _purge_test_settings(conn) -> None:
 
 def export_world() -> dict[str, Any]:
     with connect().closing() as conn:
-        tables = {table: _table_rows(conn, table) for table in WORLD_TABLES}
+        present = {
+            str(row["name"]) for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        }
+        # A table a module creates on first use may not exist yet: it is not
+        # named, so an older-format load keeps it as it is.
+        tables = {table: _table_rows(conn, table) for table in WORLD_TABLES if table in present}
         # Only the map this campaign uses (playtest #25: game 2 carried 75).
         if "world_maps" in tables:
             from app.tile_world import campaign_map_rows

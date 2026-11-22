@@ -625,10 +625,12 @@ class LedgerDbTests(unittest.TestCase):
             names = {row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         for table in ("price_ledger", "price_index", "trade_offers"):
             self.assertIn(table, names)
-            self.assertNotIn(table, world.WORLD_TABLES)
-            self.assertNotIn(table, world.RESTORE_ORDER)
+            # A save slot carries them (staged full run 2026-11-22: a load lost
+            # 2 offers and the price rows); the rewind record does not yet.
+            self.assertIn(table, world.WORLD_TABLES)
+            self.assertIn(table, world.RESTORE_ORDER)
             self.assertNotIn(table, world.AUTOINC_TABLES)
-            self.assertNotIn(table, world._REPLACE_ONLY_WHEN_EXPORTED)
+        self.assertIn("price_index", world._REPLACE_ONLY_WHEN_EXPORTED)
 
     def test_record_price_first_kept_and_average_moves(self):
         with connect() as conn:

@@ -38,9 +38,10 @@ Wiring (not done):
 Turn on:
   [x] app/db.py:_migrate_columns() creates the Clerk's tables; trade.ensure_schema runs on first use
   [ ] playthrough_options.trade_offers_enabled: AI_RPG_CLERK=on|shadow|off gates it instead (world._clerk_mode)
-  [ ] app/world.py:WORLD_TABLES and RESTORE_ORDER gain price_ledger, price_index, trade_offers; AUTOINC_TABLES gains
-      price_ledger and trade_offers; price_index (text key) joins _REPLACE_ONLY_WHEN_EXPORTED and the two quest_clocks
-      snapshot sites in _save_snapshot and _restore_snapshot_rows; _clear_playthrough deletes from all three
+  [x] app/world.py:WORLD_TABLES and RESTORE_ORDER gain price_ledger, price_index, trade_offers; price_index (text
+      key) joins _REPLACE_ONLY_WHEN_EXPORTED; _clear_playthrough deletes from all three (2026-11-22, slots)
+  [ ] the rewind record: AUTOINC_TABLES gains price_ledger and trade_offers; price_index joins the two quest_clocks
+      snapshot sites in _save_snapshot and _restore_snapshot_rows
   [ ] routes: POST /api/trade/{id}/accept, /decline, /haggle, /alternatives on the _answer_offer pattern
   [ ] UI: an offer strip in the renderOfferPrompt style with Accept / Refuse / Haggle / Other options cards
   [x] prompt: the Clerk's done / refused lines carry the answer; open offers reach the UI through get_state
