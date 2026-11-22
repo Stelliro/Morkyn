@@ -673,6 +673,51 @@ def _shows_landing(sentence: str, row: dict[str, Any], match: Any, records: dict
     return False
 
 
+def _trim_at(sentence: str, weapon: str) -> int | None:
+    """Where to cut a contradicting sentence that opens on someone else's act, or None to take it whole.
+
+    "The creature rears back, snarling and hissing, as your blow connects and it
+    recoils." (stage1 T13): the creature's own act stays, and only the player's
+    blow from its joining word on goes ("The creature rears back, snarling and
+    hissing."). A sentence whose first clause is the player's blow goes whole.
+    """
+    clauses = _clauses(sentence)
+    prev = "none"
+    kinds: list[str] = []
+    for clause in clauses:
+        prev = _subject_kind(clause, prev, weapon)
+        kinds.append(prev)
+    if not kinds or kinds[0] == "attack" or "attack" not in kinds:
+        return None
+    first = clauses[kinds.index("attack")]
+    pos = sentence.find(first)
+    if pos <= 0:
+        return None
+    lead = re.search(r"\s*(?:[;,—–]\s*)?(?:(?:and|but|then|as|while|when|before|after|until|so)\s+)?$", sentence[:pos], re.I)
+    cut = lead.start() if lead else pos
+    if not re.search(r"[A-Za-z]{3,}", sentence[:cut]):
+        return None
+    return cut
+
+
+def _drops(every: list[tuple[int, int, str]], units: list[int], weapon: str) -> dict[str, Any]:
+    """The read's "drop" (spans to take out: (start, end) whole, (start, end, kept text) trimmed) and "dropped"."""
+    drop: list[tuple[Any, ...]] = []
+    dropped: list[str] = []
+    for k in units:
+        start, end, sentence = every[k]
+        cut = _trim_at(sentence, weapon)
+        if cut is None:
+            drop.append((start, end))
+            dropped.append(sentence)
+            continue
+        stop = sentence.rstrip()[-1:] if sentence.rstrip()[-1:] in {".", "!", "?"} else "."
+        kept = sentence[:cut].rstrip(" ,;—–") + stop
+        drop.append((start, end, kept))
+        dropped.append(sentence[cut:].strip(" ,;—–.!?"))
+    return {"drop": drop, "dropped": dropped}
+
+
 def _contradicting_units(every: list[tuple[int, int, str]], spans: list[list[int]], row: dict[str, Any], landed: str,
                          match: Any, records: dict[str, Any] | None, weapon: str, single: bool) -> list[int]:
     """The units of these passages that say the opposite of the roll about this target: the sentences the line replaces.
@@ -743,7 +788,7 @@ def read(text: str, row: dict[str, Any], landed: str, match: Any, records: dict[
         drop = _contradicting_units(every, about or [span], row, landed, match, records, weapon, single)
         return {"state": "contradicted", "action": "inserted", "after": every[span[-1]][1], "where": "passage",
                 "sentences": [every[k][2] for k in span],
-                "drop": [(every[k][0], every[k][1]) for k in drop], "dropped": [every[k][2] for k in drop]}
+                **_drops(every, drop, weapon)}
     if passages:
         first = next((p for p in passages if any(names_target(every[k][2], row, match, records) for k in p)), passages[0])
         # No outcome word, but the blow shown landing by its verb ("You punch the merchant [[H]] in the
@@ -752,7 +797,7 @@ def read(text: str, row: dict[str, Any], landed: str, match: Any, records: dict[
         if drop:
             return {"state": "contradicted", "action": "inserted", "after": every[drop[-1]][1], "where": "passage",
                     "sentences": [every[k][2] for k in first],
-                    "drop": [(every[k][0], every[k][1]) for k in drop], "dropped": [every[k][2] for k in drop]}
+                    **_drops(every, drop, weapon)}
         return {"state": "unshown", "action": "inserted", "after": every[first[0]][1], "where": "attack"}
     named_first = next((u for u in every if names_target(u[2], row, match, records)), None)
     if named_first is not None and not _hook(named_first[2]):
@@ -763,32 +808,45 @@ def read(text: str, row: dict[str, Any], landed: str, match: Any, records: dict[
     return {"state": "unshown", "action": "end", "where": "end"}
 
 
-def replace_units(text: str, drop: list[tuple[int, int]], line: str) -> str:
+def replace_units(text: str, drop: list[tuple[Any, ...]], line: str) -> str:
     """The text with the contradicting sentences taken out and the engine's line where the first of them was.
 
     Only those sentences go (full3: "Putting it in must also take the
-    contradicting sentence(s) out ... nothing else"). With nothing left of the
-    prose but the line, the sentences stay and the line goes after the last
-    (a scene is never only the engine's line).
+    contradicting sentence(s) out ... nothing else"). An entry (start, end,
+    kept) is a sentence trimmed to its kept part (only the player's blow
+    clause goes, _trim_at); with no whole sentence taken, the line goes after
+    the last trimmed one. With nothing left of the prose but the line, the
+    sentences stay and the line goes after the last (a scene is never only the
+    engine's line).
     """
-    spans = sorted({(int(a), int(b)) for a, b in drop or [] if 0 <= int(a) < int(b) <= len(text)})
+    spans: dict[tuple[int, int], str | None] = {}
+    for entry in drop or []:
+        a, b = int(entry[0]), int(entry[1])
+        if 0 <= a < b <= len(text):
+            spans[(a, b)] = str(entry[2]) if len(entry) > 2 else None
     if not spans:
         return text
+    order = sorted(spans)
+    whole = [s for s in order if spans[s] is None]
+    anchor = whole[0] if whole else order[-1]
     out = text
-    for index, (a, b) in enumerate(reversed(spans)):
-        first = index == len(spans) - 1
+    for a, b in reversed(order):
+        kept = spans[(a, b)]
+        piece = kept if kept is not None else ""
+        if (a, b) == anchor:
+            piece = f"{piece} {line}".strip()
         head = out[:a].rstrip(" \t")
         tail = out[b:].lstrip(" \t")
-        if first:
-            joiner_tail = "" if (not tail or tail.startswith("\n")) else " "
-            joiner_head = "" if (not head or head.endswith("\n")) else " "
-            out = f"{head}{joiner_head}{line}{joiner_tail}{tail}"
-        else:
+        if not piece:
             joiner = "" if (not head or head.endswith("\n") or not tail or tail.startswith("\n")) else " "
             out = f"{head}{joiner}{tail}"
+            continue
+        joiner_head = "" if (not head or head.endswith("\n")) else " "
+        joiner_tail = "" if (not tail or tail.startswith("\n")) else " "
+        out = f"{head}{joiner_head}{piece}{joiner_tail}{tail}"
     rest = out.replace(line, "")
     if not re.search(r"[A-Za-z]{3,}", rest):
-        return insert_after(text, spans[-1][1], line)
+        return insert_after(text, order[-1][1], line)
     return re.sub(r"\n{3,}", "\n\n", out).strip()
 
 

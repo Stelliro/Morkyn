@@ -1525,6 +1525,7 @@ def repair_meta_leaks(text: str, names: dict[str, str] | None = None) -> tuple[s
         return source, []
     fixes: list[dict[str, Any]] = []
     source = _repair_codes(source, names, fixes)
+    code_fixes = list(fixes)
     lines = source.split("\n")
     kept_lines: list[str] = []
     for line in lines:
@@ -1541,7 +1542,8 @@ def repair_meta_leaks(text: str, names: dict[str, str] | None = None) -> tuple[s
         kept_lines.append(line)
     out = re.sub(r"\n{3,}", "\n\n", "\n".join(kept_lines)).strip()
     if not out:
-        return source, fixes
+        # All leak: nothing is cut (the line drops are undone), only the code shapes stay repaired.
+        return source, code_fixes
     # The clock-and-setting line goes whole, before the clock pieces are cut out of it.
     if any(_CLOCK_DAY_SENTENCE_RE.search(_QUOTED_SPANS_RE.sub("", s)) for _a, _b, s in sentence_spans(out)):
         trimmed, dropped = drop_sentences(out, lambda s: bool(_CLOCK_DAY_SENTENCE_RE.search(_QUOTED_SPANS_RE.sub("", s))),

@@ -351,10 +351,15 @@ class T12TheEngineWritesTheMiss(unittest.TestCase):
         self.assertEqual(beat["state"], "contradicted")
         self.assertIn("misses Serpent of Saltmarrow [[E]]", beat["beat"])
         self.assertTrue(beat["beat"].endswith("your own side takes the hurt."))
-        # Nothing of the draft is dropped; the line follows the passage that shows the hit.
-        for sentence in T12_DRAFT.split(". "):
-            self.assertIn(sentence.rstrip("."), out)
-        self.assertLess(out.index("staggers back into the darkness."), out.index(beat["beat"]))
+        # Full3 round 3 (2026-11-22): the line takes the place of the sentence showing the hit, and only
+        # that one (before, every sentence stayed and the line followed the passage, so both were said).
+        hit = "Your fist connects with the creature's snout with a satisfying thud."
+        self.assertNotIn(hit, out)
+        self.assertEqual(beat["replaced"], [hit])
+        for sentence in T12_DRAFT.replace(hit, "").split(". "):
+            if sentence.strip():
+                self.assertIn(sentence.strip().rstrip("."), out)
+        self.assertLess(out.index(beat["beat"]), out.index("staggers back into the darkness."))
 
     def test_t13_as_your_blow_connects_is_the_hit_contradicted(self):
         out, report, _notes = self._show(T13_DRAFT, _check("ribs", {"code": "E", "name": "Serpent of Saltmarrow"}),
@@ -362,7 +367,12 @@ class T12TheEngineWritesTheMiss(unittest.TestCase):
         beat = report["attack_beats"][0]
         self.assertEqual(beat["state"], "contradicted")
         self.assertIn("your own ribs take the hurt.", beat["beat"])
-        self.assertIn("as your blow connects and it recoils", out)
+        # Full3 round 3: only the clause showing the hit goes; the creature's own act in the same sentence
+        # stays, and the line follows it.
+        self.assertNotIn("as your blow connects", out)
+        self.assertTrue(out.startswith(f"The creature rears back, snarling and hissing. {beat['beat']} You shout at it"))
+        self.assertEqual(beat["replaced"], ["as your blow connects and it recoils"])
+        self.assertIn("lowers its head and bares its fangs", out)
 
     def test_no_row_at_all_the_miss_names_the_creature(self):
         out, report, notes = self._show(T12_DRAFT, _check("side", None), [], T12_LINE)

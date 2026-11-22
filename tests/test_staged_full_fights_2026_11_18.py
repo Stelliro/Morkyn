@@ -412,9 +412,21 @@ class TheFightEnds(unittest.TestCase):
         self.assertTrue(board["active"])
         board = merge_encounter(board, _talk(43, 'I lower my fists and say to @I, "You yield, so it ends here. '
                                                  'Apologise to the beekeeper and go on your way."'))
-        self.assertTrue(board["active"], "one quiet turn is a pause")
+        # Full3 round 3 (2026-11-22): the player lowering their fists and ending it, with no blow either way,
+        # is a stand-down, and a stand-down closes the fight now (act_clauses.stands_down). It was a
+        # one-turn pause before, closed only by the quiet timeout at T44.
+        self.assertFalse(board["active"])
+        self.assertEqual(board["closed_turn"], 43)
+        self.assertEqual(board["outcome"], "You stood down.")
         board = merge_encounter(board, _talk(44, 'I turn to @A and say, "I told you I would stand with you, Osbert. '
                                                  'I am sorry it came to fists again. Are you hurt?"'))
+        self.assertFalse(board["active"])
+
+    def test_one_quiet_turn_with_no_stand_down_is_a_pause(self):
+        board = merge_encounter(None, _hit_traveler(42, 9))
+        board = merge_encounter(board, _talk(43, 'I say to @I, "Apologise to the beekeeper and go on your way."'))
+        self.assertTrue(board["active"], "one quiet turn is a pause")
+        board = merge_encounter(board, _talk(44, 'I turn to @A and say, "Are you hurt, Osbert?"'))
         self.assertFalse(board["active"])
         self.assertEqual(board["closed_turn"], 44)
 

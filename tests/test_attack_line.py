@@ -327,24 +327,29 @@ class NothingIsEverDropped(unittest.TestCase):
         self.assertEqual(entry["state"], "unshown")
         self.assertEqual(out["narration"], f"You pull the trigger. {entry['beat']} Dr. Theo [[B]] clutches his arm. \"You missed my heart, at least!\"")
 
-    def test_6_a_miss_written_on_a_success_is_kept_and_the_line_follows_the_passage(self):
+    # Full3 round 3 (2026-11-22): the engine's line takes the place of the one sentence that shows the
+    # player's blow on that target against the roll ("nothing else" is cut). Before, the contradicting
+    # sentence was kept and the line added beside it, so the scene said both.
+    def test_6_a_miss_written_on_a_success_is_replaced_by_the_line(self):
         text = "You fire at the ghoul [[D]]. The bullet whistles past its head. It snarls and keeps coming."
         with Notes() as notes:
             out = _run(text, self.GHOULS(), [_check("success", 14, "D", "Ghoul 1")])
         entry = _beats(out)[0]
         self.assertEqual((entry["state"], entry["action"], entry["where"]), ("contradicted", "inserted", "passage"))
-        self.assertEqual(out["narration"], f"{text} {entry['beat']}")
-        self.assertEqual(len(entry["kept"]), 3)
+        self.assertEqual(out["narration"], f"You fire at the ghoul [[D]]. {entry['beat']} It snarls and keeps coming.")
+        self.assertEqual(entry["replaced"], ["The bullet whistles past its head."])
+        self.assertEqual(len(entry["kept"]), 2)
         self.assertIn("attack_contradiction_line_added", notes.events())
         self.assertNotIn("attack_contradiction_replaced", notes.events())
 
-    def test_a_kill_written_on_a_failure_is_kept_and_the_line_goes_in(self):
+    def test_a_kill_written_on_a_failure_is_replaced_by_the_line(self):
         text = "You swing your crowbar at Beth [[B]]. The crowbar kills her where she stands.\n\nWyatt [[C]] shouts."
         out = _run(text, _people(("B", "Beth"), ("C", "Wyatt")), [_check("failure", 3, "B", "Beth", skill="melee", weapon="crowbar")])
         entry = _beats(out)[0]
         self.assertEqual((entry["state"], entry["action"]), ("contradicted", "inserted"))
         self.assertRegex(entry["beat"], r"^(Your crowbar|Your blow with the crowbar) .*Beth \[\[B\]\]")
-        self.assertEqual(out["narration"], f"You swing your crowbar at Beth [[B]]. The crowbar kills her where she stands. {entry['beat']}\n\nWyatt [[C]] shouts.")
+        self.assertEqual(out["narration"], f"You swing your crowbar at Beth [[B]]. {entry['beat']}\n\nWyatt [[C]] shouts.")
+        self.assertEqual(entry["replaced"], ["The crowbar kills her where she stands."])
 
     def test_7_a_kill_with_no_readable_attack_clause_is_left_to_the_refused_death_path(self):
         text = "You drive the knife into Mira [[A]]. She collapses, dead."
