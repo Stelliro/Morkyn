@@ -273,6 +273,9 @@ _SCENERY = {
     "weight", "shape", "shapes", "figure", "figures", "man", "woman", "boy", "girl", "child", "stranger", "voice", "voices",
     "eyes", "eye", "face", "hand", "hands", "feet", "foot", "head", "back", "breath", "grip", "pack", "pocket", "pockets",
     "belt", "sleeve", "coat", "boots", "ribs", "heart", "frame", "street", "avenue", "gate", "town", "city", "block",
+    # The land itself (staged-full3 2026-11-22, map T9 filed "earth" as a find by the road).
+    "earth", "soil", "grass", "sand", "puddle", "puddles", "sheen", "forest", "trees", "field", "fields", "horizon",
+    "cobblestones", "cobbles",
 }
 # The junk guard (stage1 F-B): a find candidate's last word that is a verb, an auxiliary or an adverb, not a
 # noun ("items are", "tools scattered", "a radio lying"); and a first word that is a bare pronoun or determiner.
@@ -505,7 +508,7 @@ def coin_find(text: str, sentence: str, cset: dict[str, Any], *, seed: int = 0, 
 
 
 def _offer_candidates(every, body, people, inventory_rows, cset, line_items: list[str] | None = None,
-                      line_sums: list[int] | None = None) -> list[dict[str, Any]]:
+                      line_sums: list[int] | None = None, asked: str | None = None) -> list[dict[str, Any]]:
     """A price quoted in the scene. ``line_items`` are the things the player's line or the open offers name:
     a quote with the thing as "it" or no thing at all ("It'll cost you twenty though", stage 8b F-AF) is for
     the first of them."""
@@ -514,7 +517,12 @@ def _offer_candidates(every, body, people, inventory_rows, cset, line_items: lis
     out: list[dict[str, Any]] = []
     for i, (_s, _e, sent) in enumerate(every):
         sums = quoted_sums(sent, cset)
-        if not sums or not (_PRICE_CUE_RE.search(sent) or _COSTS_RE.search(sent)):
+        bare_answer = False
+        if sums and not (_PRICE_CUE_RE.search(sent) or _COSTS_RE.search(sent)):
+            # The answer to the price the line asked is a quote with no cue word ('"Five silvers. It's got a sharp
+            # edge."', staged-full3 2026-11-22, factions T9): spoken, by someone here, for the thing asked about.
+            bare_answer = bool(asked and _has_quote(sent))
+        if not sums or not (bare_answer or _PRICE_CUE_RE.search(sent) or _COSTS_RE.search(sent)):
             # "A good billhook runs 12 gold pieces" is a quote too (staged-full 2026-11-22, skills T10).
             continue
         if players_own(sent) and not _has_quote(sent):
@@ -545,6 +553,8 @@ def _offer_candidates(every, body, people, inventory_rows, cset, line_items: lis
             noun = None
         if not noun and line_items and _PRONOUN_PRICED_RE.search(sent):
             noun = line_items[0]
+        if not noun and asked:
+            noun = asked
         if not noun:
             continue
         out.append({"kind": "offer", "by": "price", "offer_kind": "buy", "item": noun, "qty": 1, "unit_price": price,
@@ -571,6 +581,13 @@ def quoted_sums(sentence: str, cset: dict[str, Any]) -> list[int]:
     return [int(value) * unit]
 
 
+def _asked_thing(player_line: str, cset: dict[str, Any]) -> str | None:
+    try:
+        return clerk_read.asked_price_thing(_norm(player_line), cset)
+    except Exception:
+        return None
+
+
 def _line_items(player_line: str, player_offers: list[dict[str, Any]] | None, open_offers: list[dict[str, Any]] | None,
                 inventory_rows: list[dict[str, Any]], people: list[dict[str, Any]], cset: dict[str, Any]) -> list[str]:
     """The things a quote with no thing in it can be for (F-AF): the player's own offers first, then what the
@@ -587,6 +604,12 @@ def _line_items(player_line: str, player_offers: list[dict[str, Any]] | None, op
         add(item.get("name") if isinstance(item, dict) else item)
     line = _norm(player_line)
     if line:
+        try:
+            # The thing a price question names comes first: the seller's bare answer ("Five silvers.") is for it
+            # (staged-full3 2026-11-22, factions T9, magic T6, map T6).
+            add(clerk_read.asked_price_thing(line, cset))
+        except Exception:
+            pass
         try:
             for form in clerk_read.candidates(line, inventory_rows=inventory_rows, people_here=people, cset=cset):
                 if form.get("act") in ("buy", "sell", "take") and isinstance(form.get("item"), dict):
@@ -729,6 +752,9 @@ def _find_candidates(every, body, people, inventory_rows, cset, place, player_li
     def add(noun: str, qty: int, sent: str, i: int, coin: int = 0) -> None:
         key = noun.lower()
         if key in seen:
+            return
+        if own_gear_sentence(sent, body):
+            # The player's own things listed are no find here (staged-full3 2026-11-22, map T9).
             return
         seen.add(key)
         entry = {"kind": "holding", "by": "find", "item": noun, "qty": max(1, qty), "owner": owner, "evidence": _norm(sent), "index": i}
@@ -920,6 +946,9 @@ def list_finds(reply: Any, *, cset: dict[str, Any], people: list[dict[str, Any]]
         owner = None
         if every:
             at = _sentence_naming(every, name)
+            if at is not None and own_gear_sentence(every[at][2], body):
+                dropped.append({"name": answer, "why": "the player's own gear"})
+                continue
             shown = wares_of(every, body, at, people) if at is not None else None
             if shown is not None:
                 owner = shown.get("owner")
@@ -1040,6 +1069,25 @@ def is_search_line(line: str) -> bool:
     if is_own_gear_check(kept):
         return False
     return True
+
+
+_OWN_LIST_INTRO_RE = re.compile(
+    r"\b(?:survey|check|checks|checking|go\s+through|look\s+(?:in|into|through|over)|count|rummage\s+through|inspect|"
+    r"take\s+stock\s+of|pause\s+to\s+check|sort\s+through)\s+(?:the\s+contents\s+of\s+)?(?:your|my)\s+"
+    r"(?:pack|bag|satchel|supplies|gear|belongings|kit|pockets?|things|provisions|inventory)\b", re.I)
+_LIST_LINE_RE = re.compile(r"(?m)(?:^|:)\s*(?:[-*•]|\d+[.)])\s+")
+_HELD_CODE_RE = re.compile(r"\[\[I\d+\]\]|!I\d+\b")
+
+
+def own_gear_sentence(sentence: str, narration: str = "") -> bool:
+    """The sentence lists the player's own things, not the place's (staged-full3 2026-11-22: items T8's pack
+    listing "- Small loaf from Elias Lacey" became the bakery's holding; map T9's "You pause to check your supplies:
+    water skin, coil of rope, patched clothing" filed them as finds by the road): it carries a held item's code, it is
+    itself a look through the player's things, or it is a list line in a scene that is one."""
+    sent = str(sentence or "")
+    if _HELD_CODE_RE.search(sent) or _OWN_LIST_INTRO_RE.search(sent):
+        return True
+    return bool(_LIST_LINE_RE.search(sent) and _OWN_LIST_INTRO_RE.search(str(narration or "")))
 
 
 def is_own_gear_check(line: str) -> bool:
@@ -1192,7 +1240,8 @@ def proposals_from_scene(
     if every:
         line_items = _line_items(player_line, player_offers, open_offers, rows, people, cset)
         candidates.extend(_offer_candidates(every, body, people, rows, cset, line_items,
-                                            line_sums=clerk_read.amounts_in(_norm(player_line), cset)))
+                                            line_sums=clerk_read.amounts_in(_norm(player_line), cset),
+                                            asked=_asked_thing(player_line, cset)))
         candidates.extend(_handed_candidates(every, body, people, rows, cset))
         candidates.extend(_find_candidates(every, body, people, rows, cset, place, player_line, seed=seed, turn=turn, report=report))
     # A beat the must-show contradicted (the clerk refused it, or it says otherwise than the settled form) is
@@ -1317,7 +1366,14 @@ def file_proposals(conn: sqlite3.Connection, proposals: list[dict[str, Any]], *,
                           "id": int((row or {}).get("id") or 0), "by": p.get("by")})
             if p.get("by") == "handed" and kind == "npc":
                 # A gift held out: an offer at no price, so the clerk's buy at 0 or a take from the holder passes.
-                if clerk._offer_for(conn, "buy", name, owner_id) is None:
+                priced = [o for o in trade.open_offers(conn, limit=50)
+                          if int(o.get("seller_npc_id") or 0) == owner_id and clerk._offer_price(o) > 0]
+                if priced:
+                    # A seller who priced a thing holds it out to be paid for, never as a gift: a 0 offer beside the
+                    # quote let "I pay him" settle at no copper (staged-full3 2026-11-22, factions T10-T11, map T6).
+                    turn_ledger.note("clerk", "clerk_gift_offer_skipped", item=name, seller=owner_id,
+                                     priced=[int(o.get("id") or 0) for o in priced][:4])
+                elif clerk._offer_for(conn, "buy", name, owner_id) is None:
                     offer = trade.open_offer(conn, trade.make_offer(
                         kind="buy", item_name=name, quantity=int(p.get("qty") or 1), unit_price=0, cset=cset,
                         seller_npc_id=owner_id, location_id=here_id, turn=turn, note=GIFT_NOTE,
@@ -1348,6 +1404,17 @@ def file_proposals(conn: sqlite3.Connection, proposals: list[dict[str, Any]], *,
             ))
             existing = offer
             entry = {"what": "offer", "kind": offer_kind, "item": name, "price": unit_price * qty, "id": int(offer["id"]), "by": p.get("by")}
+        if p.get("by") == "price" and kind == "npc" and offer_kind == "buy" and unit_price > 0:
+            # A seller's quote is also the price on record for that thing, so the buy that comes after the offer
+            # expired still settles at it (staged-full3 2026-11-22, magic T10: the bread priced at T7 was gone
+            # by T10 and the buy was told "the answer is hers").
+            try:
+                trade.record_price(conn, item_name=name, unit_price=unit_price, quantity=1, npc_id=owner_id,
+                                   location_id=here_id, turn=turn, source="quote",
+                                   currency_set=str((cset or {}).get("id") or ""))
+                entry["ledger"] = unit_price
+            except Exception as exc:
+                turn_ledger.note("clerk", "clerk_quote_ledger_failed", item=name, error=f"{type(exc).__name__}: {exc}"[:200])
         counter = p.get("counter")
         if counter and int(counter) > 0 and existing.get("status") in trade.OPEN_STATES:
             countered = trade.counter_offer(conn, int(existing["id"]), price=int(counter), turn=turn, bid=unit_price * qty)

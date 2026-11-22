@@ -86,6 +86,9 @@ _VERBS: tuple[tuple[str, str], ...] = (
     ("pay", r"pay|paying|settle|settling"),
     ("take", r"take|taking|grab|grabbing|pick\s+up|picking\s+up|pick|picking"),
     ("use", r"use|using|draw|drawing|wield|wielding|equip|equipping|brandish|brandishing|pull\s+out|pulling\s+out|"
+            # Worn gear put on (staged-full3 2026-11-22, items T17, skills T19): clerk.apply equips it.
+            r"put\s+on|putting\s+on|wear|wearing|don|donning|pull\s+on|pulling\s+on|slip\s+on|slipping\s+on|"
+            r"strap\s+on|strapping\s+on|buckle\s+on|buckling\s+on|"
             r"switch\s+on|switching\s+on|turn\s+on|turning\s+on|power\s+up|powering\s+up|fire\s+up|firing\s+up|"
             r"activate|activating"),
     ("drop", r"drop|dropping|discard|discarding|set\s+down|setting\s+down|put\s+down|putting\s+down|"
@@ -129,7 +132,7 @@ _ME_RE = re.compile(r"\b(?:me|us|myself|ourselves)\b", re.I)
 _DETERMINER = r"(?:the|a|an|some|this|that|these|those|my|her|his|their|its|one\s+of\s+the|whatever|any|another)"
 _STOP = (r"(?:from|to|for|off|out|into|onto|and|with|at|in|on|back|down|up|over|toward|towards|as|so|then|but|"
          r"if|now|please|again|while|before|after|until|she|he|they|it|that|which|who|around|about|away|aside|"
-         r"along|through|across|you|we|i)")
+         r"along|through|across|you|we|i|here|there|today|tonight)")
 _WORD = r"[a-z][\w'’-]*"
 _NOUN_PHRASE = r"(?!" + _STOP + r"\b)" + _WORD + r"(?:\s+(?!" + _STOP + r"\b)" + _WORD + r"){0,3}"
 _NOUN_RE = re.compile(
@@ -321,6 +324,43 @@ def thing_for(text: str, cset: dict[str, Any]) -> str | None:
     return noun if _is_thing(noun, cset) else None
 
 
+# A price asked for (staged-full3 2026-11-22: "Name your price in silver for that belt knife", "what would a fresh
+# loaf cost me?", "a coil of rope, please. How much?"): the line names the thing the seller's bare answer is for.
+_PRICE_ASK_RE = re.compile(r"\b(?:price|cost|costs|how\s+much|charge|what\s+do\s+you\s+(?:ask|want)|what['’]s\s+it\s+(?:go|sell)\s+for)\b",
+                           re.I)
+_ASKED_THING_RE = re.compile(r"\b(?:a|an|the|that|this|some|those|these|your)\s+(?P<noun>" + _NOUN_PHRASE + r")", re.I)
+_ASK_TAIL_WORDS = {"cost", "costs", "be", "is", "go", "run", "sell", "price", "set", "me", "please", "cost?"}
+
+
+def asked_price_thing(line: str, cset: dict[str, Any]) -> str | None:
+    """The thing a line asks the price of, else None. The sentence with the price word and the one before it are
+    read: "for <thing>" first, then the first determiner noun phrase that names a thing."""
+    text = _norm(line)
+    if not text or not _PRICE_ASK_RE.search(text):
+        return None
+    parts = [p for p in re.split(r"(?<=[.!?])\s+|[\"“”]", text) if p.strip()]
+    for i, part in enumerate(parts):
+        if not _PRICE_ASK_RE.search(part):
+            continue
+        for chunk in (part, parts[i - 1] if i else ""):
+            if not chunk:
+                continue
+            noun = thing_for(chunk, cset)
+            if noun and noun.split()[0] not in {"price", "silver", "gold", "copper"}:
+                return noun
+            for m in _ASKED_THING_RE.finditer(chunk):
+                words = _norm(m.group("noun")).lower().split()
+                cut: list[str] = []
+                for w in words:
+                    if w in _ASK_TAIL_WORDS:
+                        break
+                    cut.append(w)
+                noun = " ".join(cut)
+                if noun and noun not in {"price", "cost"} and _is_thing(noun, cset):
+                    return noun
+    return None
+
+
 def person_object(after: str, people_here: list[dict[str, Any]] | None) -> bool:
     """The verb's object is a person, not a thing: "grab Alditha Oldfield @D by the collar", "grab @D by the arm",
     "take him by the shoulder" (staged-full 2026-11-22, fighting T38 filed a take of "oldfield"). A possessive
@@ -439,6 +479,21 @@ def _last_named_person(earlier: str, people: list[dict[str, Any]]) -> dict[str, 
 # ---------------------------------------------------------------------------
 
 
+# A verb split from its particle (staged-full3 2026-11-22: items T41 "I set the small belt knife !I9 down on the
+# counter" did nothing; items T17 / skills T19 "put my linen shirt back on" was read as a give): the particle is
+# put back beside its verb, so the one verb class reads it ("set down the small belt knife !I9 on the counter").
+_SPLIT_DOWN_RE = re.compile(r"\b(set|setting|put|putting|lay|laying|place|placing)\s+((?:(?!down\b|on\b|in\b|into\b)"
+                            r"[\w!@'\u2019\[\]-]+\s+){1,6}?)down\b", re.I)
+_SPLIT_ON_RE = re.compile(r"\b(put|putting|pull|pulling|slip|slipping|strap|strapping|buckle|buckling)\s+"
+                          r"((?:(?!on\b|in\b|into\b|down\b)[\w!@'\u2019\[\]-]+\s+){1,6}?)(?:back\s+)?on\b"
+                          r"(?=\s*(?:again\b|[.,;!?]|and\b|$))", re.I)
+
+
+def _join_particles(text: str) -> str:
+    out = _SPLIT_DOWN_RE.sub(lambda m: f"{m.group(1)} down {m.group(2)}", text)
+    return _SPLIT_ON_RE.sub(lambda m: f"{m.group(1)} on {m.group(2).rstrip()} ", out)
+
+
 def _clauses(text: str) -> list[tuple[int, str]]:
     """(start, clause) for each clause of the text, in order."""
     out: list[tuple[int, str]] = []
@@ -514,6 +569,35 @@ def _referent(earlier: str, other: dict[str, Any] | None, npc_holdings: dict[str
         if name:
             return name
     return None
+
+
+def _priced_offer_of(other: dict[str, Any] | None, open_offers: list[dict[str, Any]] | None,
+                     line: str) -> dict[str, Any] | None:
+    """The open, priced offer a pay with no sum answers: {"name", "price", "id"} or None. Offers by the one paid
+    (any seller when nobody is named); one whose thing the line names wins, else the newest; a gift (no price) never."""
+    code = str((other or {}).get("code") or "").upper()
+    low = str(line or "").lower()
+    priced: list[dict[str, Any]] = []
+    for offer in open_offers or []:
+        if not isinstance(offer, dict) or offer.get("status") not in ("offered", "countered"):
+            continue
+        if str(offer.get("kind") or "buy") != "buy":
+            continue
+        price = int(offer.get("counter_price") or 0) if offer.get("status") == "countered" else 0
+        price = price or int(offer.get("total_price") or 0)
+        if price <= 0:
+            continue
+        seller = str(offer.get("seller_code") or "").upper()
+        if code and seller and seller != code:
+            continue
+        name = str(offer.get("item_name") or "").strip()
+        if name:
+            priced.append({"name": name, "price": price, "id": int(offer.get("id") or 0)})
+    if not priced:
+        return None
+    named = [p for p in priced if _mentions(low, p["name"].lower())]
+    pool = named or priced
+    return max(pool, key=lambda p: p["id"])
 
 
 def shown_line(line: str, people_here: list[dict[str, Any]] | None, inventory_rows: list[dict[str, Any]] | None) -> str:
@@ -618,7 +702,7 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
     raw = _norm(line)
     if not raw:
         return []
-    text = strip_negated_clauses(raw)
+    text = _join_particles(strip_negated_clauses(raw))
     line_amounts = amounts_in(text, cset)
     line_sum = line_amounts[0] if len(line_amounts) == 1 else None
     out: list[dict[str, Any]] = []
@@ -715,9 +799,21 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
                 # "take out my multimeter": a held thing brought out is in hand (stage 7, F-P); so is "take the
                 # lemon out of my pack" (staged-full 2026-11-22, items T8).
                 act = "use"
+            elif act == "take" and not held and _FROM_OWN_RE.search(after):
+                # "take the small loaf out of my pack" with no row of that name: it is the player's own thing or
+                # nothing, never a take from the place (staged-full3 2026-11-22, items T8/T9 granted a second loaf).
+                dropped.append({"act": "take", "phrase": clause, "why": "out of the player's own pack, not from here"})
+                continue
             if act in ("consume", "drop") and not held and last_held is not None and _IT_RE.match(after):
                 # "... and eat it": the held thing the line named before.
                 held = last_held
+            if act == "use" and not held and _IT_RE.match(after):
+                # "pick my boots up and put them back on": the thing the line took before (items T16).
+                took = next((f for f in reversed(out) if f.get("act") in ("take", "buy") and f.get("item")), None)
+                if took is not None:
+                    held = {"name": str(took["item"].get("name") or ""), "code": took["item"].get("code"), "by": "name"}
+                elif last_held is not None:
+                    held = last_held
             if act == "give":
                 wanted = thing_for(after, cset) if clause_amounts else None
                 if not wanted and clause_amounts and _FOR_PRONOUN_RE.search(after):
@@ -762,7 +858,15 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
                     continue
             elif act == "pay":
                 if not amount:
-                    continue
+                    # "I pay @B the price he asked", "pay him" after naming the knife (staged-full3 2026-11-22,
+                    # factions T10, map T7, magic T7): the sum is the one that person's open offer holds, and the
+                    # pay is the buy of its thing at that price. Nothing priced on record: nothing to pay.
+                    bound = _priced_offer_of(other, open_offers, text)
+                    if bound is None:
+                        continue
+                    act, item, amount = "buy", {"name": bound["name"], "code": None}, bound["price"]
+                    dropped.append({"act": "pay", "phrase": clause,
+                                    "why": f"a pay with no sum is the buy of the {bound['name']} at its offer"})
                 # "I pay @H three silver for the belt knife": a sum for a thing is a purchase of it, whatever the
                 # verb (staged-full 2026-11-18, map T10 / items T30 / magic T5: a bare pay took the coin and the
                 # thing never came). A debt, a fee, a service or an insult (_NOT_A_THING) stays a payment.
@@ -919,6 +1023,12 @@ def offer_answer(line: str, open_offers: list[dict[str, Any]] | None, cset: dict
     # The open offer whose price is the sum the line states is the one it answers (staged-full 2026-11-22,
     # magic T10: "I pay her $40000" settled an offer at 3 silver beside the 4 gold counter).
     stated = set(amounts_in(text, cset))
+    if stated:
+        # A thing held out at no price is a gift; a line that pays a sum answers a priced offer, never the gift
+        # (staged-full3 2026-11-22, factions T11 bought the 'weapon' gift for no copper beside a 5-silver knife).
+        rows = [o for o in rows if int(_offer_price(o)) > 0]
+        if not rows:
+            return None
     exact = [o for o in rows if stated and int(_offer_price(o)) in stated]
     answer = trade.answer_from_line(exact, text, cset=cset) if exact else None
     if not answer:
@@ -953,7 +1063,20 @@ def _one_transaction(found: list[dict[str, Any]], report: dict[str, Any]) -> lis
     if not buys:
         return found
     kept: list[dict[str, Any]] = []
-    for form in found:
+    for at, form in enumerate(found):
+        if (form.get("act") == "take" and form.get("item") and not form.get("other") and form.get("by") != "coin"
+                and any(b.get("item") and (_same_thing(str(form["item"]["name"]), str(b["item"]["name"]))
+                                           or _mentions(str(b["item"]["name"]).lower(), str(form["item"]["name"]).lower())
+                                           or _mentions(str(form["item"]["name"]).lower(), str(b["item"]["name"]).lower()))
+                        for b in buys if found.index(b) < at)):
+            # "pay him the price he asked and take the knife": taking what was bought, after buying it, is the buy's
+            # hand-over, not a second move from the place (staged-full3 2026-11-22, factions T10-T11 took the knife
+            # twice). A take before the buy ("I take the board and offer her five caps for it") stands.
+            report.setdefault("dropped", []).append({
+                "act": "take", "phrase": str(form.get("clause") or ""),
+                "why": "one transaction: the thing taken is the thing bought",
+            })
+            continue
         if form.get("act") == "pay" and not form.get("item") and form.get("amount"):
             twin = next((b for b in buys if int(b["amount"]) == int(form["amount"])
                          and (not form.get("other") or not b.get("other")
@@ -1038,6 +1161,15 @@ def requests_from_line(line: str, *, inventory_rows: list[dict[str, Any]], peopl
     own = candidates(line, inventory_rows=inventory_rows, people_here=people_here, cset=cset, addressed=addressed,
                      holdings_here=holdings_here, npc_holdings=npc_holdings, open_offers=open_offers, report=report)
     shown = plain(shown_line(line, people_here, inventory_rows))
+    if answer is not None and answer.get("action") == "accept":
+        named = [f for f in own if f.get("act") in ("buy", "take", "sell") and f.get("item")]
+        offer_name = str(answer["offer"].get("item_name") or "")
+        if named and not any(_same_thing(str(f["item"].get("name") or ""), offer_name) for f in named):
+            # The line moves another thing than the offer's: it does not accept that offer (factions T11: the
+            # knife's buy accepted the 'weapon' offer).
+            report["dropped"].append({"act": "accept", "phrase": answer_text(line)[:200],
+                                      "why": f"the line names another thing than the offer's {offer_name}"})
+            answer = None
     if answer is not None:
         offer = answer["offer"]
         report["answer"] = {k: v for k, v in answer.items() if k != "offer"}

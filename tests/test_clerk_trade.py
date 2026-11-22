@@ -587,7 +587,10 @@ class ThePacket(_Case):
         packet = json.loads(build_dsl_user_prompt(context, "I offer Rosa five caps for the valve."))
         self.assertNotIn("trade_offer", packet)
         self.assertFalse(packet.get("refused"))
-        self.assertTrue(any("offers" in line and "valve" in line for line in packet.get("done") or []), packet.get("done"))
+        # Staged-full3 2026-11-22: Rosa's trade (scrap trader) says she has stock to sell, so the clerk now answers
+        # the offer with her price instead of filing a bare proposal; either is a done fact naming the valve.
+        self.assertTrue(any(("offers" in line or "wants" in line) and "valve" in line for line in packet.get("done") or []),
+                        packet.get("done"))
         self.assertIsNotNone(world)
 
 

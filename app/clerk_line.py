@@ -472,9 +472,11 @@ def read(text: str, request: dict[str, Any], line: str, *, records: dict[str, An
             shows.append(i)
     if refused:
         if shows:
+            # Every sentence that shows the refused move goes; the refusal takes the first one's place
+            # (staged-full3 2026-11-22, persist T4 kept "You pick up the rope and keep it" beside the refusal).
             i = shows[0]
             return {"state": "contradicted", "action": "inserted", "after": every[i][1], "where": "passage",
-                    "sentences": [every[i][2]]}
+                    "sentences": [every[j][2] for j in shows], "remove": [(every[j][0], every[j][1]) for j in shows]}
         lack = next((u for u in every if shows_lack(u[2])), None)
         if lack is not None:
             return {"state": "shown", "action": None, "where": "lack", "sentence": lack[2]}
@@ -557,6 +559,20 @@ def contradicted_sentences(text: str, pack: dict[str, Any] | None, *, records: d
     return out
 
 
+def _replace_spans(text: str, spans: list[Any], beat: str) -> str:
+    """The text with each (start, end) sentence span cut, the beat in the first one's place."""
+    ordered = sorted({(int(s), int(e)) for s, e in spans if 0 <= int(s) < int(e) <= len(text)})
+    if not ordered:
+        return insert_after(text, len(text), beat)
+    out = text
+    for n, (s, e) in enumerate(reversed(ordered)):
+        first = n == len(ordered) - 1
+        out = out[:s] + (beat if first else "") + out[e:]
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    out = re.sub(r" +([,.;!?])", r"\1", out)
+    return out.strip()
+
+
 def _append_end(text: str, line: str) -> str:
     from app.interpreter import _hook
 
@@ -608,18 +624,23 @@ def show(text: str, pack: dict[str, Any] | None, report: dict[str, Any], *, reco
                              would=seen.get("action") or "none", where=entry["where"], beat=beat,
                              kept=[str(s)[:200] for s in seen.get("sentences") or []])
         else:
-            if seen.get("action") == "inserted":
+            spans = seen.get("remove") if not ok else None
+            if spans:
+                text = _replace_spans(text, spans, beat)
+                entry["removed"] = [str(s)[:200] for s in seen.get("sentences") or []]
+            elif seen.get("action") == "inserted":
                 text = insert_after(text, int(seen.get("after") or 0), beat)
             else:
                 text = _append_end(text, beat)
                 entry["action"] = "inserted"
                 entry["where"] = "end"
             if seen["state"] == "contradicted":
-                entry["kept"] = [str(s) for s in seen.get("sentences") or []]
+                entry["kept"] = [] if spans else [str(s) for s in seen.get("sentences") or []]
                 entry["why"] = seen.get("why") or ("shown as done" if not ok else "")
                 turn_ledger.note("clerk", "clerk_line_contradicted", act=entry["act"], item=entry["item"], ok=ok,
                                  beat=beat, where=entry["where"], why=entry["why"],
-                                 kept=[str(s)[:200] for s in entry["kept"]])
+                                 kept=[str(s)[:200] for s in entry["kept"]],
+                                 removed=list(entry.get("removed") or []))
             else:
                 turn_ledger.note("clerk", "clerk_line_inserted", act=entry["act"], item=entry["item"], ok=ok,
                                  beat=beat, where=entry["where"])

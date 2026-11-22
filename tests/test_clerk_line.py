@@ -208,7 +208,10 @@ class ShowInsertsOnlyInOnMode(unittest.TestCase):
         beat = report["clerk_beats"][0]
         self.assertEqual((beat["ok"], beat["state"]), (False, "contradicted"))
         self.assertIn("rope", beat["beat"])
-        self.assertIn("over her arm. " + beat["beat"], out)
+        # The sentence showing the refused hand-over goes; the refusal takes its place (staged-full3 2026-11-22,
+        # persist T4 kept "You pick up ... and keep it" beside the refusal).
+        self.assertEqual(out, beat["beat"] + " The snow keeps falling.")
+        self.assertEqual(beat["kept"], [])
 
     def test_shadow_mode_inserts_nothing(self):
         from app import clerk_line

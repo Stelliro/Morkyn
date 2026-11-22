@@ -341,6 +341,65 @@ def holding_row(conn: sqlite3.Connection, owner_kind: str, owner_id: int, name: 
     return dict(found) if found is not None else None
 
 
+# Item names filed with junk (staged-full3 2026-11-22: "small loaf elias lacey", "horseshoe nail warin pollard",
+# "item's name small belt knife", a bun filed as "round"): a field label, the name of someone here, a bare describing word.
+_ITEM_LABEL_RE = re.compile(r"^\s*(?:the\s+)?(?:(?:item['’]?s?\s+name|item\s+name|name\s+of\s+(?:the\s+)?item)(?:\s*[:=-]\s*|\s+is\s+|\s+)"
+                            r"|(?:name|item|thing)\s*[:=]\s*)", re.I)
+_BARE_DESCRIBING = frozenset({
+    "round", "small", "large", "big", "little", "tiny", "huge", "old", "new", "fresh", "stale", "rusty", "worn", "broken",
+    "plain", "simple", "fine", "good", "bad", "heavy", "light", "long", "short", "sharp", "dull", "warm", "cold", "hot",
+    "wooden", "golden", "clean", "dirty", "spare",
+    "empty", "full", "half", "whole", "single", "extra", "other", "same", "several", "some", "few", "many", "ordinary",
+    "cheap", "costly", "battered", "sturdy", "thin", "thick", "soft", "hard", "dark", "bright", "red", "blue", "green",
+    "black", "white", "brown", "grey", "gray", "yellow",
+})
+
+
+def _people_words_here(conn: sqlite3.Connection) -> set[str]:
+    words: set[str] = set()
+    try:
+        here = _here(conn)
+        rows = conn.execute("SELECT name FROM npcs WHERE location_id = ?", (here,)).fetchall() if here else []
+    except sqlite3.Error:
+        rows = []
+    for row in rows:
+        if re.search(r"\d\s*$", str(row[0] or "")):
+            continue  # an unnamed row ("Merchant 3"): its kind word is no name
+        for w in re.findall(r"[A-Za-z][\w'’-]*", str(row[0] or "")):
+            if len(w) >= 3:
+                words.add(w.lower())
+    return words
+
+
+def clean_item_name(conn: sqlite3.Connection, name: str) -> tuple[str, str]:
+    """(clean name, why) for a thing about to be filed: a leading field label and a run of a present person's name
+    words (with its "from / of / by" or "'s") are cut; a bare describing word is no name (returns "", why). The model
+    names things freely; only these three junk shapes are repaired."""
+    text = re.sub(r"\s+", " ", str(name or "").strip())
+    why: list[str] = []
+    cut = _ITEM_LABEL_RE.sub("", text, count=1).strip()
+    if cut and cut != text and len(cut.split()) >= 1:
+        text, _ = cut, why.append("label")
+    people = _people_words_here(conn)
+    if people:
+        words = text.split()
+        changed = False
+        while len(words) > 1 and re.sub(r"['’]s$", "", words[-1].lower()) in people:
+            words.pop()
+            changed = True
+            if len(words) > 1 and words[-1].lower() in {"from", "of", "by", "for"}:
+                words.pop()
+        while len(words) > 1 and re.sub(r"['’]s$", "", words[0].lower()) in people:
+            words.pop(0)
+            changed = True
+        if changed:
+            text = " ".join(words)
+            why.append("person's name")
+    if len(text.split()) == 1 and text.lower() in _BARE_DESCRIBING:
+        return "", "a bare describing word"
+    return text, ", ".join(why)
+
+
 def hold(conn: sqlite3.Connection, owner_kind: str, owner_id: int, name: str, qty: int, turn: int = 0) -> dict[str, Any] | None:
     """Add ``qty`` (negative takes away) of a thing to what an owner holds; the row goes at 0. Returns the row."""
     if str(owner_kind) not in OWNER_KINDS:
@@ -351,6 +410,15 @@ def hold(conn: sqlite3.Connection, owner_kind: str, owner_id: int, name: str, qt
         raise ValueError("a holding needs a name")
     delta = _int(qty)
     row = holding_row(conn, owner_kind, owner_id, clean)
+    if row is None and delta > 0:
+        cleaned, why = clean_item_name(conn, clean)
+        if not cleaned:
+            turn_ledger.note("clerk", "clerk_holding_name_refused", name=clean, why=why)
+            return None
+        if cleaned != clean:
+            turn_ledger.note("clerk", "clerk_holding_name_cleaned", name=clean, to=cleaned, why=why)
+            clean = cleaned
+            row = holding_row(conn, owner_kind, owner_id, clean)
     if row is None:
         if delta <= 0:
             return None
@@ -945,6 +1013,29 @@ def _settle_offer(conn: sqlite3.Connection, offer_id: int, price: int, turn: int
     return trade.mark_settled(conn, offer_id, turn=turn)
 
 
+_WEAR_CUE_RE = re.compile(r"\b(?:put(?:ting)?|pull(?:ing)?|slip(?:ping)?|strap(?:ping)?|buckl(?:e|ing))\b[^.;!?]{0,60}?\bon\b"
+                          r"|\b(?:wear|wearing|don|donning)\b", re.I)
+
+
+def _equip_worn(conn: sqlite3.Connection, item: dict[str, Any]) -> str:
+    """Put a held thing on its body slot (put on / wear, staged-full3 2026-11-22 items T17): the slot is the engine's
+    own (app.gear by name, then item type); a thing with no body slot is only used. Returns the slot code or ""."""
+    from app.world import _apply_equipment_changes, _default_equip_slot_for_item
+
+    row = _held_row(conn, item)
+    if row is None:
+        return ""
+    keys = row.keys() if hasattr(row, "keys") else []
+    item_type = str(row["item_type"] or "") if "item_type" in keys else ""
+    slot = _default_equip_slot_for_item(str(row["name"] or ""), item_type)
+    if not slot:
+        turn_ledger.note("clerk", "clerk_wear_no_slot", item=str(row["name"] or ""))
+        return ""
+    _apply_equipment_changes(conn, [{"item_code": str(row["code"] or "") or str(row["name"] or ""), "slot_code": slot,
+                                     "slot_name": slot}])
+    return slot
+
+
 def apply(conn: sqlite3.Connection, request: dict[str, Any], *, turn: int) -> dict[str, Any]:
     """Check, then move purse, inventory, holdings and the offer; the engine's writers do the writing.
 
@@ -985,6 +1076,11 @@ def apply(conn: sqlite3.Connection, request: dict[str, Any], *, turn: int) -> di
     elif act == "use":
         applied["used"] = {"name": name, "qty": qty}
         line = f"Used {name}."
+        if _WEAR_CUE_RE.search(str(req.get("evidence") or "")):
+            slot = _equip_worn(conn, item or {"name": name})
+            if slot:
+                applied["equipped"] = {"name": name, "slot": slot}
+                line = f"Put on {name}."
     elif act == "consume":
         applied["inventory"].append(_move_inventory(conn, name, -qty, "consumed"))
         applied["used"] = {"name": name, "qty": qty, "consumed": True}
@@ -1232,6 +1328,39 @@ def _asking_price(conn: sqlite3.Connection, name: str, qty: int, cset: dict[str,
     return 0, "none"
 
 
+STOCK_QUOTED = "they quoted a price for it"
+# Words in a person's role or their place's name that say they trade in goods (sorting a seller, not an item list).
+# A bare "keeper" is left out: a gate or lighthouse keeper sells nothing (test_clerk_stage1_ops T03).
+_TRADE_WORDS_RE = re.compile(
+    r"\b(?:shop|shopkeeper|store|storekeeper|merchant|trader|vendor|seller|peddler|pedlar|hawker|stall|stallholder|"
+    r"market|bakery|baker|smithy|smith|blacksmith|forge|tailor|chandler|chandlery|grocer|apothecary|herbalist|"
+    r"butcher|innkeeper|tavern|inn|alehouse|\w*monger|outfitter|provisioner|quartermaster|dealer|fletcher|"
+    r"cobbler|cooper|tanner|weaver|potter|brewer|emporium|general\s+goods|trading\s+post|mill|miller)\b", re.I)
+
+
+def stock_plausible(conn: sqlite3.Connection, npc_id: int, name: str, here: int) -> str | None:
+    """Why this seller plausibly has the thing to sell when no holding says so, else None: they quoted a price for
+    it (price_ledger with their id), or their role or the place they stand in names a trade."""
+    try:
+        for row in conn.execute("SELECT item_name FROM price_ledger WHERE npc_id = ? ORDER BY id DESC LIMIT 20",
+                                (_int(npc_id),)).fetchall():
+            if _name_matches(name, str(row[0] or "")) or _name_matches(str(row[0] or ""), name):
+                return STOCK_QUOTED
+    except sqlite3.Error:
+        pass
+    try:
+        row = conn.execute("SELECT role FROM npcs WHERE id = ?", (_int(npc_id),)).fetchone()
+        if row is not None and _TRADE_WORDS_RE.search(str(row[0] or "")):
+            return "their trade"
+        if here:
+            place = conn.execute("SELECT name FROM locations WHERE id = ?", (_int(here),)).fetchone()
+            if place is not None and _TRADE_WORDS_RE.search(str(place[0] or "")):
+                return "their shop"
+    except sqlite3.Error:
+        pass
+    return None
+
+
 def propose_price(
     conn: sqlite3.Connection,
     request: dict[str, Any],
@@ -1299,6 +1428,20 @@ def propose_price(
     if act == "buy":
         found = seller_stock(conn, other["id"], name, here)
         stock = found[2] if found else None
+        plausible = stock_plausible(conn, other["id"], name, here) if stock is None and not stock_denied else None
+        if plausible and plausible != STOCK_QUOTED and holdings_of(conn, "npc", other["id"]):
+            # Their stock is on record and this is not in it: only their own quote says otherwise.
+            plausible = None
+        if plausible and plausible != STOCK_QUOTED and _held_row(conn, {"name": name}) is not None:
+            # The player carries this thing: the line is more likely about their own (test_clerk_trade T40, the
+            # board the player sells), so the seller's stock is not assumed.
+            plausible = None
+        if plausible:
+            # A seller who priced this thing, or one whose trade or shop it is, has it to sell: the stock is filed
+            # and the stated sum weighed against the asking price, instead of "the answer is hers" with nothing
+            # settled while the prose showed the sale (staged-full3 2026-11-22, magic T10, skills T7, persist T3).
+            stock = hold(conn, "npc", other["id"], name, qty, turn)
+            turn_ledger.note("clerk", "clerk_stock_assumed", item=name, seller=other["id"], why=plausible)
         if stock is None or _int(stock["qty"]) < qty:
             facts["item"] = {"name": name, "code": "", "held": _int(stock["qty"]) if stock else 0}
             if stock is None and not stock_denied and not holdings_of(conn, "npc", other["id"]):

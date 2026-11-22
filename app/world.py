@@ -11706,6 +11706,10 @@ def _leaves_something_else(here_row: Any, player_input: str) -> bool:
     return True
 
 
+_CLERK_TRADE_NOTE_RE = re.compile(
+    r"^\W*(?:(?:you|the\s+player|player|i)\s+(?:have\s+|has\s+|had\s+)?)?"
+    r"(?:bought|buys|purchased|purchases|sold|sells|paid|pays|traded|trades|bartered|took|takes|picked\s+up|"
+    r"received|receives|gave|gives|handed|hands)\b", re.I)
 _MODEL_NOTE_KINDS = frozenset({"fact", "event", "note", "memory", "rumor", "rumour", "lore", "clue", "observation", ""})
 _PLAYER_DEED_NOTE_RE = re.compile(r"^\W*(?:you|the\s+player)\s+(?:have\s+|has\s+|had\s+)?(?P<verb>[a-z]+)\b", re.I)
 _NOT_A_DEED = frozenset({"are", "were", "was", "is", "seem", "seemed", "feel", "felt", "know", "knew", "owe", "owed",
@@ -20004,8 +20008,20 @@ def _apply_inventory(conn, changes: list[dict[str, Any]]) -> None:
         bare = _ITEM_ARTICLE_RE.sub("", name).strip()
         if len(bare) >= 2:
             name = bare
-        change = {**change, "name": name}
         delta = int(change.get("quantity_delta") or 0)
+        if delta > 0 and _inventory_row_named(conn, name) is None:
+            # A new row's name is cleaned where it is filed (staged-full3 2026-11-22: "small loaf elias lacey",
+            # "item's name small belt knife", a bun filed as "round"); a row already held keeps its own name.
+            from app.clerk import clean_item_name
+
+            cleaned, why = clean_item_name(conn, name)
+            if not cleaned:
+                turn_ledger.note("inventory", "item_name_refused", name=name, why=why)
+                continue
+            if cleaned != name:
+                turn_ledger.note("inventory", "item_name_cleaned", name=name, to=cleaned, why=why)
+                name = cleaned
+        change = {**change, "name": name}
         description = str(change.get("description") or "")[:700]
         has_weight = "weight" in change
         has_slot_size = "slot_size" in change
@@ -28041,6 +28057,8 @@ def apply_turn(
         # What the clerk already moved before the draft (docs/Clerk.md stage 2, on mode
         # only): the coin and item readers below leave that sum and those things alone.
         clerk_done = result.get("clerk_applied") if isinstance(result.get("clerk_applied"), dict) else {}
+        # Read once here: result["_clerk"] is popped before the journal is written.
+        clerk_mode_on = isinstance(result.get("_clerk"), dict) and result["_clerk"].get("mode") == "on"
         # A price or payment the prose names is the gold that moves; it is
         # marked server-authored so the band roller below leaves it (#69).
         try:
@@ -28354,9 +28372,20 @@ def apply_turn(
         proposed_gains = _gain_names(result.get("inventory_changes"))
         # Inventory fidelity: strip hallucinated gains not grounded in narration/existing stack
         inv_rejected: list[dict[str, Any]] = []
+        raw_inv_changes = result.get("inventory_changes") or []
+        items_on = _play_system_enabled(conn, "items_enabled", True)
+        if not items_on and isinstance(raw_inv_changes, list):
+            # Items off: the item readers do not run (staged-full3 2026-11-22, fighting T8/T15/T17/T25/T42 read
+            # "punch" and "Merchant 3's money" as gains). Coin stays, for the purse's own settling.
+            kept_coin = [c for c in raw_inv_changes if isinstance(c, dict) and _coin_name_match(str(c.get("name") or ""))]
+            if len(kept_coin) != len(raw_inv_changes):
+                turn_ledger.note("inventory", "items_off_reader_skipped",
+                                 dropped=[str((c or {}).get("name") or "")[:80] for c in raw_inv_changes
+                                          if isinstance(c, dict) and c not in kept_coin][:8])
+            raw_inv_changes = kept_coin
         inv_changes = _filter_inventory_changes(
             conn,
-            result.get("inventory_changes") or [],
+            raw_inv_changes,
             narration=narration,
             player_input=player_input,
             input_kind=input_kind,
@@ -28367,7 +28396,7 @@ def apply_turn(
         )
         # The player asked to take it and the prose shows it taken, but the
         # draft wrote no GRANT: the state follows them (8B #55).
-        if input_kind == "player":
+        if input_kind == "player" and items_on:
             try:
                 if clerk_done.get("decided_acts") or clerk_done.get("read_acts"):
                     # The clerk read this line's takes, buys and gives and decided them: the prose take reader
@@ -28380,9 +28409,15 @@ def apply_turn(
             except Exception:
                 pass
             try:
+                clerk_on = (result.get("_clerk") or {}).get("mode") == "on" if isinstance(result.get("_clerk"), dict) else False
                 if clerk_done.get("items") or clerk_done.get("decided_items"):
                     turn_ledger.note("clerk", "clerk_already_applied", reader="_remove_shown_gives",
                                      items=clerk_done.get("items") or clerk_done.get("decided_items"))
+                elif clerk_on:
+                    # With the clerk on, its forms are the only thing that moves the player's own things: the old
+                    # give reader read "put my linen shirt back on" and "drop the horseshoe nail" as gives
+                    # (staged-full3 2026-11-22, skills T19, items T35).
+                    turn_ledger.note("clerk", "clerk_on_give_reader_skipped", reader="_remove_shown_gives")
                 else:
                     inv_changes = _remove_shown_gives(conn, inv_changes, narration, player_input)
             except Exception:
@@ -29393,6 +29428,12 @@ def apply_turn(
             # by this check (8B run 152g, T1).
             if filed_as in _MODEL_NOTE_KINDS and _note_claims_unasked_player_act(str(entry.get("content") or ""), player_input):
                 turn_ledger.note("journal", "player_act_note_dropped", kind=filed_as, content=str(entry.get("content") or "")[:200])
+                continue
+            # With the clerk on, the clerk's own journal line is the record of every buy, sale, pay and take; the
+            # model's note of one is not (staged-full3 2026-11-22, magic T10: "Bought a bread from Alditha
+            # Moorcroft for 2 copper." was filed for a buy the clerk never settled).
+            if clerk_mode_on and _CLERK_TRADE_NOTE_RE.search(str(entry.get("content") or "")):
+                turn_ledger.note("journal", "clerk_trade_note_dropped", kind=filed_as, content=str(entry.get("content") or "")[:200])
                 continue
             conn.execute(
                 "INSERT INTO journal (turn, kind, content) VALUES (?, ?, ?)",
@@ -30533,8 +30574,14 @@ def _clerk_reconcile_take(conn, req: dict[str, Any], context: dict[str, Any], as
         owner_kind, owner_id = "npc", int(npc["id"])
     if clerk.holding_row(conn, owner_kind, owner_id, name) is not None:
         return None
-    shown = clerk_scene.shown_before(_clerk_last_narration(context), name)
+    before = _clerk_last_narration(context)
+    shown = clerk_scene.shown_before(before, name)
     if not shown:
+        return None
+    if owner_kind == "place" and all(clerk_scene.own_gear_sentence(s, before) for s in shown.get("sentences") or [""]):
+        # The previous scene listed the player's own things: never the place's holding (staged-full3 2026-11-22,
+        # items T9 filed the pack listing's "small loaf" at the bakery and granted a second loaf).
+        turn_ledger.note("clerk", "clerk_take_own_gear_listing", item=name, sentence=str((shown.get("sentences") or [""])[0])[:300])
         return None
     reply = _ask(ask, report, "clerk_take_shown", clerk_scene.shown_ask_text(name, shown["passage"], shown.get("phrase") or ""))
     answer = yes_no(reply)
