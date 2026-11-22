@@ -110,6 +110,18 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   ALTER TABLE (a SQLite authorizer on the init connection; db.backup_save keeps the newest three) (TODO g13).
 - user_store._read_secrets asks is_file before reading, so a missing secrets.bin is no longer a swallowed error on
   every settings read (TODO g21).
+- Fifth full staged 8B run (docs/showcase/hermes-staged-full5-findings-2026-11-23.md) and its fixes
+  (tests/test_staged_full5_*_2026_11_23.py): head nouns must agree (clerk._heads_agree), unnamed hand-overs
+  (clerk_scene._HANDED_OVER_RE, world._clerk_take_already_given), pointed-at quotes
+  (clerk_scene._presented_thing), clerk_read.pitch_name, part-eaten is a use, quantity 0 hidden, answers shown
+  (clerk_line._show_answer); the offer check asks who does the task (quest_offers.build_check_prompt,
+  player_does_it), hand-in bound by reference (`_bound: "hand_in"`), quest_parser asks_a_price,
+  world._note_against_save; every move rule behind world._hold_unasked_move, slot words no places
+  (is_plausible_place_name), whereabouts.leave_behind_on_open_ground (setting open_ground_tiles),
+  world.forced_event_replaces_turn, tile_world.town_bearings; damage band dropped with fighting off
+  (world.resolve_turn_bands), profile before damage (_apply_deterministic_combat), loose OPS header
+  (turn_dsl.split_nar_ops), prose_state._ROLE_LETTER_CODE_RE, unnamed.file_figures `focus`,
+  narration_pipeline.player_acts_given_back.
 - Fourth full staged 8B run (docs/showcase/hermes-staged-full4-findings-2026-11-23.md) and its fixes
   (tests/test_staged_full4_*_2026_11_23.py): no item move without a Clerk act
   (world._drop_item_moves_no_clerk_act, note clerk_item_not_settled), asked-for hand-overs taken
