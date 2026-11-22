@@ -951,9 +951,11 @@ def enter_town(conn, chart: dict[str, Any], came_from: tuple[int, int] | None, *
     settle = settlement_row(conn, city, create=True)
     if move_location and settle:
         here = _current_location(conn)
+        # A place filed under this town (the start place, file_untied_here)
+        # stays too: the marker came into the town that place is in.
         stays = here is not None and (
             int(here.get("id") or 0) == settle
-            or (str(here.get("city_id") or "") == str(city.get("id") or "") and not str(here.get("plot_id") or ""))
+            or (_location_in_city(conn, city) and not str(here.get("plot_id") or ""))
         )
         if not stays:
             conn.execute("UPDATE player SET current_location_id = ? WHERE id = 1", (settle,))
@@ -1008,11 +1010,113 @@ def arrive_at_plot(conn, plot_ref: str, *, turn: int = 0) -> dict[str, Any] | No
     return new_pos
 
 
-def _location_in_city(conn, city: dict[str, Any]) -> bool:
-    """The player's location row is this city: its own row, one of its plots, or a place filed under it."""
+def _untied_row(here: dict[str, Any] | None) -> bool:
+    """A place filed under no town and no parent: the opening's start place ("Twin Banner Square").
+
+    staged run 2026-11-22, factions T13 and magic T13: the game began on a town
+    cell at such a row, so a walk out of the town left the save there (the
+    follow-out rule asked whether the row was in the town, and it was in none).
+    The engine's "Outside <town>" rows are not this: they are the outside.
+    """
+    if not here:
+        return False
+    from app import where_ended
+
+    return (
+        not int(here.get("parent_id") or 0)
+        and not str(here.get("city_id") or "")
+        and not str(here.get("plot_id") or "")
+        and not str(here.get("settlement_size") or "")
+        and not str(here.get("kind") or "")
+        and not str(here.get("name") or "").startswith(where_ended.OUTSIDE_PREFIX)
+    )
+
+
+def file_untied_here(conn, city: dict[str, Any]) -> int:
+    """File the player's untied place under the town whose cell they stand on. Returns the row id, or 0.
+
+    One record of where the player is: the opening put the marker in the town
+    and the place in no town (staged run 2026-11-22, map T19 and factions T17:
+    "#L1" from outside walked the marker through the town, or left it outside,
+    because nothing tied the start place to its town).
+    """
+    here = _current_location(conn)
+    if not _untied_row(here):
+        return 0
+    settle = settlement_row(conn, city, create=True)
+    if not settle or int(here.get("id") or 0) == settle:
+        return 0
+    conn.execute("UPDATE locations SET parent_id = ? WHERE id = ?", (settle, int(here["id"])))
+    turn_ledger.note("town", "start_place_filed_in_town", place=str(here.get("name") or ""),
+                     town=str(city.get("name") or ""))
+    return int(here["id"])
+
+
+def outside_distance(conn, place: dict[str, Any] | None, chart: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """How far the marker stands from the town an "Outside <town>" place is outside of. None otherwise.
+
+    The row keeps one name however far the player walks (staged run 2026-11-22,
+    map T8: two steps out, the prose still stood at the town's edge). This is
+    the engine's fact for the place data: {"town", "cells", "lies"} with
+    ``lies`` the compass way back to the town.
+    """
+    from app import where_ended
+    from app.tile_world import heading_name
+
+    name = str((place or {}).get("name") or "")
+    if not name.startswith(where_ended.OUTSIDE_PREFIX):
+        return None
+    town_name = name[len(where_ended.OUTSIDE_PREFIX):].strip()
+    chart = chart if chart is not None else world_chart(conn)
+    if chart is None or not town_name:
+        return None
+    row = conn.execute(
+        "SELECT city_id FROM locations WHERE COALESCE(city_id, '') != '' AND COALESCE(plot_id, '') = '' "
+        "AND COALESCE(parent_id, 0) = 0 AND name = ? COLLATE NOCASE ORDER BY id LIMIT 1",
+        (town_name,),
+    ).fetchone()
+    city = city_by_id(chart, str(row["city_id"])) if row is not None else None
+    if city is None:
+        city = next((c for c in chart.get("cities") or [] if isinstance(c, dict)
+                     and str(c.get("name") or "").strip().lower() == town_name.lower()), None)
+    cells = list(tg._city_cells(city)) if city else []
+    if not cells:
+        return None
+    px, py = player_cell(chart)
+    best = min(cells, key=lambda c: (max(abs(c[0] - px), abs(c[1] - py)), c))
+    cells_away = max(abs(best[0] - px), abs(best[1] - py))
+    return {"town": town_name, "cells": cells_away, "lies": heading_name(best[0] - px, best[1] - py) or "here"}
+
+
+def city_of_place(conn, chart: dict[str, Any] | None, location_id: int) -> dict[str, Any] | None:
+    """The plotted town a place row stands in: its own city_id, or a parent's. None outside every town."""
+    if chart is None or not location_id:
+        return None
+    seen: set[int] = set()
+    current = int(location_id)
+    while current and current not in seen:
+        seen.add(current)
+        row = conn.execute("SELECT parent_id, city_id FROM locations WHERE id = ?", (current,)).fetchone()
+        if row is None:
+            return None
+        city_id = str(row["city_id"] or "")
+        if city_id:
+            return city_by_id(chart, city_id)
+        current = int(row["parent_id"] or 0)
+    return None
+
+
+def _location_in_city(conn, city: dict[str, Any], *, stood_here: bool = False) -> bool:
+    """The player's location row is this city: its own row, one of its plots, or a place filed under it.
+
+    ``stood_here``: the town position was in this city, so a row filed under no
+    town at all (_untied_row) was this city's too.
+    """
     here = _current_location(conn)
     if here is None:
         return False
+    if stood_here and _untied_row(here):
+        return True
     city_id = str(city.get("id") or "")
     if str(here.get("city_id") or "") == city_id:
         return True
@@ -1076,7 +1180,7 @@ def sync_after_world_move(conn, chart: dict[str, Any] | None, came_from: tuple[i
                 # The location follows the marker out (staged run 2026-11-18,
                 # map cmd_02/cmd_03: steps out by the map left the save in town).
                 city = city_by_id(chart, str(pos.get("city_id") or ""))
-                code = outside_code(conn, city) if city is not None and _location_in_city(conn, city) else ""
+                code = outside_code(conn, city) if city is not None and _location_in_city(conn, city, stood_here=True) else ""
                 if code:
                     conn.execute(
                         "UPDATE player SET current_location_id = (SELECT id FROM locations WHERE code = ?) WHERE id = 1",
@@ -2446,6 +2550,18 @@ def resolve_town_movement(conn, result: dict[str, Any], player_input: str, *, in
     plan = town_turn.get("plan")
     explicit_name = str(player_patch.get("move_to_location") or "").strip()
     explicit_code = str(player_patch.get("move_to_location_code") or "").strip()
+    coded = re.search(r"\[\[\s*(L\d+)\s*\]\]", explicit_name)
+    if coded and not explicit_code:
+        # "MOVE: Stookworth [[L2]]" names the place by its code (staged run
+        # 2026-11-22, skills T18: read as a near spelling, the rest line entered
+        # Stookworth Well, a building the prose only said was two minutes away).
+        known = conn.execute("SELECT code, name FROM locations WHERE code = ? COLLATE NOCASE",
+                             (coded.group(1).upper(),)).fetchone()
+        if known is not None:
+            explicit_code = str(known["code"])
+            explicit_name = str(known["name"] or "")
+            player_patch["move_to_location_code"] = explicit_code
+            player_patch["move_to_location"] = explicit_name or None
 
     def clear_moves() -> None:
         for key in _BUILDING_MOVE_KEYS:
@@ -2772,6 +2888,9 @@ def apply_town_turn(conn, town_turn: dict[str, Any] | None, result: dict[str, An
             tg.record_seen(conn, str(chart.get("id") or ""), int(pos["cx"]), int(pos["cy"]), int(town["side"]),
                            road_tiles=sorted(roads), plot_ns=sorted(read), turn=turn)
         settlement_row(conn, city, create=True)
+        if int(turn or 0) <= 1:
+            # The opening stands the player in this town: the start place is in it.
+            file_untied_here(conn, city)
         report["placed"] = {k: pos.get(k) for k in ("cx", "cy", "fx", "fy", "plot")}
     elif str((get_position(conn) or {}).get("inside") or "") != str(pos.get("inside") or ""):
         write_position(conn, pos)  # the building row it named is gone (a rewind, a load)
@@ -2841,7 +2960,7 @@ def apply_town_turn(conn, town_turn: dict[str, Any] | None, result: dict[str, An
         # and the marker agree (staged run 2026-11-18, factions T11-T18: the
         # cell was forest and the save stayed in the town). story_walk_skips
         # sees "left" and keeps the story walk from heading back in (#71).
-        out_code = outside_code(conn, city) if _location_in_city(conn, city) or pos.get("inside") else ""
+        out_code = outside_code(conn, city) if _location_in_city(conn, city, stood_here=True) or pos.get("inside") else ""
         if out_code:
             player_patch["move_to_location_code"] = out_code
             report["outside"] = out_code

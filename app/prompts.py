@@ -846,6 +846,10 @@ def _place_view(context: dict[str, Any]) -> dict[str, Any] | None:
         place["name"] = name
     if code:
         place["code"] = code
+    # Outside a town: how far it is, from the marker (world.get_state, map T8).
+    away = current.get("from_town")
+    if isinstance(away, dict) and away.get("town"):
+        place["from_town"] = {k: away.get(k) for k in ("town", "cells", "lies")}
     # Inside a venue: what it is and who keeps it. Around it: the doors here, so
     # a shop already on record is walked back into rather than reinvented.
     if current.get("inside_venue"):

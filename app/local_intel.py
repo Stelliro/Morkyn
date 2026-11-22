@@ -340,6 +340,14 @@ def _iter_city_cells(world: dict[str, Any]):
                 yield city, cell
 
 
+def _city_at(world: dict[str, Any], x: int, y: int) -> dict[str, Any] | None:
+    """The city one of whose cells is (x, y), or None."""
+    for city, cell in _iter_city_cells(world):
+        if int(cell.get("x") or 0) == int(x) and int(cell.get("y") or 0) == int(y):
+            return city
+    return None
+
+
 def _anchor_target(cell: dict[str, Any], district: dict[str, Any]) -> dict[str, Any]:
     anchor = district.get("anchor") or [0, 0]
     return {
@@ -451,6 +459,8 @@ def _wording(
     label: str,
     name: str,
     compass: str,
+    elsewhere: str = "",
+    in_town: bool = False,
 ) -> str:
     if not told:
         return ""
@@ -459,6 +469,9 @@ def _wording(
             return "A quiet stall in this part of town deals in that. It does not keep a sign."
         return f"A quiet stall {compass} of here deals in that. It does not keep a sign."
     place = str(name or label or "that ward")
+    if elsewhere and compass != "here" and not forbidden:
+        tail = ", not in this town" if in_town else ""
+        return f"The nearest {_good_phrase(good)} is in {elsewhere}, {compass} of here{tail}."
     if specificity == "area" or good in {"guild", "notice", "black_market"}:
         if good == "guild":
             noun = "guild hall"
@@ -591,6 +604,15 @@ def resolve_direction(
     precise = bool(told_ok and spec["specificity"] == "closest" and near and not forbidden)
     label = str((chosen or {}).get("label") or good)
     name = str((chosen or {}).get("district_name") or label)
+    # A place in another town is named by that town (staged run 2026-11-22,
+    # factions T5: "around the middle of Guild hall" for a hall 1941 cells
+    # away was told as "the middle of town", and the marker went 1941 away).
+    elsewhere = ""
+    home_city = _city_at(world, px, py)
+    if chosen is not None:
+        target_city = _city_at(world, true_x, true_y)
+        if target_city is not None and target_city is not home_city:
+            elsewhere = str(target_city.get("name") or "")
     compass = compass_word(told_x - px, told_y - py) if chosen else ""
     hint = {
         "told": told_ok,
@@ -624,7 +646,11 @@ def resolve_direction(
         label=label,
         name=name,
         compass=compass,
+        elsewhere=elsewhere,
+        in_town=home_city is not None,
     )
+    if elsewhere:
+        hint["town"] = elsewhere
     return hint
 
 

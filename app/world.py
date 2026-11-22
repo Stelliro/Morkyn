@@ -4916,6 +4916,16 @@ def get_state(include_hidden: bool = False) -> dict[str, Any]:
             else:
                 current_location["inside_venue"] = False
                 current_location["settlement_size"] = settlement_size_for(conn, current_location)
+                # How far out an "Outside <town>" place is right now: the row's
+                # name never changes with distance (staged run 2026-11-22, map T8).
+                try:
+                    from app.town_moves import outside_distance
+
+                    away = outside_distance(conn, current_location)
+                    if away:
+                        current_location["from_town"] = away
+                except Exception:
+                    pass
 
         context_window = context_window_tokens()
         latest_budget = max((int(log.get("estimated_tokens") or 0) for log in model_logs[:2]), default=0)
@@ -24478,6 +24488,97 @@ def _map_is_locked(conn) -> bool:
     return _flag("movement_locked") or _flag("map_blank")
 
 
+# How far (world cells) the marker is brought into a town the turn's place
+# settled on: three turns' walk. The movement rules already decided the player
+# arrived there; farther than this the place and the marker are left to the
+# journey rules and the ledger says so.
+TOWN_ARRIVE_REACH = 12
+
+
+def _story_walk_exhausted(conn, chart: dict[str, Any], steps: int = 1) -> dict[str, Any] | None:
+    """The map button's energy gate for a story walk, or None when it may go.
+
+    One gate for both ways of travelling (staged run 2026-11-22, map T13: the
+    button refused a step at 0 energy and the typed line walked four cells the
+    same turn). The same preview the button's one step makes, with the same
+    hard-block setting: a walk goes when a step could. A story walk spends
+    nothing here.
+    """
+    try:
+        from app.player_resources import preview_travel_spend
+        from app.tile_world import _cell_at, walk_minutes_for_step
+
+        px, py = int((chart.get("player") or {}).get("x") or 0), int((chart.get("player") or {}).get("y") or 0)
+        try:
+            cell = _cell_at(chart, px, py) or {}
+        except Exception:
+            cell = {}
+        minutes = walk_minutes_for_step(cell, cell) * max(1, int(steps or 1))
+        opts = _settings(conn).get("playthrough_options")
+        preview = preview_travel_spend(
+            conn,
+            terrain=str(cell.get("state") or ""),
+            minutes=minutes,
+            options=opts if isinstance(opts, dict) else None,
+        )
+    except Exception:
+        return None
+    if preview.get("blocked"):
+        return {"reasons": list(preview.get("reasons") or ["insufficient_energy"]), "minutes": minutes}
+    return None
+
+
+def _undo_place_change(conn, origin: dict[str, Any] | None, why: str) -> None:
+    """The walk did not happen, so neither did the arrival: the place goes back to where the turn began."""
+    if not origin or not int(origin.get("id") or 0):
+        return
+    here = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+    if here is None or int(here["current_location_id"] or 0) == int(origin["id"]):
+        return
+    conn.execute("UPDATE player SET current_location_id = ? WHERE id = 1", (int(origin["id"]),))
+    turn_ledger.note("movement", "place_change_undone", why=why, back_to=str(origin.get("name") or ""))
+
+
+def _into_town_of_place(conn, chart: dict[str, Any], dest_id: int, start: tuple[int, int]) -> dict[str, Any] | None:
+    """The marker follows a place change into a town (staged run 2026-11-22, map T13/T19, factions T17).
+
+    When the turn's place is a town or a place in one, the marker goes onto
+    that town's nearest cell and town_position is set at the edge the player
+    came in by. None when the place is in no town or the marker is already in
+    it; a report otherwise.
+    """
+    from app import town_grid as tg
+    from app.tile_world import heading_name
+    from app.town_moves import _set_marker, city_of_place, sync_after_world_move
+
+    city = city_of_place(conn, chart, dest_id)
+    if city is None:
+        return None
+    cells = list(tg._city_cells(city))
+    if not cells or tuple(start) in cells:
+        return None
+    best = min(cells, key=lambda c: (max(abs(c[0] - start[0]), abs(c[1] - start[1])), c))
+    distance = max(abs(best[0] - start[0]), abs(best[1] - start[1]))
+    if distance > TOWN_ARRIVE_REACH:
+        turn_ledger.note("movement", "town_out_of_reach", town=str(city.get("name") or ""), cells=distance)
+        return {"status": "far", "steps_taken": 0, "reason": "town_out_of_reach", "distance": distance}
+    blocked = _story_walk_exhausted(conn, chart)
+    if blocked:
+        return {"status": "exhausted", "steps_taken": 0, "reason": "too_exhausted", **blocked}
+    _set_marker(conn, chart, best[0], best[1])
+    town = sync_after_world_move(conn, chart, tuple(start), move_location=True, turn=_turn_value(conn))
+    return {
+        "status": "walked",
+        "reason": "into_town",
+        "steps_taken": distance,
+        "direction": heading_name(best[0] - start[0], best[1] - start[1]),
+        "from": list(start),
+        "to": [best[0], best[1]],
+        "town": town,
+        "journal": f"Walked into {city.get('name') or 'town'} ({best[0]},{best[1]}).",
+    }
+
+
 def _apply_story_map_walk(
     conn,
     result: dict[str, Any],
@@ -24488,19 +24589,22 @@ def _apply_story_map_walk(
     """Step the tile token after the location row has already changed.
 
     Uses the open turn connection so the map write is part of the same save.
+    The place the turn settled on is the one decision about where the player
+    is; the marker follows it, and town_position and the place row follow the
+    marker (staged run 2026-11-22, map and movement family).
     """
     if _map_is_locked(conn):
         return {"status": "locked", "steps_taken": 0, "reason": "locked"}
     if not _play_system_enabled(conn, "map_travel_enabled", True):
         return {"status": "skipped", "steps_taken": 0, "reason": "off"}
-    from app.tile_world import _save_map_payload, apply_story_map_walk, get_map
+    from app.tile_world import _is_door, _save_map_payload, apply_story_map_walk, get_map, plan_story_walk
 
     chart = get_map(None, conn=conn)
     if not chart:
         return {"status": "no_map", "steps_taken": 0, "reason": "no_map"}
     # In a town the engine walks the roads; the world token stays on the town
     # cell (docs/TownGrid.md 5.1, R6).
-    from app.town_moves import story_walk_skips, sync_after_world_move
+    from app.town_moves import get_position, story_walk_skips, sync_after_world_move
 
     in_town = story_walk_skips(conn, movement_report, (movement_report or {}).get("town"))
     start = (int((chart.get("player") or {}).get("x") or 0), int((chart.get("player") or {}).get("y") or 0))
@@ -24514,8 +24618,21 @@ def _apply_story_map_walk(
         if parent:
             dest["parent_code"] = parent["code"]
             dest["parent_name"] = parent["name"]
-    report = apply_story_map_walk(
-        chart,
+    moved_place = bool(dest and origin and int(dest["id"]) != int(origin.get("id") or 0))
+    if (
+        not in_town
+        and moved_place
+        and str(chart.get("scale") or "") == "world"
+        and str(input_kind or "player") == "player"
+    ):
+        arrived = _into_town_of_place(conn, chart, int(dest["id"]), start)
+        if arrived is not None:
+            if arrived.get("status") == "exhausted":
+                turn_ledger.note("movement", "story_walk_too_exhausted", reasons=arrived.get("reasons"))
+                _undo_place_change(conn, origin, "too_exhausted")
+            if arrived.get("status") != "far":
+                return arrived
+    walk_args = dict(
         player_input=player_input,
         input_kind=input_kind,
         movement_report=movement_report if isinstance(movement_report, dict) else {},
@@ -24523,14 +24640,34 @@ def _apply_story_map_walk(
         origin=origin,
         dest=dest,
         travel=travel_intent(player_input) or str((movement_report or {}).get("status") or "") == "unresolved",
-        save=False,
         town=in_town,
     )
+    plan = plan_story_walk(chart, **walk_args)
+    if plan.get("action") == "skip" and plan.get("unasked"):
+        turn_ledger.note("movement", "map_walk_unasked", walk=plan.get("unasked"), why=plan.get("reason"))
+    if plan.get("action") == "fallback" and get_position(conn):
+        # No heading, no tile for the place, and the player stands in a town:
+        # the town rules own that move; a step toward some other town is not it.
+        turn_ledger.note("movement", "town_fallback_step_skipped", dest=str((dest or {}).get("name") or ""))
+        return {"status": "skipped", "steps_taken": 0, "reason": "town_fallback"}
+    if plan.get("action") != "skip":
+        blocked = _story_walk_exhausted(conn, chart)
+        if blocked:
+            turn_ledger.note("movement", "story_walk_too_exhausted", reasons=blocked.get("reasons"))
+            if moved_place and not _is_door(origin, dest):
+                _undo_place_change(conn, origin, "too_exhausted")
+            return {"status": "exhausted", "steps_taken": 0, "reason": "too_exhausted", **blocked}
+    report = apply_story_map_walk(chart, save=False, **walk_args)
     if report.get("status") in {"walked", "blocked"}:
         _save_map_payload(chart, conn=conn)
     if report.get("status") == "walked":
         try:
-            report["town"] = sync_after_world_move(conn, chart, start, move_location=False, turn=_turn_value(conn))
+            # The place row follows the marker into or out of a town when this
+            # turn did not settle on a place of its own (magic T13: a walk out
+            # left the save on the start place, people and fight included). A
+            # place the turn did settle on (a camp the walk ends at) stands.
+            report["town"] = sync_after_world_move(conn, chart, start, move_location=not moved_place,
+                                                   turn=_turn_value(conn))
         except Exception:
             pass
     return report

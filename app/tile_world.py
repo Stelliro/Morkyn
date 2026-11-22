@@ -3644,13 +3644,23 @@ def _is_door(origin: dict[str, Any] | None, dest: dict[str, Any] | None) -> bool
     return False
 
 
+_SPOKEN_RE = re.compile(r"\"[^\"]*\"|“[^”]*”")
+
+
+def own_words(player_input: str) -> str:
+    """The player's line without what they say aloud: a direction or a place in
+    quoted speech is talk, not a walk (staged run 2026-11-22, skills T20 and
+    map T20: "The east road was rough going" walked the marker four tiles east)."""
+    return _SPOKEN_RE.sub(" ", str(player_input or ""))
+
+
 def _direction_from_inputs(
     player_input: str,
     movement_report: dict[str, Any] | None,
     dest: dict[str, Any] | None,
 ) -> str:
     for text in (
-        player_input,
+        own_words(player_input),
         str((movement_report or {}).get("destination") or ""),
         str((dest or {}).get("name") or ""),
     ):
@@ -3690,16 +3700,13 @@ def plan_story_walk(
     """
     if town:
         return {"action": "skip", "reason": "town"}
+    # The draft's WALK is not a decision of its own (staged run 2026-11-22, map
+    # T10/T20, factions T15): the marker moves for a direction in the player's
+    # own unquoted words, or after the place this turn settled on. A WALK with
+    # neither is an offer the engine does not take ("map_walk_unasked").
     explicit = normalize_map_walk(map_walk)
-    if explicit:
-        return {
-            "action": "steps",
-            "direction": explicit["direction"],
-            "steps": explicit["steps"],
-            "reason": "explicit",
-        }
     if str(input_kind or "player") != "player":
-        return {"action": "skip", "reason": "not_player"}
+        return {"action": "skip", "reason": "not_player", "unasked": explicit or None}
     if _is_door(origin, dest) and not (travel and _hike_despite_door(player_input)):
         return {"action": "skip", "reason": "door"}
     report = movement_report if isinstance(movement_report, dict) else {}
@@ -3721,16 +3728,32 @@ def plan_story_walk(
             return {"action": "toward", "x": settlement[0], "y": settlement[1], "reason": "outdoor_anchor"}
         direction = _direction_from_inputs(player_input, report, dest)
         if direction:
-            return {"action": "steps", "direction": direction, "steps": STEP_BUDGET, "reason": "outdoor_direction"}
+            return {"action": "steps", "direction": direction, "steps": _steps_for(explicit, direction),
+                    "reason": "outdoor_direction"}
         # A known place the player named: the bearing the draft was given (playtest #33).
-        named = _anchor_named_in(map_data, player_input)
+        named = _anchor_named_in(map_data, own_words(player_input))
         if named is not None and (int(named["x"]), int(named["y"])) != (px, py):
             return {"action": "toward", "x": int(named["x"]), "y": int(named["y"]), "reason": "input_anchor"}
+        if explicit:
+            # The place change stands (the movement rules took it); the draft's
+            # heading is the way to a place the engine has no tile for yet.
+            return {"action": "steps", "direction": explicit["direction"], "steps": explicit["steps"],
+                    "reason": "explicit_with_move"}
         return {"action": "fallback", "reason": "outdoor_fallback"}
     direction = _direction_from_inputs(player_input, report, dest)
     if direction and (travel or status == "unresolved"):
-        return {"action": "steps", "direction": direction, "steps": STEP_BUDGET, "reason": "unresolved_direction"}
+        return {"action": "steps", "direction": direction, "steps": _steps_for(explicit, direction),
+                "reason": "unresolved_direction"}
+    if explicit:
+        return {"action": "skip", "reason": "map_walk_unasked", "unasked": explicit}
     return {"action": "skip", "reason": "no_step"}
+
+
+def _steps_for(explicit: dict[str, Any] | None, direction: str) -> int:
+    """The draft's step count when it walks the player's own way, else the budget."""
+    if explicit and explicit.get("direction") == direction:
+        return clamp_steps(explicit.get("steps"))
+    return STEP_BUDGET
 
 
 def _fallback_step(map_data: dict[str, Any]) -> dict[str, Any]:
@@ -3789,7 +3812,10 @@ def apply_story_map_walk(
         town=town,
     )
     if plan.get("action") == "skip":
-        return {"status": "skipped", "reason": plan.get("reason") or "no_step", "steps_taken": 0}
+        skipped = {"status": "skipped", "reason": plan.get("reason") or "no_step", "steps_taken": 0}
+        if plan.get("unasked"):
+            skipped["unasked"] = plan["unasked"]
+        return skipped
     start = _player_xy(map_data)
     if origin and not int(origin.get("parent_id") or 0):
         remember_place(

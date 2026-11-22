@@ -246,8 +246,11 @@ class MapWalkTests(unittest.TestCase):
             map_walk={"direction": "east", "steps": 99},
             movement_report={"status": "not_travel", "from": "L1"},
         )
-        self.assertEqual(explicit["action"], "steps")
-        self.assertEqual(explicit["steps"], 4)
+        # The draft's WALK on a turn the player did not take is not walked
+        # (staged run 2026-11-22, map and movement family): it is reported.
+        self.assertEqual(explicit["action"], "skip")
+        self.assertEqual(explicit["reason"], "not_player")
+        self.assertEqual(explicit["unasked"], {"direction": "east", "steps": 4})
 
     def test_outdoor_move_walks_toward_a_named_place_and_pins_both_ends(self):
         chart = _chart(settlements=_harrowford())
