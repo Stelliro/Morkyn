@@ -9,6 +9,7 @@ module — never by the model.
 """
 from __future__ import annotations
 
+import functools
 import re
 from typing import Any
 from urllib.parse import quote, unquote
@@ -54,6 +55,10 @@ QUEST_DONE_ACTIONS = ("accept", "step_done", "complete", "fail", "abandon")
 
 NAR_MARKERS = ("===NAR===", "===NARRATION===", "@NAR")
 OPS_MARKERS = ("===OPS===", "@OPS")
+# A line that is only "OPS" (or "OPERATIONS") between header or rule marks; see split_nar_ops.
+_LOOSE_OPS_HEADER_RE = re.compile(
+    r"^[ \t]*[=#*_~\-\[<>]*[ \t]*(?:OPS|OPERATIONS)[ \t]*[=#*_~\-\]<>:]*[ \t]*$", re.I | re.M
+)
 
 DSL_SYSTEM_PROMPT = """You are the local narrative engine for an endless RPG.
 
@@ -937,6 +942,15 @@ def split_nar_ops(text: str) -> tuple[str, str]:
         if idx >= 0 and (ops_idx < 0 or idx < ops_idx):
             ops_idx = idx
             ops_len = len(marker)
+    if ops_idx < 0:
+        # The section header in another dress: a line that is only the word OPS with markdown or
+        # rule marks around it ("##### OPS", "**OPS**", "--- OPS ---"). full5 skills T10: the
+        # whole op block (WALK, LOC_NEW, GOAL, JOURNAL ...) stayed in the stored prose.
+        found = _LOOSE_OPS_HEADER_RE.search(content[nar_idx + nar_len :] if nar_idx >= 0 else content)
+        if found:
+            base = nar_idx + nar_len if nar_idx >= 0 else 0
+            ops_idx = base + found.start()
+            ops_len = found.end() - found.start()
 
     if nar_idx >= 0 and ops_idx >= 0:
         if nar_idx < ops_idx:
@@ -1669,14 +1683,16 @@ def _apply_op(turn: dict[str, Any], entry: dict[str, Any]) -> None:
         name = args[0] if args else flags.get("NAME", "")
         if not name:
             _no_value(entry, "name")
-        if _CHECK_OUTCOME_NAME_RE.fullmatch(str(name).strip()):
+        if _CHECK_OUTCOME_NAME_RE.fullmatch(str(name).strip()) or _is_engine_words(name):
             # A check's outcome is no skill: 'SKILL: DELTA 0, "partial success"'
             # filed a skill called "Partial Success" (staged full4,
             # relationships T7). The check's own skill gain is the engine's.
+            # Nor is the op language's own word: 'SKILL: DELTA 0, band fresh' filed a skill
+            # called "Band" (full5 relationships T1).
             from app import turn_ledger
 
             turn_ledger.note("ops", "skill_name_is_an_outcome", name=str(name)[:40])
-            raise TurnDslError(f"SKILL name is a check outcome on line {entry['line']}")
+            raise TurnDslError(f"SKILL name is a check outcome or an op word on line {entry['line']}")
         delta_token = flags.get("DELTA")
         if delta_token in (None, "") and len(args) > 1:
             delta_token = args[1]
@@ -1868,12 +1884,33 @@ _NPC_ATTITUDES = frozenset({
     "afraid", "fearful", "nervous", "angry", "calm", "indifferent", "guarded", "kind", "rude",
 })
 _LOCATION_CODE_RE = re.compile(r"^\[?\[?L\d+\]?\]?$", re.I)
+# A place code inside a longer argument: "on the path [[L2]]", "at L3".
+_PLACE_PHRASE_CODE_RE = re.compile(r"\[\[(L\d+)\]\]|(?<![\w\[])(L\d+)(?![\w\]])")
 # A check's outcome words, never a skill's name ("partial success", "critical_failure").
 _CHECK_OUTCOME_NAME_RE = re.compile(
     r"(?:(?:critical|crit|partial|full|hard|soft|mixed|great|minor|major|total)[\s_-]+)?"
     r"(?:success(?:es|ful)?|failure|fail(?:ed)?|miss(?:ed)?|hit)",
     re.I,
 )
+
+
+@functools.lru_cache(maxsize=1)
+def _engine_words() -> frozenset[str]:
+    from app.rng import BAND_ALIASES, BANDS
+
+    words = {k.lower() for k in _FLAG_KEYS} | {k.lower() for keys in _OPCODE_FLAG_KEYS.values() for k in keys}
+    words |= {op.lower() for op in OPCODES} | set(BANDS) | {k for k in BAND_ALIASES if k}
+    # The amount syntax ("band small") and the resource bands the packet shows.
+    words |= {"band", "bands", "fresh", "tired", "heavy", "critical", "delta", "op", "ops"}
+    return frozenset(words)
+
+
+def _is_engine_words(name: Any) -> bool:
+    """True when every word of a name is a word of the op language (a field, an op, a band)."""
+    words = re.findall(r"[a-z]+", str(name or "").lower())
+    return bool(words) and all(w in _engine_words() for w in words)
+
+
 _SHORT_CODE_RE = re.compile(r"^\[?\[?[A-Z]{1,2}\d{0,3}\]?\]?$")
 # An entity code at the edge of a name slot (7B run 8, T0): NPC_NEW / TALK /
 # NPC_NOTE / CAST "L1 Linnet Eastlake" made a person called "L1 Linnet
@@ -1947,6 +1984,15 @@ def _classify_npc_args(args: list[str]) -> dict[str, str]:
             continue
         if _LOCATION_CODE_RE.match(token):
             out["location"] = out["location"] or token.strip("[]").upper()
+        elif _PLACE_PHRASE_CODE_RE.search(token) and words:
+            # Where they are, said as a phrase around a place code: NPC_NEW "Edmund Lightfoot",
+            # "familiar keeper", "on the path [[L2]]" stored the role "familiar keeper on the path
+            # [[L2]]" (full5 map T6). The phrase is no part of the job. Its code is not taken as the
+            # person's place either: "on the path [[L2]]" was a path outside L2, and a person met
+            # is filed where the player is (world._upsert_npc) when no plain location is given.
+            from app import turn_ledger
+
+            turn_ledger.note("ops", "npc_place_phrase_dropped", text=token[:80])
         elif token.lower() in _NPC_ATTITUDES:
             out["attitude"] = out["attitude"] or token.lower()
         elif _SHORT_CODE_RE.match(token) and not out["name"]:

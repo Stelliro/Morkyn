@@ -16338,6 +16338,14 @@ def _repair_role_name_drift(conn, text: str) -> tuple[str, list[dict[str, Any]]]
             # apposition, and a sentence word is no name.
             if re.match(r"['’]s\b", out[match.end():]) or given.split()[0].lower() in _NOT_A_DRIFT_NAME:
                 continue
+            # "Stunned, the toll warden stumbles backwards" (full5 magic T11): the role goes straight
+            # on into its own verb, so it is the clause's subject and the word before the comma is a
+            # fronted modifier, not their name. An apposition closes ("Edda, the miller, nods") or
+            # runs on with "of"/"from"/"who".
+            if rx is _NAME_THEN_ROLE_RE and re.match(
+                r"\s+(?!(?:of|from|at|in|on|who|whom|whose|and|or|with|here|there)\b)[a-z]", out[match.end():]
+            ):
+                continue
             holders = [person for person, job in roster if _role_matches(job, role.lower())]
             if len(holders) != 1:
                 continue
@@ -16928,7 +16936,8 @@ def _dead_row(row: Any) -> bool:
         return False
 
 
-def _bind_new_to_numbered(conn, npcs: list[Any], focus: Any) -> list[str]:
+def _bind_new_to_numbered(conn, npcs: list[Any], focus: Any, *, narration: str = "",
+                          addressed: Any = ()) -> list[str]:
     """A new person an op files in the trade of the still-numbered one this turn is about is that one, named.
 
     The player spoke to Gravedigger 1 @A and the op filed NPC_NEW "Avice
@@ -16936,9 +16945,16 @@ def _bind_new_to_numbered(conn, npcs: list[Any], focus: Any) -> list[str]:
     takes A's code (and _upsert_npc renames the row). Only someone this turn is
     about (the player's @code, the fight's foe), only one row of that kind,
     only a name no one holds. Returns the codes bound.
+
+    A name the person tells of themselves ("I'm Idony Lacey", "my name is ...") to the player who
+    addressed them is theirs whatever job the op gives: "May I ask your name?" to the opening's
+    Woman 1, she answers "I'm Idony Lacey", and the op filed a second row as a spice seller
+    (full5 relationships T1). ``addressed``: the people the player's line spoke to (by name or
+    kind, conversation_turn), counted beside ``focus`` for that telling only.
     """
     focus = {str(c).upper() for c in focus or () if str(c).strip()}
-    if not focus:
+    addressed = {str(c).upper() for c in addressed or () if str(c).strip()}
+    if not focus and not addressed:
         return []
     from app import unnamed
 
@@ -16958,13 +16974,39 @@ def _bind_new_to_numbered(conn, npcs: list[Any], focus: Any) -> list[str]:
             continue
         if conn.execute("SELECT 1 FROM npcs WHERE name = ? COLLATE NOCASE", (name,)).fetchone():
             continue
-        row = unnamed.addressed_numbered(conn, here_id, str(npc.get("role") or ""), focus - set(bound))
+        row = unnamed.addressed_numbered(conn, here_id, str(npc.get("role") or ""), focus - set(bound)) if focus else None
+        if row is None and narration and _name_self_told(narration, name):
+            spoken_to = [r for r in conn.execute(
+                "SELECT * FROM npcs WHERE location_id = ? AND COALESCE(died_turn, 0) = 0", (here_id,)
+            ).fetchall() if str(r["code"] or "").upper() in ((focus | addressed) - set(bound)) and unnamed.still_numbered(r)]
+            row = spoken_to[0] if len(spoken_to) == 1 else None
         if row is None:
             continue
         npc["code"] = str(row["code"] or "")
         bound.append(npc["code"].upper())
         turn_ledger.note("npc", "new_is_numbered_figure", name=name, code=npc["code"], was=str(row["name"] or ""))
     return bound
+
+
+def _name_self_told(narration: str, name: str) -> bool:
+    """The prose has someone tell this name as their own: inside their line ("I'm X", "my name is
+    X", "call me X") or as "introduces herself as X". A line tagged as the player's is not counted."""
+    if not str(name or "").strip():
+        return False
+    from app.narration_pipeline import _PLAYER_SPEECH_VERB_RE, quoted_spans, speech_units
+
+    esc = re.escape(name)
+    said = re.compile(rf"(?:\bI['’]m|\bI\s+am|\b[Mm]y\s+name\s+is|\b[Mm]y\s+name['’]s|\b[Nn]ame['’]s|\b[Cc]all\s+me)\s+{esc}\b")
+    flat = re.sub(r"\s+", " ", re.sub(r"\s*\[\[[^\]]*\]\]", "", str(narration or ""))).strip()
+    if re.search(rf"\bintroduc(?:es|ed)\s+(?:him|her|them)sel(?:f|ves)\s+as\s+{esc}\b", flat):
+        return True
+    for unit in speech_units(flat):
+        outside = re.sub(r'"[^"]*"|“[^”]*”', " ", unit)
+        if _PLAYER_SPEECH_VERB_RE.search(outside):
+            continue
+        if any(said.search(span) for span in quoted_spans(unit)):
+            return True
+    return False
 
 
 def _role_held_by_other_here(conn, role: str, existing: Any, location_id: Any) -> bool:
@@ -24134,9 +24176,19 @@ def _apply_deterministic_combat(conn, combat: dict[str, Any], turn: int) -> None
     row = conn.execute("SELECT id, name, health, max_health FROM npcs WHERE code = ?", (target_code,)).fetchone()
     if row is None:
         return
+    if int(row["max_health"] or 0) <= 0:
+        # A fight resolved on a row with no combat profile yet (full5 factions T18: the aimed check
+        # made the block for "Woman 1", the resolution read her derived 21 health, and the hit of 2
+        # was dropped here; the profile was written later in the turn at 21/21). The profile the
+        # resolution was derived from is written first, so the damage has health to come off.
+        _ensure_combat_profiles_here(conn, ids=[int(row["id"])])
+        row = conn.execute("SELECT id, name, health, max_health FROM npcs WHERE code = ?", (target_code,)).fetchone()
+        if row is None:
+            return
     max_health = max(0, int(row["max_health"] or 0))
     current_health = int(row["health"] if row["health"] is not None else max_health)
     if max_health <= 0:
+        turn_ledger.note("combat", "combat_damage_no_profile", code=target_code, damage=damage)
         return
     next_health = clamp(current_health - damage, 0, max_health)
     conn.execute("UPDATE npcs SET health = ? WHERE id = ?", (next_health, row["id"]))
@@ -25018,6 +25070,20 @@ def resolve_turn_bands(
             tag=f"{container}.{number_key}",
             allow_negative=signed,
         )
+        if (
+            number_key == "health_delta"
+            and value is not None
+            and _float(value, 0) < 0
+            and not _setup_flag_enabled(options, "fighting_enabled", True)
+        ):
+            # Fighting off (full5 relationships T10): the punch's attack check was dropped and no
+            # fight opened, yet the band die took 2 health. With fighting off no band die hurts the
+            # player; a server-authored injury (a failed climb) was kept above.
+            turn_ledger.note("resources", "damage_band_dropped_fighting_off", value=value,
+                             band=block.get(band_key))
+            block.pop(number_key, None)
+            block.pop(band_key, None)
+            continue
         if roll:
             rolls.append(roll)
         if number_key == "gold_delta":
@@ -28580,7 +28646,12 @@ def apply_turn(
         touched_npc_ids: set[int] = set()
         bound_npc_hints: dict[int, str] = {}
         try:
-            _bind_new_to_numbered(conn, collected_npcs, turn_focus)
+            conv_now = (prompt_context or {}).get("conversation_turn") if isinstance(prompt_context, dict) else None
+            addressed_now = (
+                {str(c).upper() for c in (conv_now.get("addressed") or []) if str(c).strip()}
+                if isinstance(conv_now, dict) and input_kind == "player" else set()
+            )
+            _bind_new_to_numbered(conn, collected_npcs, turn_focus, narration=narration, addressed=addressed_now)
         except Exception as exc:
             turn_ledger.note("npc", "numbered_bind_failed", error=f"{type(exc).__name__}: {exc}"[:160])
         for npc in collected_npcs:
@@ -28958,7 +29029,7 @@ def apply_turn(
                 from app import unnamed
 
                 numbered_now = unnamed.file_figures(conn, result, narration, loc_id_seed, int(max_npc_before or 0),
-                                                    turn=turn)
+                                                    turn=turn, focus=turn_focus)
                 if numbered_now:
                     seeded = list(seeded or []) + numbered_now
                 # A group the prose did not count was rolled, and the count written

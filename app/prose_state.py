@@ -1525,6 +1525,18 @@ _A_CODE_RE = re.compile(
 )
 
 
+# The same bare code after the person's role, where a name stands beside its noun: "The weaver C
+# watches the exchange" (full5 relationships T7). "the <one or two lower-case words> <code>" then a
+# verb, a possessive or a clause mark. Nouns that take a letter as a label ("gate B", "ward C",
+# "plan B", "the letter A") are not a role.
+_ROLE_LETTER_CODE_RE = re.compile(
+    r"\b((?:[Tt]he|[Tt]his|[Tt]hat)\s+(?:[a-z][a-z'’-]+\s+){0,1}"
+    r"(?!(?:letter|gate|ward|wing|block|row|plan|grade|class|type|rank|level|floor|room|cell|door|section|"
+    r"vitamin|column|line|note|key|option|exit|platform|bay|dock|pier|tier|unit|sector|zone|hall|stall)\s)"
+    r"[a-z][a-z'’-]+\s+)([A-HJ-Z])(?=['’]s\b|\s+[a-z]|\s*[,;])"
+)
+
+
 def _repair_letter_codes(text: str, known: dict[str, str], fixes: list[dict[str, Any]]) -> str:
     letters = {code for code in known if len(code) == 1}
     if not letters:
@@ -1539,7 +1551,15 @@ def _repair_letter_codes(text: str, known: dict[str, str], fixes: list[dict[str,
             found.append(code)
             return f"[[{code}]]"
 
+        def swap_role(m: re.Match[str]) -> str:
+            code = m.group(2)
+            if code not in letters:
+                return m.group(0)
+            found.append(code)
+            return f"{m.group(1)}[[{code}]]"
+
         piece = _LETTER_CODE_RE.sub(swap, pieces[index])
+        piece = _ROLE_LETTER_CODE_RE.sub(swap_role, piece)
         pieces[index] = _A_CODE_RE.sub(swap, piece)
     if found:
         fixes.append({"why": "bare_letter_code", "text": ", ".join(sorted(set(found)))})
@@ -1549,6 +1569,14 @@ def _repair_letter_codes(text: str, known: dict[str, str], fixes: list[dict[str,
 # The engine's clock-and-setting line pasted into the prose: "It's 09:51 in the morning on Day 1 of
 # frontier fantasy where hedge magic is an." (full3 magic T14). A clock time with a day number.
 _QUOTED_SPANS_RE = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”")
+# A markdown link: [words](address). The words stay.
+_MD_LINK_RE = re.compile(r"\[\s*((?:[^\[\]\n]|\[\[[A-Z][A-Z0-9]{0,4}\]\])+?)\s*\]\(\s*[^)\s]+\s*\)")
+# Markdown header marks at a line's start.
+_MD_HEADER_RE = re.compile(r"(?m)^[ \t]*#{1,6}[ \t]+")
+# A person's health as the roster shows it: "(H) - H: 19/20", "H: 19/20 health".
+_STAT_LINE_RE = re.compile(r"\b[A-Z]{1,3}\d{0,2}\s*:\s*\d{1,4}\s*/\s*\d{1,4}\b")
+# A bare list header: "You see:", "Here:", "Present:".
+_LIST_HEADER_LINE_RE = re.compile(r"^\s*(?:You\s+(?:see|notice|spot)|Here|Present|People(?:\s+here)?|Nearby)\s*:\s*$", re.I)
 _CLOCK_DAY_SENTENCE_RE = re.compile(r"\b\d{1,2}:\d{2}\b.*\bDay\s+\d+\b|\bDay\s+\d+\b.*\b\d{1,2}:\d{2}\b", re.I)
 
 
@@ -1568,11 +1596,29 @@ def repair_meta_leaks(text: str, names: dict[str, str] | None = None) -> tuple[s
         return source, []
     fixes: list[dict[str, Any]] = []
     source = _repair_codes(source, names, fixes)
+    # A markdown link keeps its words, never its address: "[ Arnulf Gilchrist [[A]] ](https://...)"
+    # (full5 factions T13). Nothing outside the game belongs in the story.
+    links = [m.group(0) for m in _MD_LINK_RE.finditer(source)]
+    if links:
+        source = _MD_LINK_RE.sub(lambda m: m.group(1).strip(), source)
+        fixes.append({"why": "markdown_link", "text": ", ".join(links[:2])[:160]})
+    # Markdown header marks keep the heading's words: "##### Stookworth" (full5 skills T10).
+    headers = [m.group(0) for m in _MD_HEADER_RE.finditer(source)]
+    if headers:
+        source = _MD_HEADER_RE.sub("", source)
+        fixes.append({"why": "markdown_header", "text": ", ".join(h.strip() for h in headers[:4])[:160]})
     code_fixes = list(fixes)
     lines = source.split("\n")
     kept_lines: list[str] = []
     in_packet_block = False
     for line in lines:
+        if line.strip() and _STAT_LINE_RE.search(_QUOTED_SPANS_RE.sub("", line)):
+            # The roster's health line pasted: "a woman (H) - H: 19/20" (full5 factions T19).
+            fixes.append({"why": "stat_line", "text": line.strip()[:160]})
+            if kept_lines and _LIST_HEADER_LINE_RE.match(kept_lines[-1]):
+                # Its "You see:" header goes with it.
+                fixes.append({"why": "stat_header_line", "text": kept_lines.pop().strip()[:160]})
+            continue
         if in_packet_block:
             # The block's items: the unquoted lines right under the header, up to a blank line.
             if line.strip() and not re.search(r"[\"“”]", line):

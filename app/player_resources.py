@@ -1305,9 +1305,13 @@ def recovery_kind(player_input: str) -> str:
         text = strip_negated_clauses(text)
     except Exception:
         pass
-    if not text.strip() or _PHYSICAL_EXERTION_RE.search(text):
+    # A purpose told with "to <verb>" is why the player rests, not a second act: "sleep through the
+    # night, eight hours, to mend" was read as mending work (exertion), costed 53 energy, blocked, and
+    # healed nothing (full5 fighting T42). Only acts done now veto a recovery.
+    acted = re.sub(r"\b(?:in\s+order\s+|so\s+as\s+)?to\s+[a-z]+", " ", text)
+    if not text.strip() or _PHYSICAL_EXERTION_RE.search(acted):
         return ""
-    if re.search(r"\b(attack|fight|combat|chase|flee|strike|slash|punch|kick)\b", text):
+    if re.search(r"\b(attack|fight|combat|chase|flee|strike|slash|punch|kick)\b", acted):
         return ""
     if _SLEEP_RE.search(text):
         return "sleep"

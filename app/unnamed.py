@@ -1827,8 +1827,32 @@ def _keep_rolled(conn, result: dict[str, Any], kind: str, mention: dict[str, Any
                      rolls=record["rolls"], count=count, prose_written=written, summary_written=summary_written)
 
 
+def _focus_row_elsewhere(conn, location_id: int, kind: str, focus: Any) -> Any:
+    """The one living person this turn is about (the player's @code, the foe) of this kind who stands
+    somewhere else, or None."""
+    focus = {str(c).upper() for c in focus or () if str(c).strip()}
+    if not focus:
+        return None
+    marks = ",".join("?" for _ in focus)
+    try:
+        rows = conn.execute(
+            f"SELECT * FROM npcs WHERE UPPER(code) IN ({marks}) AND COALESCE(died_turn, 0) = 0 "
+            "AND COALESCE(location_id, 0) != ?", (*sorted(focus), int(location_id)),
+        ).fetchall()
+    except Exception:
+        return None
+    hits = []
+    for row in rows:
+        stored = str(row["kind"] or "").strip().lower()
+        if stored and (stored == kind or kind_head(stored) == kind):
+            hits.append(row)
+        elif any(singular(w) == kind for w in re.findall(r"[a-z]+", str(row["role"] or "").lower())):
+            hits.append(row)
+    return hits[0] if len(hits) == 1 else None
+
+
 def file_figures(conn, result: dict[str, Any], narration: str, location_id: int | None,
-                 max_id_before: int | None = None, turn: int = 0) -> list[dict[str, Any]]:
+                 max_id_before: int | None = None, turn: int = 0, focus: Any = ()) -> list[dict[str, Any]]:
     """Resolve each figure the prose shows to the rows here, and mint the rest numbered per kind.
 
     Called by apply_turn after the cast seeding; ``max_id_before`` is the
@@ -1872,6 +1896,16 @@ def file_figures(conn, result: dict[str, Any], narration: str, location_id: int 
             ms = [m for m in ms if m["form"] not in {"count", "more", "ordinal"} or (
                 is_plural(m["noun"]) and m.get("stated") and m["you"])]
         here = _here(conn, int(location_id), kind)
+        if not here and ms and not op:
+            # The one the player's line names (@F, the ragged cutpurse) stands elsewhere and the
+            # prose shows one of its kind here: that is them, here now, not a second "Cutpurse 1"
+            # (full5 skills T13). The state follows the prose; nothing is minted.
+            follower = _focus_row_elsewhere(conn, int(location_id), kind, focus)
+            if follower is not None:
+                conn.execute("UPDATE npcs SET location_id = ? WHERE id = ?", (int(location_id), int(follower["id"])))
+                turn_ledger.note("npc", "focus_figure_followed_here", kind=kind, code=str(follower["code"] or ""),
+                                 name=str(follower["name"] or ""), was=int(follower["location_id"] or 0))
+                here = _here(conn, int(location_id), kind)
         total = len(here)
         ambiguous = False
         # A "the <kind>" acting on the player with no living one anywhere in the

@@ -2485,6 +2485,27 @@ _OTHER_DOES_RE = re.compile(
 )
 
 
+# A bare pronoun opening a sentence with a past-tense verb: "She lunged forward ...".
+_PRONOUN_DID_RE = re.compile(
+    r"(?:(?<=^)|(?<=[.!?]\s)|(?<=[.!?][\"”]\s)|(?<=\n))(?:He|She|They)"
+    r"\s+(?P<verb>[a-z]{3,}ed)\b(?P<rest>[^.!?\"“”\n]*[.!?])"
+)
+
+
+def player_acts_given_back(text: str, player_input: str) -> tuple[str, list[str]]:
+    """The player's typed act told of "he"/"she"/a name, given back to "You", outside quotes (3e of
+    keep_player_words, for every turn: it ran only when the player's line had a quote, so "She walks
+    west ... Stookworth" for "I walk west along the road ... of Stookworth" stayed; full5 map T12)."""
+    if not str(player_own_line(player_input) or "").strip():
+        return str(text or ""), []
+    pieces = re.split(r"(\"[^\"\n]*\"|“[^”\n]*”)", str(text or ""))
+    given_all: list[str] = []
+    for index in range(0, len(pieces), 2):
+        pieces[index], given = _give_act_back(pieces[index], player_input)
+        given_all.extend(given)
+    return "".join(pieces), given_all
+
+
 def _give_act_back(text: str, player_input: str) -> tuple[str, list[str]]:
     """Sentences where someone else does an act the player typed, given back to "You"."""
     acts = []
@@ -2518,6 +2539,29 @@ def _give_act_back(text: str, player_input: str) -> tuple[str, list[str]]:
         return match.group(0)
 
     out = _OTHER_DOES_RE.sub(_fix, text)
+
+    # The same act told in the past, or as the -ing of another verb, by a bare pronoun: "She lunged
+    # forward suddenly, kicking him hard in the ribs" for "I kick @F hard in the ribs" (full5 skills
+    # T13). Only He/She/They (a name may be someone else's act), only the typed verb, and two of the
+    # typed clause's content words; the subject becomes "You" and the tense is kept.
+    def _fix_past(match: re.Match[str]) -> str:
+        verb, rest = match.group("verb").lower(), match.group("rest")
+        if re.search(r"\b(?:another|too|also|as\s+well|beside|alongside|his\s+own|her\s+own|their\s+own|you|yours)\b",
+                     rest, re.I):
+            return match.group(0)
+        for typed, stems in acts:
+            past = verb[:-2] if verb.endswith("ed") else ""
+            as_past = bool(past) and typed in (past, past + "e", verb[:-1], past[:-1] if len(past) > 3 and past[-1] == past[-2] else "")
+            as_ing = bool(re.search(rf"\b(?:{re.escape(typed)}ing|{re.escape(typed[:-1])}ing|{re.escape(typed + typed[-1])}ing)\b", rest))
+            if not (as_past or as_ing):
+                continue
+            if len(content_stems(rest) & stems) < 2:
+                continue
+            given.append(match.group(0).strip())
+            return f"You {match.group('verb')}{rest}"
+        return match.group(0)
+
+    out = _PRONOUN_DID_RE.sub(_fix_past, out)
 
     # "Dunstan watches as you, setting the next trap" (same draft): the
     # player's typed verb as a cut-off "-ing" after "as you," is "as you set".
@@ -2589,7 +2633,12 @@ def narrator_voice_to_second_person(text: str, player_input: str) -> tuple[str, 
         for index in range(0, len(pieces), 2):
             pieces[index] = re.sub(r"(?:(?<=^)|(?<=[.!?]\s)|(?<=[.!?][\"”]\s)|(?<=\n))[^.!?\"“”\n]+[.!?]", _fix, pieces[index])
         paragraphs[p_index] = "".join(pieces)
-    return "".join(paragraphs), changed
+    out = "".join(paragraphs)
+    # The third-person slip on the player's own typed act ("She walks west ...", "She lunged
+    # forward, kicking him ..."), by the same reading keep_player_words uses (player_acts_given_back).
+    out, given = player_acts_given_back(out, player_input)
+    changed.extend(given)
+    return out, changed
 
 
 _NAME_TAG_VERBS = {
