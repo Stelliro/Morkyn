@@ -1427,7 +1427,9 @@ _STAGE_SENTENCE_RE = re.compile(
 # A quotation closed twice: '"Thanks, Oldfield.""' (7B run 6, T9).
 _DOUBLE_CLOSE_RE = re.compile(r"([.!?,…—-])([\"”])[\"”](?=\s|$)")
 # The engine's status line: "You are fine, with 19/20 health."
-_STATUS_SENTENCE_RE = re.compile(r"\bwith\s+\d+\s*/\s*\d+\s+health\b", re.I)
+# A health count as the engine keeps it, N/M: "with 12/20 health", and "is now at 17/20 health"
+# (staged run 2026-11-23 full6, fighting T45). The roster's stat line is _STAT_LINE_RE.
+_STATUS_SENTENCE_RE = re.compile(r"\b\d+\s*/\s*\d+\s+(?:health|hp|hit\s+points)\b", re.I)
 # Packet keys and item ids: open_offers, brass_key.
 _SNAKE_RE = re.compile(r"\b[a-z]+(?:_[a-z]+)+\b")
 # Markdown emphasis, which the page shows as raw marks: _Sea Sprite_, *Saltsort*.
@@ -1600,6 +1602,80 @@ _LIST_HEADER_LINE_RE = re.compile(r"^\s*(?:You\s+(?:see|notice|spot)|Here|Presen
 _CLOCK_DAY_SENTENCE_RE = re.compile(r"\b\d{1,2}:\d{2}\b.*\bDay\s+\d+\b|\bDay\s+\d+\b.*\b\d{1,2}:\d{2}\b", re.I)
 
 
+# A rule sentence of the packet repeated in the story: five words in a row, outside speech, from the
+# packet's own rule strings (the check outcome's "means", the act-outcome and clerk rules). staged run
+# 2026-11-23 full6, fighting T13 and T41: "it goes wrong or falls short: the work is not done", copied
+# from resolved_checks[].means / act_outcome.means. The test is the packet text, not a phrase list
+# (turn_dsl.cut_contract_echo does the same for the op list).
+_PACKET_ECHO_RUN = 5
+_PACKET_ECHO_WORD_RE = re.compile(r"[a-z]+")
+_PACKET_SHINGLES: frozenset[tuple[str, ...]] | None = None
+
+
+def _packet_rule_strings() -> list[str]:
+    out: list[str] = []
+    try:
+        from app.skill_checks import _ACT_OUTCOME_WORDS
+
+        out.extend(str(v) for v in _ACT_OUTCOME_WORDS.values())
+    except Exception:
+        pass
+    try:
+        from app.turn_dsl import ACT_OUTCOME_RULE, CLERK_RULE
+
+        out.extend([ACT_OUTCOME_RULE, CLERK_RULE])
+    except Exception:
+        pass
+    return out
+
+
+def _packet_shingles() -> frozenset[tuple[str, ...]]:
+    global _PACKET_SHINGLES
+    if _PACKET_SHINGLES is None:
+        runs: set[tuple[str, ...]] = set()
+        for rule in _packet_rule_strings():
+            words = _PACKET_ECHO_WORD_RE.findall(rule.lower())
+            runs.update(tuple(words[i:i + _PACKET_ECHO_RUN]) for i in range(len(words) - _PACKET_ECHO_RUN + 1))
+        _PACKET_SHINGLES = frozenset(runs)
+    return _PACKET_SHINGLES
+
+
+def repeats_packet_rule(sentence: str) -> bool:
+    """The sentence, outside its speech, repeats five words in a row of a packet rule string."""
+    words = _PACKET_ECHO_WORD_RE.findall(_QUOTED_SPANS_RE.sub(" ", str(sentence or "")).lower())
+    shingles = _packet_shingles()
+    return any(tuple(words[i:i + _PACKET_ECHO_RUN]) in shingles for i in range(len(words) - _PACKET_ECHO_RUN + 1))
+
+
+_CODE_FENCE = "```"
+# A literal backslash-n written as text (staged run 2026-11-23 full6, relationships T8: "\n" between paragraphs).
+_LITERAL_NEWLINE_RE = re.compile(r"(?<!\\)(?:\\r)?\\n")
+# A signed sum before a coin word: "handing over -2 gold" (staged run 2026-11-23 full6, map T15). The story
+# says amounts as amounts; which way they go is the sentence's.
+_SIGNED_SUM_RE = _coin_re(lambda C: re.compile(r"(?<![\w+\-])[-+−]\s?(?=\d[\d,]*\s+" + C + r")", re.I))
+
+
+def cut_code_fence(text: str) -> tuple[str, str]:
+    """(story kept, tail cut) at the first code fence: what follows a ``` is the model talking about the task
+    (staged run 2026-11-23 full6, relationships T10: "```scss ... Could you send over a complete world
+    state?"). With no fence: (text, "")."""
+    source = str(text or "")
+    if source.lstrip().startswith(_CODE_FENCE):
+        # A reply wrapped whole in a fence: the opening fence line goes, the story in it stays.
+        rest = source.lstrip()
+        newline = rest.find("\n")
+        source = rest[newline + 1:] if newline >= 0 else ""
+    at = source.find(_CODE_FENCE)
+    if at < 0:
+        return source, ""
+    return source[:at].rstrip(), source[at:]
+
+
+def unescape_literal_newlines(text: str) -> str:
+    """Literal "\\n" written as text becomes the line break it stands for."""
+    return _LITERAL_NEWLINE_RE.sub("\n", str(text or ""))
+
+
 def repair_meta_leaks(text: str, names: dict[str, str] | None = None) -> tuple[str, list[dict[str, Any]]]:
     """
     Narrow repairs of exact engine shapes in the prose; the rest is left as written.
@@ -1615,6 +1691,14 @@ def repair_meta_leaks(text: str, names: dict[str, str] | None = None) -> tuple[s
     if not source.strip():
         return source, []
     fixes: list[dict[str, Any]] = []
+    unescaped = unescape_literal_newlines(source)
+    if unescaped != source:
+        fixes.append({"why": "literal_newline", "count": len(_LITERAL_NEWLINE_RE.findall(source))})
+        source = unescaped
+    kept_story, fence_tail = cut_code_fence(source)
+    if kept_story != source and kept_story.strip():
+        fixes.append({"why": "code_fence_tail", "text": (fence_tail or _CODE_FENCE).strip()[:160]})
+        source = kept_story
     source = _repair_codes(source, names, fixes)
     # A markdown link keeps its words, never its address: "[ Arnulf Gilchrist [[A]] ](https://...)"
     # (full5 factions T13). Nothing outside the game belongs in the story.
@@ -1694,15 +1778,32 @@ def repair_meta_leaks(text: str, names: dict[str, str] | None = None) -> tuple[s
     out = "".join(clock_pieces)
 
     def _meta_sentence(sentence: str) -> bool:
-        return bool(_STAGE_SENTENCE_RE.match(sentence) or _STATUS_SENTENCE_RE.search(sentence))
+        return bool(_STAGE_SENTENCE_RE.match(sentence) or _STATUS_SENTENCE_RE.search(sentence)
+                    or repeats_packet_rule(sentence))
 
     if any(_meta_sentence(s) for _a, _b, s in sentence_spans(out)):
         trimmed, dropped = drop_sentences(out, _meta_sentence, floor=1)
         if dropped:
             out = trimmed
             for sentence in dropped:
-                why = "status_line" if _STATUS_SENTENCE_RE.search(sentence) else "stage_direction"
+                if _STATUS_SENTENCE_RE.search(sentence):
+                    why = "status_line"
+                elif _STAGE_SENTENCE_RE.match(sentence):
+                    why = "stage_direction"
+                else:
+                    why = "packet_rule_echo"
                 fixes.append({"why": why, "text": sentence[:160]})
+
+    sign_pieces = re.split(r"(\"[^\"\n]*\"|“[^”\n]*”)", out)
+    signed = 0
+    for index in range(0, len(sign_pieces), 2):
+        new, n = _SIGNED_SUM_RE.subn("", sign_pieces[index])
+        if n:
+            signed += n
+            sign_pieces[index] = new
+    if signed:
+        out = "".join(sign_pieces)
+        fixes.append({"why": "signed_sum", "count": signed})
 
     for pattern, why in ((_MD_BOLD_RE, "markdown"), (_MD_STAR_RE, "markdown"), (_MD_UNDER_RE, "markdown")):
         found = [m.group(0) for m in pattern.finditer(out)]

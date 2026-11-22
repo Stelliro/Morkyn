@@ -515,8 +515,9 @@ class HowFarOutsideTheTown(_TownWorld):
         self.assertEqual(away["cells"], 2)
         self.assertTrue(away["lies"])
         view = prompts._place_view(state)
-        # Told as one plain sentence since the full3 run (prompts.town_bearing_line).
-        self.assertEqual(view["from_town"], f"{self.town_name} is 2 cells {away['lies']} of you.")
+        # Told as one plain sentence since the full3 run (prompts.town_bearing_line); the distance in words
+        # since full6 map T12 (the count stays in from_town.cells).
+        self.assertEqual(view["from_town"], f"{self.town_name} lies {away['lies']} of you, a short walk away.")
 
     def test_a_place_that_is_not_outside_a_town_carries_nothing(self):
         self._stand((int(self.cell["x"]), int(self.cell["y"])), self.settle, position=True)

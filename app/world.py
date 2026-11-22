@@ -9558,7 +9558,11 @@ def movement_contract(
         for entry in known:
             mark = source.get(str(entry.get("name") or "").strip().lower())
             if isinstance(mark, dict) and mark.get("direction"):
-                bearings[str(entry["name"])] = f"{mark['direction']}, {int(mark.get('distance') or 0)} tiles"
+                # A distance the story can say; the count stays in map_space.place_bearings
+                # (staged run 2026-11-23 full6, map T12: "9 cells of open road").
+                from app.tile_world import distance_words
+
+                bearings[str(entry["name"])] = f"{mark['direction']}, {distance_words(mark.get('distance'))}"
                 marks[str(entry["name"])] = (str(mark["direction"]), str(entry["name"]))
         # A venue lies where its parent does: "back to the garage" heads for the crossroads.
         rows_by_id = {
@@ -11376,7 +11380,12 @@ def line_asks_to_go(conn, player_input: str) -> bool:
         return True
     try:
         # resolve_movement's own intent: "I ask Mara to take me to the clinic".
-        if _movement_intent(conn, line) == "travel":
+        # Read over the narrated words: someone the player lets go, or sends off in speech, is not the
+        # player going (staged run 2026-11-23 full6, magic T14: '"... Go your way." I let him leave.').
+        # Asking someone along in speech is _ASKS_ALONG_RE's, an invitation to a place _invites_to_place's.
+        from app.act_clauses import others_acts_after_let_blanked
+
+        if _movement_intent(conn, others_acts_after_let_blanked(venues.strip_speech(line))) == "travel":
             return True
     except Exception:
         pass
@@ -12187,7 +12196,23 @@ def _hold_unasked_move(conn, result: dict[str, Any], report: dict[str, Any], pla
     here = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
     if dest is not None and here is not None and int(dest["id"]) == int(here[0] or 0):
         return report
-    if _TYPED_PLACE_CODE_RE.search(_player_line(player_input)) or line_asks_to_go(conn, player_input):
+    typed = bool(_TYPED_PLACE_CODE_RE.search(_player_line(player_input)))
+    if not typed and _line_goes_out_not_in(player_input, dest, town_plan if town_walk else None):
+        # A line whose last doorway motion is out ("I walk out through the town
+        # gate onto the east road") asks to leave; entering a building it does
+        # not name is not that (staged run 2026-11-23 full6, factions T15: the
+        # draft's MOVE L3 put the player back inside Gilchrist's Lodge).
+        held = str(dest["name"] or "") if dest is not None else str(patch.get("move_to_location") or "").strip()
+        turn_ledger.note("movement", "enter_held_line_leaves", destination=held, rule=rule or status,
+                         line=str(_player_line(player_input))[:160])
+        patch["move_to_location"] = None
+        patch["move_to_location_code"] = None
+        result["map_walk"] = None
+        if town_walk and isinstance(town_turn, dict):
+            town_turn["plan"] = None
+        return {"status": "dropped_unshown", "from": report.get("from"), "destination": held,
+                "rule": "enter_on_leave", "dropped_rule": rule or status, "held_offer": ""}
+    if typed or line_asks_to_go(conn, player_input):
         return report
     held = str(dest["name"] or "") if dest is not None else str(
         patch.get("move_to_location") or report.get("destination") or "").strip()
@@ -12200,6 +12225,23 @@ def _hold_unasked_move(conn, result: dict[str, Any], report: dict[str, Any], pla
         town_turn["plan"] = None
     return {"status": "dropped_unshown", "from": report.get("from"), "destination": held, "rule": "unasked_move",
             "dropped_rule": rule or status, "held_offer": held if dest is not None else ""}
+
+
+def _line_goes_out_not_in(player_input: str, dest: Any, town_plan: dict[str, Any] | None) -> bool:
+    """The move enters a building while the player's own narrated line goes out (its last doorway motion,
+    venue_move_intent) and does not name that building."""
+    entering = isinstance(town_plan, dict) and town_plan.get("kind") == "enter"
+    if not entering and dest is not None:
+        entering = bool(int(venues._field(dest, "parent_id", 0) or 0) or str(venues._field(dest, "plot_id", "") or ""))
+    if not entering:
+        return False
+    _line, acts = _line_acts(player_input)
+    if venue_move_intent(acts) != "exit":
+        return False
+    name = str(venues._field(dest, "name", "") or "") if dest is not None else ""
+    if not name and isinstance(town_plan, dict):
+        name = str((town_plan.get("target") or {}).get("name") or "")
+    return not (name and norm_name(name) and norm_name(name) in norm_name(_player_line(player_input)))
 
 
 def _destination_is_a_person(conn, name: str) -> bool:
@@ -25759,6 +25801,22 @@ def _apply_story_map_walk(
     moved_place = bool(dest and origin and int(dest["id"]) != int(origin.get("id") or 0))
     if (
         not in_town
+        and not moved_place
+        and str(input_kind or "player") == "player"
+        and not _TYPED_PLACE_CODE_RE.search(_player_line(player_input))
+        and not line_asks_to_go(conn, player_input)
+    ):
+        # The marker walks only after a place change the movement rules
+        # accepted (every one passed _hold_unasked_move) or for a line that
+        # asks to go (the same reading). Nothing else walks it: not the draft's
+        # WALK, not a compass word in the name of the place stood in (staged
+        # run 2026-11-23 full6, magic T14: "I step back from @C ... I let him
+        # leave" walked four tiles east on "East Coast Highway").
+        turn_ledger.note("movement", "map_walk_no_accepted_move", line=str(_player_line(player_input))[:160],
+                         walk=result.get("map_walk") if isinstance(result, dict) else None)
+        return {"status": "skipped", "steps_taken": 0, "reason": "no_accepted_move"}
+    if (
+        not in_town
         and moved_place
         and str(chart.get("scale") or "") == "world"
         and str(input_kind or "player") == "player"
@@ -30998,12 +31056,14 @@ def _clerk_done_line(req: dict[str, Any], out: dict[str, Any], cset: dict[str, A
     price = int(facts.get("price") or 0)
     coins = _currency.format_amount(price, cset) if price else ""
     act = req.get("act")
+    # The price in words, no sign: "-2 gold" was copied into the story as "handing over -2 gold"
+    # (staged run 2026-11-23 full6, map T15). Which way the coin goes is the act's ("to"/"from").
     if act == "give":
         return f"the {name} to {label}"
     if act == "sell":
-        return f"the {name} to {label}, +{coins}" if coins else f"the {name} to {label}"
+        return f"the {name} to {label}, for {coins}" if coins else f"the {name} to {label}"
     if act == "buy":
-        return f"the {name} from {label}, -{coins}" if coins else f"the {name} from {label}"
+        return f"the {name} from {label}, for {coins}" if coins else f"the {name} from {label}"
     if act == "pay":
         debt = (out.get("applied") or {}).get("debt") if isinstance(out.get("applied"), dict) else None
         if isinstance(debt, dict):
@@ -32268,6 +32328,62 @@ def _combat_off_ability_not_held(mechanics_context: Any, report: dict[str, Any] 
     return out
 
 
+def _reprice_unmade_blow(pack: dict[str, Any] | None, mechanics_context: Any,
+                         checks: list[dict[str, Any]] | None) -> dict[str, Any] | None:
+    """Give back what a fight's cost charged above a plain act's when no blow ran this turn, or None.
+
+    The line is charged before the attack reader runs (play_turn), so a punch
+    line was charged a fight (2 energy, 1 fatigue per beat) when the reader
+    found no blow, or the blow's check was dropped (staged run 2026-11-23
+    full6, fighting T8: energy 16 -> 14 with "attack_not_found"). A blow ran
+    when an attack check rolled or the fight block still stands; otherwise
+    the act costs what a "general" act costs (ACTION_BASE_COSTS: 0.6 energy,
+    0 fatigue per beat) and the difference goes back through the carry ledger.
+    """
+    if not isinstance(pack, dict) or pack.get("blocked") or not pack.get("ok"):
+        return None
+    if str(pack.get("kind") or "") != "combat":
+        return None
+    from app.attack_intent import ATTACK_SKILLS
+
+    for c in checks or []:
+        if not isinstance(c, dict) or c.get("natural") is None:
+            continue
+        skill = c.get("skill") if isinstance(c.get("skill"), dict) else {}
+        if str(skill.get("code") or c.get("skill_code") or "") in ATTACK_SKILLS:
+            return None
+    combat = (mechanics_context or {}).get("combat") if isinstance(mechanics_context, dict) else None
+    if isinstance(combat, dict) and str(combat.get("status") or "") not in {"", "not_combat"}:
+        return None
+    delta = pack.get("delta") if isinstance(pack.get("delta"), dict) else {}
+    from app.player_resources import (
+        ACTION_BASE_COSTS,
+        get_player_resources,
+        set_player_resources,
+        settle_resource_carry,
+    )
+
+    fight_e, fight_f = ACTION_BASE_COSTS["combat"]
+    plain_e, plain_f = ACTION_BASE_COSTS["general"]
+    exact_e = float(delta.get("energy_exact", delta.get("energy") or 0) or 0)
+    exact_f = float(delta.get("fatigue_exact", delta.get("fatigue") or 0) or 0)
+    back_e = exact_e * (1.0 - plain_e / fight_e) if fight_e else 0.0
+    back_f = exact_f * (1.0 - plain_f / fight_f) if fight_f else 0.0
+    if back_e <= 0 and back_f <= 0:
+        return None
+    with connect().closing() as conn:
+        settled = settle_resource_carry(conn, energy=-back_e, fatigue=-back_f, write=True)
+        now = get_player_resources(conn)
+        # The carry gives whole points as costs (negative here): energy is spent, fatigue is gained.
+        set_player_resources(conn, energy=int(now["energy"]) - int(settled["energy"]),
+                             fatigue=max(0, int(now["fatigue"]) + int(settled["fatigue"])))
+        after = get_player_resources(conn)
+        conn.commit()
+    turn_ledger.note("resources", "unmade_blow_charged_as_plain_act", energy_back=round(back_e, 4),
+                     fatigue_back=round(back_f, 4), energy_now=after.get("energy"), fatigue_now=after.get("fatigue"))
+    return {"after": after, "energy_back": back_e, "fatigue_back": back_f}
+
+
 def _combat_off_unmade_blow(mechanics_context: Any, report: dict[str, Any] | None, blocked: bool) -> dict[str, Any] | None:
     """The mechanics with the fight block set to not_combat when its blow is not made this turn, or None.
 
@@ -33431,6 +33547,19 @@ def play_turn(
             off = None
         if off is not None:
             mechanics_context = off
+            context["mechanics_context"] = mechanics_context
+        try:
+            refund = _reprice_unmade_blow(action_spend_pack, mechanics_context, skill_check_results)
+        except Exception as exc:
+            turn_ledger.note("resources", "unmade_blow_reprice_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+            refund = None
+        if refund:
+            mechanics_context = dict(context.get("mechanics_context") or {})
+            spend_note = dict(mechanics_context.get("action_spend") or {})
+            spend_note["kind"] = "general"
+            spend_note["resources_after"] = refund.get("after")
+            mechanics_context["action_spend"] = spend_note
+            _sync_turn_resources(context, mechanics_context, refund.get("after"))
             context["mechanics_context"] = mechanics_context
 
     if dead_talk:

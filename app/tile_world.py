@@ -3519,6 +3519,25 @@ def _open_heading(map_data: dict[str, Any]) -> str:
     return roads[0] if roads else (opens[0] if opens else "")
 
 
+def distance_words(cells: Any) -> str:
+    """A map distance in words the story can say: the cell count is the engine's
+    (staged run 2026-11-23 full6, map T12: "There are still 9 cells of open
+    road", "You're 4 cells out"). One turn's walk is STEP_BUDGET cells."""
+    try:
+        n = int(cells or 0)
+    except (TypeError, ValueError):
+        n = 0
+    if n <= 0:
+        return "right here"
+    if n <= 1:
+        return "close by"
+    if n <= STEP_BUDGET:
+        return "a short walk away"
+    if n <= STEP_BUDGET * 2:
+        return "a long walk away"
+    return "far away"
+
+
 def place_bearings(map_data: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
     """Direction and distance from the player's tile to every pinned place, keyed by lower-case name.
 

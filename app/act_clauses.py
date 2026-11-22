@@ -100,6 +100,55 @@ _REPORTED_RE = re.compile(
     re.I,
 )
 _LET_ME_KNOW_RE = re.compile(r"\blet\s+(?:me|us)\s+(?:know|hear)\b", re.I)
+# The act after letting or watching someone is theirs (grammar: the object's
+# bare infinitive): "I let him leave", "I watch her go", "allow @B to pass"
+# (staged run 2026-11-23 full6, magic T14: "I let him leave" read as the player
+# travelling and walked the marker four tiles). Only a person as the object; a
+# tail that takes the player along ("let him lead me to the inn") stays.
+_OTHERS_ACT_RE = re.compile(
+    r"\b(?:let|lets|letting|allow|allows|allowed|allowing|permit|permits|permitted|watch|watches|watched|watching)\s+"
+    r"(?:him|her|them|@[A-Za-z]\w*|(?-i:[A-Z][\w'’-]+))\s+",
+    re.I,
+)
+# A purpose told with "to <verb>": why the player does the act, not a second
+# act ("sleep through the night, eight hours, to mend"). acts_now blanks it after
+# a rest verb, so the dice do not roll the purpose (player_resources.recovery_kind
+# already keeps it out of the body's cost).
+# Grammar: the purpose opens its own clause (after a comma, or "in order to" / "so as to"); a "to" inside the
+# clause is where the act goes ("at first light go down to Rafe's boat") or its object and stays.
+PURPOSE_RE = re.compile(r"(?:(?<=,)\s*|\b(?:in\s+order|so\s+as)\s+)to\s+(?-i:[a-z]+)\b(?!\s*['’]s)", re.I)
+
+
+def others_acts_after_let_blanked(text: str) -> str:
+    """``text`` with the act after "let/allow/watch <person>" blanked (offsets kept), unless it takes the player
+    along. The same reading acts_now applies, for readers that need the rest of the line whole."""
+    source = str(text or "")
+    chars = list(source)
+    for m in _OTHERS_ACT_RE.finditer(source):
+        tail_end = _clause_end(source, m.end())
+        if not re.search(r"\b(?:me|us|myself|ourselves)\b", source[m.end():tail_end], re.I):
+            for i in range(m.end(), tail_end):
+                if not chars[i].isspace():
+                    chars[i] = " "
+    return "".join(chars)
+
+
+def purpose_blanked(text: str) -> str:
+    """``text`` with its "to <verb>" purpose clauses blanked (offsets kept)."""
+    return PURPOSE_RE.sub(lambda m: " " * len(m.group(0)), str(text or ""))
+
+
+def _rest_verb_end(text: str) -> int:
+    """Where the line's first rest, sleep, meditation or wait verb ends, or -1."""
+    try:
+        from app.player_resources import _MEDITATE_RE, _REST_RE, _SLEEP_RE, _WAIT_RE
+    except Exception:
+        return -1
+    low = str(text or "").lower()
+    ends = [m.end() for rx in (_SLEEP_RE, _REST_RE, _MEDITATE_RE, _WAIT_RE) for m in [rx.search(low)] if m]
+    return min(ends) if ends else -1
+
+
 # An act whose object is put in the mind: "fix it in my memory", "commit the name to memory".
 _MENTAL_RE = re.compile(
     r"\b(?:fix|set|hold|keep|lock|burn|etch|sear|commit|file|store|carve|press|stamp|engrave|lodge|tuck)\w*"
@@ -338,12 +387,21 @@ def acts_now(
         spans.append((m.end(), tail_end))
     for m in _LET_ME_KNOW_RE.finditer(masked_out):
         spans.append((m.start(), _clause_end(masked_out, m.start())))
+    let_blanked = others_acts_after_let_blanked(masked_out)
+    spans.extend((i, i + 1) for i, (a, b) in enumerate(zip(masked_out, let_blanked)) if a != b)
     for m in _MENTAL_RE.finditer(masked_out):
         spans.append((m.start(), m.end()))
     for m in _GERUND_COMPLEMENT_RE.finditer(masked_out):
         spans.append((m.start(), m.end()))
     for m in _CEASE_RE.finditer(masked_out):
         spans.append((m.start(), m.end()))
+    rest_end = _rest_verb_end(masked_out)
+    if rest_end >= 0:
+        # The purpose after a rest verb is why the player rests, no act to roll
+        # (staged run 2026-11-23 full6, fighting T41: "sleep ... eight hours, to
+        # mend" rolled craft and its failure reached the prose).
+        for m in PURPOSE_RE.finditer(masked_out, rest_end):
+            spans.append((m.start(), m.end()))
     spans.extend(_negated_spans(masked_out))
     chars = list(out)
     for start, end in spans:

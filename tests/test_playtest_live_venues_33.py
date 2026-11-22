@@ -543,7 +543,9 @@ class TheEngineDecidesTheBearing(unittest.TestCase):
         chart = _chart((8, 3), anchors={"L1": _CROSSROADS, "the frostbound crossroads": _CROSSROADS})
         space = tile_world.spatial_contract(chart)
         contract = world.movement_contract(_STATE, G2T5_INPUT, "travel", map_space=space)
-        self.assertEqual(contract["bearings"]["The Frostbound Crossroads"], "west, 4 tiles")
+        # The distance in words since full6 (map T12); the count stays in map_space.place_bearings.
+        self.assertEqual(contract["bearings"]["The Frostbound Crossroads"], "west, a short walk away")
+        self.assertEqual(space["place_bearings"]["the frostbound crossroads"]["distance"], 4)
 
     def test_walk_to_the_garage_is_told_the_way_the_map_walks(self):
         chart = _chart((8, 3), anchors={"L1": _CROSSROADS, "the frostbound crossroads": _CROSSROADS})
@@ -592,7 +594,8 @@ class TheEngineDecidesTheBearing(unittest.TestCase):
         contract = world.movement_contract(_STATE, G2T5_INPUT, "travel", map_space=tile_world.spatial_contract(chart))
         prompt = build_dsl_user_prompt({"movement_contract": contract, "current_location": _STATE["current_location"]}, G2T5_INPUT)
         self.assertIn("the way runs west", prompt)
-        self.assertIn("west, 4 tiles", prompt)
+        # In words since full6 map T12; the count stays in map_space.place_bearings.
+        self.assertIn("west, a short walk away", prompt)
 
 
 if __name__ == "__main__":

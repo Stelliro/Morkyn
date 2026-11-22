@@ -497,7 +497,7 @@ class BuyBackAtTheStatedSum(_DbCase):
         self.assertEqual([(o["act"], o["stated"], o["asking"], o["basis"], o["decision"], o["price"]) for o in pack["offers"]],
                          [("buy", 100, 30, "ledger", "accepted", 100)])
         self.assertEqual([(r["act"], r["item"]["name"], r["amount"]) for r in pack["requests"]], [("buy", FATHERS, 100)])
-        self.assertEqual(pack["done"], [f"the {FATHERS} from Sofia Osei [[A]], -100 bottle caps"])
+        self.assertEqual(pack["done"], [f"the {FATHERS} from Sofia Osei [[A]], for 100 bottle caps"])
         self.assertEqual((self._purse(), self._sofia_purse()), (PURSE - 100, SOFIA_PURSE + 100))
         self.assertEqual(self._inventory(), {RUSTY: 1, FATHERS: 1})
         self.assertEqual(self._sofia_holds(), {})
@@ -542,7 +542,7 @@ class DealHereAreTwentyCaps(_DbCase):
         pack = self._read(_line(11))
         self.assertEqual((pack["answer"]["action"], pack["answer"]["decision"]), ("accept", "accepted"))
         self.assertEqual([(r["act"], r["item"]["name"], r["amount"]) for r in pack["requests"]], [("buy", FATHERS, 20)])
-        self.assertEqual(pack["done"], [f"the {FATHERS} from Sofia Osei [[A]], -20 bottle caps"])
+        self.assertEqual(pack["done"], [f"the {FATHERS} from Sofia Osei [[A]], for 20 bottle caps"])
         self.assertEqual((self._purse(), self._sofia_purse()), (PURSE - 20, SOFIA_PURSE + 20))
         self.assertEqual(self._inventory(), {RUSTY: 1, FATHERS: 1})
         self.assertEqual(self._offers()[0]["status"], "settled")

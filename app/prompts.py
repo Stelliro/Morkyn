@@ -844,7 +844,11 @@ def town_bearing_line(away: dict[str, Any]) -> str:
         return ""
     if cells <= 0 or not lies or lies == "here":
         return f"{town} is right beside you."
-    return f"{town} is {cells} cell{'s' if cells != 1 else ''} {lies} of you."
+    # The count stays the engine's (from_town.cells); the story is told a
+    # distance it can say (staged run 2026-11-23 full6, map T12: "9 cells of open road").
+    from app.tile_world import distance_words
+
+    return f"{town} lies {lies} of you, {distance_words(cells)}."
 
 
 def _place_view(context: dict[str, Any]) -> dict[str, Any] | None:

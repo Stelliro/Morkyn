@@ -300,7 +300,7 @@ class PlayerOfferAnswered(_Case):
         pack = self._read("Deal. I hand over the caps and take the knife.")
         self.assertEqual(pack["answer"]["action"], "accept")
         self.assertEqual([(r["act"], r["amount"], r["offer_id"]) for r in pack["requests"]], [("buy", 25, offer["id"])])
-        self.assertEqual(pack["done"], ["the knife from Keeper 1 [[A]], -25 bottle caps"])
+        self.assertEqual(pack["done"], ["the knife from Keeper 1 [[A]], for 25 bottle caps"])
         self.assertEqual((self._purse(), self._inventory().get("knife"), self._npc_purse("A")), (PURSE - 25, 4, 1420 + 25))
         self.assertEqual(self._offers()[0]["status"], "settled")
 
@@ -312,7 +312,7 @@ class PlayerOfferAnswered(_Case):
         self.assertEqual(pack["offers"][0]["decision"], "accepted")
         self.assertEqual([(r["act"], r["amount"]) for r in pack["requests"]], [("buy", 20)])
         self.assertEqual([v["reason"] for v in pack["verdicts"]], ["clerk_ok"])
-        self.assertEqual(pack["done"], ["the knife from Keeper 1 [[A]], -20 bottle caps"])
+        self.assertEqual(pack["done"], ["the knife from Keeper 1 [[A]], for 20 bottle caps"])
         self.assertEqual((self._purse(), self._inventory().get("knife"), self._npc_purse("A")), (PURSE - 20, 4, 1440))
         offer = self._offers()[0]
         self.assertEqual((offer["status"], offer["total_price"]), ("settled", 20))
@@ -362,7 +362,7 @@ class PlayerOfferAnswered(_Case):
         pack = self._read(_line(9))
         self.assertEqual([(o["act"], o["item"], o["stated"], o["decision"], o["price"]) for o in pack["offers"]],
                          [("sell", "radio", 15, "accepted", 15)])
-        self.assertEqual(pack["done"], ["the radio to Keeper 1 [[A]], +15 bottle caps"])
+        self.assertEqual(pack["done"], ["the radio to Keeper 1 [[A]], for 15 bottle caps"])
         self.assertEqual(pack["refused"], [])
         self.assertEqual((self._purse(), self._inventory().get("radio", 0), self._npc_purse("A")), (PURSE + 15, 0, 1420 - 15))
         self.assertEqual(self._offers()[0]["status"], "settled")
@@ -417,7 +417,7 @@ class OfferForIt(_Case):
         self.assertEqual(len(self.ask.prompts), 1)
         self.assertIn("buy a ancient-looking device from Keeper 1", self.ask.prompts[0])
         self.assertEqual([(o["act"], o["decision"], o["price"]) for o in pack["offers"]], [("buy", "accepted", 30)])
-        self.assertEqual(pack["done"], ["the ancient-looking device from Keeper 1 [[A]], -30 bottle caps"])
+        self.assertEqual(pack["done"], ["the ancient-looking device from Keeper 1 [[A]], for 30 bottle caps"])
         self.assertEqual(self._purse(), PURSE - 30)
         self.assertEqual(self._inventory().get("ancient-looking device"), 1)
 

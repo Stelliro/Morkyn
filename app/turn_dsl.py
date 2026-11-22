@@ -962,7 +962,7 @@ def split_nar_ops(text: str) -> tuple[str, str]:
         return narration, ops_block
 
     if nar_idx >= 0:
-        return content[nar_idx + nar_len :].strip(), ""
+        return _split_headless_ops(content[nar_idx + nar_len :].strip())
 
     if ops_idx >= 0:
         return "", content[ops_idx + ops_len :].strip()
@@ -970,7 +970,43 @@ def split_nar_ops(text: str) -> tuple[str, str]:
     # No markers: treat whole body as narration if it looks like prose.
     if content.lstrip().startswith("{") and '"narration"' in content:
         raise TurnDslError("Response looks like JSON, not NAR+OPS form.")
-    return content, ""
+    return _split_headless_ops(content)
+
+
+# An op line: a capitals label and its colon at the line start ("SUMMARY: ...", "CAST: interacting C").
+_HEADLESS_OP_LINE_RE = re.compile(r"^[ \t]*([A-Z][A-Z_]{1,20})[ \t]*:")
+
+
+def _split_headless_ops(narration: str) -> tuple[str, str]:
+    """(prose, op block) for a reply whose op block has no OPS header.
+
+    staged run 2026-11-23 full6, magic T12: the draft wrote "SUMMARY: ... /
+    SCENE: action / GOAL: ..." and the rest of its ops straight after the
+    prose, with no ===OPS===, and every op line stayed in the stored story.
+    The block is the last stretch of lines that are all op lines (blank lines
+    between allowed), with at least two of them on the op list."""
+    lines = str(narration or "").split("\n")
+    start = None
+    known = 0
+    for index in range(len(lines) - 1, -1, -1):
+        line = lines[index]
+        if not line.strip():
+            continue
+        found = _HEADLESS_OP_LINE_RE.match(line)
+        if not found:
+            break
+        start = index
+        if normalize_opcode(found.group(1)):
+            known += 1
+    if start is None or known < 2:
+        return narration, ""
+    prose = "\n".join(lines[:start]).strip()
+    if not prose:
+        return narration, ""
+    from app import turn_ledger
+
+    turn_ledger.note("ops", "headless_op_block_split", lines=len(lines) - start)
+    return prose, "\n".join(lines[start:]).strip()
 
 
 # Near-misses seen from local models. A 7B wrote `MOV` once, and because an
@@ -2333,7 +2369,21 @@ def double_single_quoted_speech(narration: str) -> str:
 
 def parse_dsl_turn(text: str, player_input: str = "") -> dict[str, Any]:
     text = unglue_the(text, player_input)
+    from app.prose_state import cut_code_fence, unescape_literal_newlines
+
     narration, ops_block = split_nar_ops(text)
+    # Literal "\n" written in the prose is the break it stands for (staged run 2026-11-23 full6, relationships
+    # T8). Only the prose: an op's value uses "\n" between its fields (sonnet100 T73).
+    narration = unescape_literal_newlines(narration)
+    # From a code fence on the prose is the model talking about the task, not the story (full6
+    # relationships T10). A draft left short by the cut gets the depth retry like any short draft.
+    kept_story, fence_tail = cut_code_fence(narration)
+    if kept_story != narration and kept_story.strip():
+        from app import turn_ledger
+
+        turn_ledger.note("prose", "code_fence_tail_cut", text=(fence_tail or "```").strip()[:160],
+                         chars_left=len(kept_story))
+        narration = kept_story
     narration = double_single_quoted_speech(narration)
     placeholders: list[str] = []
     echoes: list[str] = []

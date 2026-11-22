@@ -533,15 +533,16 @@ class NoJunkPlacesOrSkills(unittest.TestCase):
 
 class TheWayToTheTownIsOneSentence(unittest.TestCase):
     def test_skills_the_town_west_of_the_player(self):
+        # The distance in words since full6 (map T12 read "9 cells" aloud).
         self.assertEqual(prompts.town_bearing_line({"town": "Stookworth", "cells": 3, "lies": "west"}),
-                         "Stookworth is 3 cells west of you.")
+                         "Stookworth lies west of you, a short walk away.")
         self.assertEqual(prompts.town_bearing_line({"town": "Stookworth", "cells": 1, "lies": "southeast"}),
-                         "Stookworth is 1 cell southeast of you.")
+                         "Stookworth lies southeast of you, close by.")
 
     def test_the_place_view_carries_the_sentence(self):
         view = prompts._place_view({"current_location": {"name": "Outside Stookworth", "code": "L6",
                                                          "from_town": {"town": "Stookworth", "cells": 3, "lies": "west"}}})
-        self.assertEqual(view["from_town"], "Stookworth is 3 cells west of you.")
+        self.assertEqual(view["from_town"], "Stookworth lies west of you, a short walk away.")
 
 
 if __name__ == "__main__":

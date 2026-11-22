@@ -325,7 +325,7 @@ class OnMode(_TurnCase):
         self.assertTrue(self._notes(trace, "clerk_applied"), trace.get("engine"))
         clerk = (seen["context"].get("mechanics_context") or {}).get("clerk") or {}
         self.assertEqual(clerk.get("mode"), "on")
-        self.assertEqual(clerk.get("done"), ["the circuit board to Rosa Jansen [[J]], +5 bottle caps"])
+        self.assertEqual(clerk.get("done"), ["the circuit board to Rosa Jansen [[J]], for 5 bottle caps"])
         from app.turn_dsl import CLERK_RULE, build_dsl_user_prompt
 
         prompt = build_dsl_user_prompt(seen["context"], seen["model_input"])
