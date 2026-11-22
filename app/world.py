@@ -27847,6 +27847,7 @@ def apply_turn(
         if input_kind == "player" and clerk_forms.get("mode") == "on":
             try:
                 inv_changes = _drop_ops_the_clerk_decided(inv_changes, clerk_forms)
+                inv_changes = _drop_renamed_gains(inv_changes, clerk_forms, narration, player_input)
                 inv_changes = _hold_gains_shown_in_others_hands(conn, inv_changes, narration)
             except Exception as exc:
                 turn_ledger.note("clerk", "clerk_op_check_failed", error=f"{type(exc).__name__}: {exc}"[:200])
@@ -27892,6 +27893,19 @@ def apply_turn(
             except Exception as exc:
                 turn_ledger.note("inventory", "trade_settle_failed", error=f"{type(exc).__name__}: {exc}"[:200])
                 trade_note = None
+        # With the clerk on, coin leaves the purse only by an act of the player's own line the clerk settled:
+        # a sum the prose or the model's die takes otherwise (an invented debt, a fee nobody agreed) is not
+        # paid (staged-full 2026-11-22, items T23: "you owe me ... for my horse" emptied the purse).
+        clerk_loss_dropped = 0
+        if (input_kind == "player" and clerk_forms.get("mode") == "on" and isinstance(result.get("player"), dict)
+                and not clerk_done.get("coin_acts")):
+            loss = _purse.turn_units(result["player"], _currency.current_set())
+            if loss < 0:
+                _purse.drop_gold(result["player"])
+                result["player"].pop("gold_band", None)
+                clerk_loss_dropped = loss
+                turn_ledger.note("clerk", "clerk_loss_not_settled", units=loss,
+                                 why="no act of the player's line the clerk settled moves this coin")
         # One record of the gold: the note says what finally moved and why,
         # so the prose trim and the trace read the same number (#69).
         if isinstance(gold_note, dict) and "gold_delta" in gold_note:
@@ -27908,7 +27922,8 @@ def apply_turn(
                 gold_note["gold_delta"] = _purse.legacy_value(final_units, world_set)
                 not_shown = (band_report or {}).get("voided_spend", {}).get("why") == "loss_not_shown" if isinstance(band_report, dict) else False
                 gold_note["changed_by"] = (
-                    "trade" if (trade_note or {}).get("gold_changed")
+                    "clerk_loss_not_settled" if clerk_loss_dropped
+                    else "trade" if (trade_note or {}).get("gold_changed")
                     else "loss_not_shown" if voided and not_shown else "voided" if voided
                     else "refused_purchase" if (purse_note or {}).get("refused_purchase")
                     else "clamped_to_purse" if (purse_note or {}).get("clamped") else "later_gate"
@@ -29623,6 +29638,8 @@ def _clerk_done_line(req: dict[str, Any], out: dict[str, Any], cset: dict[str, A
         return f"the {name}, taken"
     if act == "use":
         return f"the {name}, in hand"
+    if act == "consume":
+        return f"the {name}, used up"
     return f"the {name}, set down"
 
 
@@ -29682,6 +29699,13 @@ def _clerk_requests_for_line(
         return None
     line = _player_line(player_input).strip()
     if not line:
+        return None
+    with connect().closing() as conn:
+        items_on = _play_system_enabled(conn, "items_enabled", True)
+    if not items_on:
+        # Items off: the clerk says nothing, refuses nothing and asks nothing (staged-full 2026-11-22,
+        # relationships: "Nothing here is a nearest thing." inserted into a game with no items).
+        turn_ledger.note("clerk", "clerk_items_off", mode=mode)
         return None
     chosen = ask or clerk_read.ASK_OVERRIDE[0] or _model_clerk_ask(usage, trace)
     people = attack_intent.people_here(context)
@@ -29865,6 +29889,21 @@ def _clerk_requests_for_line(
             pack["answer"]["offer_id"] = int((answer_out.get("offer") or {}).get("id") or pack["answer"].get("offer_id") or 0)
         elif answer_seen and answer_seen.get("action") == "accept":
             pack["answer"]["decision"] = "accepted"
+    if mode == "on" and not requests and not answer_out and not offers:
+        # A look at the player's own things is answered from the inventory, as a fact the narrator shows
+        # (staged-full 2026-11-22, items: pack looks listed contents the save never held). No prompt text: the
+        # list rides in the done lines like any settled fact.
+        from app.clerk_scene import is_own_gear_check
+
+        if is_own_gear_check(line) and not clerk_read._VERB_RE.search(line):
+            names = []
+            for r in rows:
+                name = str(r.get("name") or "").strip()
+                qty = int(r.get("quantity") or 1)
+                if name:
+                    names.append(f"{name} x{qty}" if qty > 1 else name)
+            done.append(("on you: " + ", ".join(names[:12])) if names else "on you: nothing")
+            turn_ledger.note("clerk", "clerk_pack_listed", items=names[:12])
     if mode == "on":
         pack["done"] = done
         pack["refused"] = refused
@@ -30275,6 +30314,52 @@ def _clerk_decided_items(pack: dict[str, Any]) -> list[tuple[str, str]]:
         reason = str(verdict.get("reason") or ("clerk_ok" if verdict.get("ok") else "")) or "undecided"
         out.append((name, reason))
     return out
+
+
+_RENAMED_TAKE_RE = re.compile(
+    r"\byou\s+(?:\w+ly\s+)?(?:pick(?:s|ed)?\s+up|take|took|grab|grabbed|lift|lifted|scoop|scooped|pocket|pocketed|"
+    r"tuck|tucked|stow|stowed|slip|slipped|collect|collected|gather|gathered|buy|bought|accept|accepted|receive|received)\b",
+    re.I,
+)
+
+
+def _drop_renamed_gains(inv_changes: list[dict[str, Any]], pack: dict[str, Any], narration: str,
+                        player_input: str) -> list[dict[str, Any]]:
+    """On mode: the clerk moved exactly one thing to the player this turn, and the narrator's op gains a thing the
+    player's line never names, shown in a sentence where you take or receive it ("You pick up the fallen fruit"
+    beside the clerk's apple): one thing under a second name, dropped (staged-full 2026-11-22, items T46 filed
+    both "apple" and "fallen fruit"). A gain the scene shows some other way stands. Pure but for the note."""
+    gained: list[tuple[str, int]] = []
+    for entry in pack.get("applied") or []:
+        for change in (entry or {}).get("inventory") or []:
+            try:
+                delta = int((change or {}).get("quantity_delta") or 0)
+            except (TypeError, ValueError):
+                delta = 0
+            if delta > 0:
+                gained.append((str(change.get("name") or ""), delta))
+    if len(gained) != 1 or not inv_changes:
+        return inv_changes
+    line_l = str(player_input or "").lower()
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+", str(narration or "")) if s.strip()]
+    kept: list[dict[str, Any]] = []
+    for change in inv_changes:
+        name = _bare_item_name(str((change or {}).get("name") or ""))
+        try:
+            delta = int((change or {}).get("quantity_delta") or 0)
+        except (TypeError, ValueError):
+            delta = 0
+        if not name or delta != gained[0][1] or _sentence_mentions_item(line_l, name, _item_name_tokens(name)):
+            kept.append(change)
+            continue
+        shown = next((s for s in sentences if _sentence_mentions_item(s.lower(), name, _item_name_tokens(name))
+                      and _RENAMED_TAKE_RE.search(s)), None)
+        if shown is None:
+            kept.append(change)
+            continue
+        turn_ledger.note("clerk", "clerk_renamed_gain_dropped", item=name, clerk_item=gained[0][0], sentence=shown[:200],
+                         why="the clerk already moved the one thing the line takes; this is it under another name")
+    return kept
 
 
 def _drop_ops_the_clerk_decided(inv_changes: list[dict[str, Any]], pack: dict[str, Any]) -> list[dict[str, Any]]:
@@ -31106,7 +31191,7 @@ def play_turn(
             turn_ledger.note("clerk", "clerk_read_failed", error=f"{type(exc).__name__}: {exc}"[:200])
             clerk_pack = None
         if clerk_pack and (clerk_pack.get("requests") or clerk_pack.get("candidates") or clerk_pack.get("holdings")
-                           or clerk_pack.get("debts") or clerk_pack.get("answer")):
+                           or clerk_pack.get("debts") or clerk_pack.get("answer") or clerk_pack.get("done")):
             mechanics_context["clerk"] = {
                 key: clerk_pack[key] for key in ("mode", "requests", "verdicts", "done", "refused", "holdings", "debts")
                 if key in clerk_pack

@@ -1391,6 +1391,10 @@ _LABEL_LINE_RE = re.compile(
     r"(?:\s*\((?:[^()]|\([^()]*\))*\))*"
     r"(?:\s*[-–—]\s*[^.!?\"“\n]*)?\s*$"
 )
+# The clerk's own packet line, pasted (world._clerk_holdings_here): "Beatrix Grisham [[B]] holds: crisp, lemon".
+_HOLDINGS_LINE_RE = re.compile(
+    r"^\s*(?:The\s+)?[A-Z][\w'’-]*(?:\s+[A-Z][\w'’-]*){0,4}\s*\[\[[A-Z]{1,3}\]\]\s+holds:\s+[^.!?\"“\n]*\.?\s*$"
+)
 # Stage directions about the scene itself, not about what happens in it.
 _STAGE_SENTENCE_RE = re.compile(
     # A shift to somewhere, or a shift and nothing else, is about the scene as
@@ -1484,6 +1488,10 @@ def repair_meta_leaks(text: str) -> tuple[str, list[dict[str, Any]]]:
             continue
         if line.strip() and "[[" in line and _LABEL_LINE_RE.match(line):
             fixes.append({"why": "label_line", "text": line.strip()[:160]})
+            continue
+        if line.strip() and "[[" in line and _HOLDINGS_LINE_RE.match(line):
+            # The clerk's packet line pasted whole (staged-full 2026-11-22, items T48).
+            fixes.append({"why": "holdings_line", "text": line.strip()[:160]})
             continue
         kept_lines.append(line)
     out = re.sub(r"\n{3,}", "\n\n", "\n".join(kept_lines)).strip()

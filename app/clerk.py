@@ -40,7 +40,9 @@ from app import currency, rng, turn_ledger
 from app import purse as _purse
 from app import trade
 
-ACTS: tuple[str, ...] = ("give", "take", "sell", "buy", "pay", "use", "drop")
+# "consume": a held thing eaten, drunk or otherwise used up; one comes off the inventory (staged-full 2026-11-22,
+# items T8/T14/T33/T37: every lemon and apple eaten stayed in the pack).
+ACTS: tuple[str, ...] = ("give", "take", "sell", "buy", "pay", "use", "drop", "consume")
 SOURCES: tuple[str, ...] = ("line", "scene")
 OWNER_KINDS: tuple[str, ...] = ("npc", "place")
 
@@ -137,6 +139,10 @@ _CODE_RE = re.compile(r"^[A-Za-z]{1,3}\d{0,6}$")
 
 
 def _int(value: Any, default: int = 0) -> int:
+    if value is None or value == "":
+        # Read as missing without raising: every None here was a swallowed TypeError in the turn's ledger
+        # (staged-full 2026-11-22, "TypeError at clerk.py:141" on most clerk turns).
+        return default
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -724,6 +730,20 @@ def coin_units_of(name: str, qty: int, cset: dict[str, Any]) -> int:
 # ---------------------------------------------------------------------------
 
 
+def seller_stock(conn: sqlite3.Connection, npc_id: int, name: str, here: int) -> tuple[str, int, dict[str, Any]] | None:
+    """(owner kind, owner id, holding row) for the thing a seller sells: their own holding first, else a holding
+    of the place they stand in (staged-full 2026-11-22, skills T11: the billhooks on the shop's racks are the
+    shopkeeper's to sell). None when neither holds it."""
+    row = holding_row(conn, "npc", npc_id, name)
+    if row:
+        return "npc", int(npc_id), row
+    if here:
+        row = holding_row(conn, "place", here, name)
+        if row:
+            return "place", int(here), row
+    return None
+
+
 def _verdict(ok: bool, reason: str, facts: dict[str, Any], request: dict[str, Any]) -> dict[str, Any]:
     if not ok:
         turn_ledger.note("clerk", reason, request=request, facts=facts)
@@ -751,7 +771,7 @@ def check(conn: sqlite3.Connection, request: dict[str, Any]) -> dict[str, Any]:
     # --- held: the mover holds the thing (give, sell, drop, use; take reads the other's holdings) ---
     held_row = None
     held_qty = 0
-    if act in ("give", "sell", "drop", "use"):
+    if act in ("give", "sell", "drop", "use", "consume"):
         if item is None:
             facts["why"] = "no item named"
             return _verdict(False, NOT_HELD, facts, req)
@@ -829,9 +849,13 @@ def check(conn: sqlite3.Connection, request: dict[str, Any]) -> dict[str, Any]:
         if req.get("amount") is not None:
             facts["amount_stated"] = req["amount"]
         if other is not None and other["kind"] == "npc":
-            stock = holding_row(conn, "npc", other["id"], name)
+            stock = seller_stock(conn, other["id"], name, here) if act == "buy" else None
+            if act == "sell":
+                row = holding_row(conn, "npc", other["id"], name)
+                stock = ("npc", other["id"], row) if row else None
             if stock:
-                facts["stock"] = _int(stock["qty"])
+                facts["stock"] = _int(stock[2]["qty"])
+                facts["stock_owner"] = f"{stock[0]}:{stock[1]}"
 
     # --- can_pay: the payer's purse covers the price ---
     if act in ("buy", "pay", "sell"):
@@ -868,7 +892,7 @@ def check(conn: sqlite3.Connection, request: dict[str, Any]) -> dict[str, Any]:
         return _verdict(False, NO_OFFER, facts, req)
 
     # --- quantity: enough of it ---
-    if act in ("give", "sell", "drop", "use") and held_qty < qty:
+    if act in ("give", "sell", "drop", "use", "consume") and held_qty < qty:
         return _verdict(False, SHORT, facts, req)
     if act == "buy" and "stock" in facts and facts["stock"] < qty:
         return _verdict(False, SHORT, facts, req)
@@ -961,6 +985,10 @@ def apply(conn: sqlite3.Connection, request: dict[str, Any], *, turn: int) -> di
     elif act == "use":
         applied["used"] = {"name": name, "qty": qty}
         line = f"Used {name}."
+    elif act == "consume":
+        applied["inventory"].append(_move_inventory(conn, name, -qty, "consumed"))
+        applied["used"] = {"name": name, "qty": qty, "consumed": True}
+        line = f"Used up {name} x{qty}."
     elif act == "take":
         hold(conn, other["kind"], other["id"], name, -qty, turn)
         applied["holdings"][f"{other['kind']}:{other['id']}"] = {name: -qty}
@@ -1003,8 +1031,10 @@ def apply(conn: sqlite3.Connection, request: dict[str, Any], *, turn: int) -> di
             set_npc_purse(conn, other["id"], had + price)
             applied["npc_purse"][other["id"]] = price
             if "stock" in facts:
-                hold(conn, "npc", other["id"], name, -qty, turn)
-                applied["holdings"][f"npc:{other['id']}"] = {name: -qty}
+                owner = str(facts.get("stock_owner") or f"npc:{other['id']}")
+                kind, _, owner_id = owner.partition(":")
+                hold(conn, kind, _int(owner_id), name, -qty, turn)
+                applied["holdings"][owner] = {name: -qty}
         settled = _settle_offer(conn, _int(facts.get("offer_id")), price, turn)
         applied["offer"] = _int((settled or {}).get("id"))
         line = f"Bought {name} x{qty} from {other_label} for {currency.format_amount(price, cset)}."
@@ -1267,7 +1297,8 @@ def propose_price(
     out: dict[str, Any] = {"decision": "", "offer": None, "price": 0, "asking": 0, "basis": "", "line": "",
                            "request": None, "check": None, "haggle": None, "verdict": None}
     if act == "buy":
-        stock = holding_row(conn, "npc", other["id"], name)
+        found = seller_stock(conn, other["id"], name, here)
+        stock = found[2] if found else None
         if stock is None or _int(stock["qty"]) < qty:
             facts["item"] = {"name": name, "code": "", "held": _int(stock["qty"]) if stock else 0}
             if stock is None and not stock_denied and not holdings_of(conn, "npc", other["id"]):

@@ -162,6 +162,14 @@ _PLAYER_SPEECH_RE = re.compile(
     r"name|named|quote|quoted|counter|countered|haggle|haggled|bargain|bargained)\b",
     re.I,
 )
+# A quote the player's own speech tag sits right beside: '"...," you say', 'you ask her, "..."'.
+_PLAYER_TAGGED_QUOTE_RE = re.compile(
+    r"[\"”]\s*,?\s*you\s+(?:say|said|ask|asked|tell|told|reply|replied|offer|offered|add|added|answer|answered|"
+    r"counter|countered|propose|proposed|suggest|suggested|call|called)\b|"
+    r"\byou\s+(?:say|said|ask|asked|tell|told|reply|replied|offer|offered|add|added|answer|answered|counter|countered|"
+    r"propose|proposed|suggest|suggested|call|called)\b[^\"“”]{0,30}[,:]\s*[\"“]",
+    re.I,
+)
 _FIND_AFTER_RE = re.compile(
     r"\byou\s+(?:find|spot|notice|see|uncover|dig\s+out|pry\s+(?:loose|free|out)|catch\s+sight\s+of|come\s+across|turn\s+up|"
     r"make\s+out|discover|pull\s+out|fish\s+out|tug\s+free|work\s+free|pull\s+free|pluck|lift|pick\s+up|take|grab|snatch|"
@@ -496,7 +504,8 @@ def coin_find(text: str, sentence: str, cset: dict[str, Any], *, seed: int = 0, 
 # ---------------------------------------------------------------------------
 
 
-def _offer_candidates(every, body, people, inventory_rows, cset, line_items: list[str] | None = None) -> list[dict[str, Any]]:
+def _offer_candidates(every, body, people, inventory_rows, cset, line_items: list[str] | None = None,
+                      line_sums: list[int] | None = None) -> list[dict[str, Any]]:
     """A price quoted in the scene. ``line_items`` are the things the player's line or the open offers name:
     a quote with the thing as "it" or no thing at all ("It'll cost you twenty though", stage 8b F-AF) is for
     the first of them."""
@@ -505,10 +514,19 @@ def _offer_candidates(every, body, people, inventory_rows, cset, line_items: lis
     out: list[dict[str, Any]] = []
     for i, (_s, _e, sent) in enumerate(every):
         sums = quoted_sums(sent, cset)
-        if not sums or not _PRICE_CUE_RE.search(sent):
+        if not sums or not (_PRICE_CUE_RE.search(sent) or _COSTS_RE.search(sent)):
+            # "A good billhook runs 12 gold pieces" is a quote too (staged-full 2026-11-22, skills T10).
             continue
         if players_own(sent) and not _has_quote(sent):
             # The player's own act ("You ..., offering ten bottle caps") is the player's offer, not a quote.
+            continue
+        if _PLAYER_TAGGED_QUOTE_RE.search(sent):
+            # The player's own words told back ('"Three silver for the belt knife, then," you say to her'): an offer
+            # comes from the seller or the engine's counter, never the player's bid (staged-full 2026-11-22, magic T9).
+            continue
+        if line_sums and sums[0] in line_sums and re.search(r"\?\s*[\"”’]?", sent):
+            # The player's own sum asked back ('"Two copper for this lemon?" she says'): the bid echoed, never
+            # the seller's quote (staged-full 2026-11-22, items T44).
             continue
         who = _speaker(every, i, body, people)
         if not who:
@@ -609,8 +627,14 @@ def _handed_candidates(every, body, people, inventory_rows, cset) -> list[dict[s
             noun = clerk_read.noun_after(obj, cset, people)
             if not noun or not _is_thing(noun[0], cset, people) or _held(noun[0], inventory_rows):
                 continue
+            if _cut_short(noun[0], sent[m.end():]):
+                # A fragment, not a thing: "her produce cart past", "a sample of his finest" (staged-full
+                # 2026-11-22, items T1/T8 filed both as holdings).
+                continue
             tail = sent[m.end():m.end() + 60]
-            if m.re is _HANDED_RE and not (_TO_YOU_RE.search(tail) or re.search(r"\byou\b", sent[max(0, m.start() - 20):m.end()], re.I)
+            # "you" counts beside the hand-over only as its object (the verb's own "you"), not as "calls out to you
+            # as she pushes her cart past" (items T1).
+            if m.re is _HANDED_RE and not (_TO_YOU_RE.search(tail) or re.search(r"\byou\b", m.group(0), re.I)
                                            or re.search(r"\b(?:out|over|across)\b", m.group(0), re.I)):
                 continue
             who = _speaker(every, i, body, people)
@@ -629,6 +653,23 @@ def _handed_candidates(every, body, people, inventory_rows, cset) -> list[dict[s
                                          for o in out):
             out.append(found)
     return out
+
+
+_DANGLING_WORDS = {"past", "by", "along", "over", "out", "away", "back", "up", "down", "off", "through", "around",
+                   "across", "aside", "toward", "towards", "of", "his", "her", "their", "its", "my", "your", "our"}
+
+
+def _cut_short(noun: str, after: str) -> bool:
+    """The noun phrase read is a cut-off fragment: it ends on a direction or a possessive ("produce cart past"),
+    or on a superlative with the phrase running on past the word cap ("sample of his finest" | "saddle hides")."""
+    words = noun.lower().split()
+    if not words:
+        return True
+    if words[-1] in _DANGLING_WORDS:
+        return True
+    nxt = re.match(r"\s+([a-z][\w'’-]*)", after or "")
+    runs_on = bool(nxt) and not re.fullmatch(clerk_read._STOP, nxt.group(1), re.I)
+    return runs_on and ("of" in words or words[-1].endswith("est"))
 
 
 def _same_item(a: str, b: str) -> bool:
@@ -1150,7 +1191,8 @@ def proposals_from_scene(
 
     if every:
         line_items = _line_items(player_line, player_offers, open_offers, rows, people, cset)
-        candidates.extend(_offer_candidates(every, body, people, rows, cset, line_items))
+        candidates.extend(_offer_candidates(every, body, people, rows, cset, line_items,
+                                            line_sums=clerk_read.amounts_in(_norm(player_line), cset)))
         candidates.extend(_handed_candidates(every, body, people, rows, cset))
         candidates.extend(_find_candidates(every, body, people, rows, cset, place, player_line, seed=seed, turn=turn, report=report))
     # A beat the must-show contradicted (the clerk refused it, or it says otherwise than the settled form) is
@@ -1288,8 +1330,16 @@ def file_proposals(conn: sqlite3.Connection, proposals: list[dict[str, Any]], *,
         qty = max(1, int(p.get("qty") or 1))
         unit_price = max(0, int(p.get("unit_price") or 0))
         existing = clerk._offer_for(conn, offer_kind, name, owner_id if kind == "npc" else 0)
-        if existing is not None and int(existing.get("total_price") or 0) == unit_price * qty:
+        if existing is not None and int(clerk._offer_price(existing)) == unit_price * qty:
             entry = {"what": "offer", "kind": offer_kind, "item": name, "price": unit_price * qty, "id": int(existing["id"]), "already": True}
+        elif (existing is not None and kind == "npc" and unit_price * qty > 0 and not p.get("counter")
+              and existing.get("status") in trade.OPEN_STATES and str(existing.get("note") or "") != GIFT_NOTE):
+            # The same seller names a new price for the same thing: it replaces the one on the table as a counter,
+            # never a second open offer beside it (staged-full 2026-11-22, magic T9/T10: two offers for one knife,
+            # and the player's "pay $40000" settled the cheaper one).
+            countered = trade.counter_offer(conn, int(existing["id"]), price=unit_price * qty, turn=turn)
+            entry = {"what": "offer", "kind": offer_kind, "item": name, "price": unit_price * qty, "id": int(existing["id"]),
+                     "by": p.get("by"), "replaced": int(clerk._offer_price(existing)), "countered": countered is not None}
         else:
             offer = trade.open_offer(conn, trade.make_offer(
                 kind=offer_kind, item_name=name, quantity=qty, unit_price=unit_price, cset=cset,

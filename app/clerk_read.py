@@ -90,6 +90,10 @@ _VERBS: tuple[tuple[str, str], ...] = (
             r"activate|activating"),
     ("drop", r"drop|dropping|discard|discarding|set\s+down|setting\s+down|put\s+down|putting\s+down|"
              r"toss\s+away|leave\s+behind"),
+    # A held thing used up (staged-full 2026-11-22, items T8/T14/T33/T37).
+    ("consume", r"eat|eating|drink|drinking|consume|consuming|quaff|quaffing|swallow|swallowing|devour|devouring|"
+                r"gulp\s+down|gulping\s+down|gulp|gulping|munch\s+on|munching\s+on|munch|munching|chew|chewing|"
+                r"nibble|nibbling|finish\s+off|finishing\s+off"),
 )
 _VERB_RE = re.compile(r"\b(?:" + "|".join(f"(?P<{act}>{forms})" for act, forms in _VERBS) + r")\b", re.I)
 _ANY_VERB = r"(?:" + "|".join(forms for _, forms in _VERBS) + r"|trade|swap|barter|help|work|fight|talk|speak|see|look)"
@@ -108,6 +112,14 @@ _ACCEPT_LEAD_RE = re.compile(r"^\s*(?:deal|done|fine|agreed|alright|all\s+right|
 _CLAUSE_SPLIT_RE = re.compile(r"[,;.?\n]+|!(?=\s|$)|\s+(?:and|then|but)\s+(?=\w)", re.I)
 _ASKED_RE = re.compile(r"\b(?:ask|asks|asking|asked|whether|wonder|wondering)\b", re.I)
 _QUESTION_RE = re.compile(r"\?\s*$")
+# A wish, a request for leave or an offer to help just before the verb: "I'd like to", "I want to", "can I",
+# "let me" (staged-full 2026-11-22).
+_WANT_RE = re.compile(
+    r"(?:\b(?:like|love|want|wanna|wish|hope|hoping|intend|intending|mean|meaning|plan|planning)\s+to"
+    r"|\b(?:can|could|may|might|shall|should|would)\s+(?:i|we)(?:\s+please)?"
+    r"|\blet\s+(?:me|us)|\blet[’']s)\s*$",
+    re.I,
+)
 _ITEM_CODE_RE = re.compile(r"(?:!|\[\[)(I\d{1,6})(?:\]\])?", re.I)
 _NPC_CODE_RE = re.compile(r"(?:@|\[\[)([A-Z]{1,3})(?:\]\])?(?![\w])", re.I)
 _PLACE_CODE_RE = re.compile(r"(?:#|\[\[)(L\d{1,6})(?:\]\])?", re.I)
@@ -140,6 +152,13 @@ _OBJECT_NAME_RES = (
 _NOT_A_NAME = {"I", "I'm", "I'll", "I'd", "I've"}
 # "take out my multimeter": a held thing brought out is in hand (use), not taken from the place (stage 7, F-P).
 _TAKE_OUT_RE = re.compile(r"^\s+out\b", re.I)
+# "take the lemon out of my pack", "take the apple from my bag": the player's own thing brought out (staged-full
+# 2026-11-22, items T8), never a take from the place.
+_FROM_OWN_RE = re.compile(r"\b(?:out\s+of|from|from\s+inside|from\s+within)\s+(?:my|our)\b", re.I)
+# "eat it", "drink them": the thing a clause before named.
+_TAKE_OFF_RE = re.compile(r"^\s+off\b", re.I)
+_DEBT_WORDS_RE =re.compile(r"\b(?:debt|debts|owe|owed|owing|toward|towards|loan|fee|fine|toll|tax|dues|rent|wage|wages)\b", re.I)
+_IT_RE = re.compile(r"^\s*(?:it|them|that|this|one)\b", re.I)
 # The line's own words for a person it describes (stage 7, F-G2): a determiner, up to two describing words,
 # the kind word the row matched on, and one "in / at / by the <place>" phrase after it.
 _DESCRIBED_DET = r"(?:the|a|an|this|that|some|one|my|his|her|their|our|your)"
@@ -300,6 +319,22 @@ def thing_for(text: str, cset: dict[str, Any]) -> str | None:
         return None
     noun = _norm(m.group("noun")).lower()
     return noun if _is_thing(noun, cset) else None
+
+
+def person_object(after: str, people_here: list[dict[str, Any]] | None) -> bool:
+    """The verb's object is a person, not a thing: "grab Alditha Oldfield @D by the collar", "grab @D by the arm",
+    "take him by the shoulder" (staged-full 2026-11-22, fighting T38 filed a take of "oldfield"). A possessive
+    ("take @A's knife") is a thing of theirs, not them."""
+    head = after.lstrip()
+    if re.match(r"(?:@[A-Za-z]{1,3}|\[\[[A-Z]{1,3}\]\])(?!['’]s)(?![\w])", head):
+        return True
+    if re.match(r"(?:him|her|them|me)\s+(?:by|around|under|in|on|and|with)\b|(?:him|her|them)\s*[,.;!]?\s*$", head, re.I):
+        return True
+    m = re.match(r"(?:the\s+)?([A-Z][\w'’-]+)(?!['’]s)\b", head)
+    if m:
+        word = m.group(1).lower()
+        return any(word in {w.lower() for w in _name_words(str((p or {}).get("name") or ""))} for p in people_here or [])
+    return False
 
 
 def _name_words(name: str) -> list[str]:
@@ -590,6 +625,7 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
     seen: set[tuple[Any, ...]] = set()
     dropped: list[dict[str, Any]] = report.setdefault("dropped", []) if isinstance(report, dict) else []
     previous = ""
+    last_held: dict[str, Any] | None = None
     for start, clause in _clauses(text):
         if _QUESTION_RE.search(clause):
             previous = clause
@@ -633,6 +669,11 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
             after = clause[m.end():]
             if _ASKED_RE.search(before):
                 continue  # asked for or wondered about, not done
+            if _WANT_RE.search(before) and not amounts_in(clause, cset):
+                # "I'd like to buy a billhook", "Let me take the heavy end": a wish or a request with no sum
+                # is no move (staged-full 2026-11-22, skills T10 / T2). With a sum it is a bid and stands.
+                dropped.append({"act": act, "phrase": clause, "why": "wanted or asked leave for, not done"})
+                continue
             if _NOUN_USE_RE.search(before) or _TO_VERB_RE.match(after):
                 continue  # "in your hand", "the offer"; "offer to sell" (the inner verb is the act)
             if act in ("give", "sell", "pay") and _ME_RE.search(after[:14]):
@@ -663,9 +704,20 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
             item: dict[str, Any] | None = None
             qty = 1
             by = "name"
-            if act == "take" and held and _TAKE_OUT_RE.match(after):
-                # "take out my multimeter": a held thing brought out is in hand (stage 7, F-P).
+            if act == "take" and (_TAKE_OFF_RE.match(after) or (held and re.search(r"\boff\s*$", after, re.I))):
+                # "take off my boots": worn gear taken off is the equipment's business, never a take from the place
+                # (staged-full 2026-11-22, items T15). A "drop them" after it names the same thing.
+                if held:
+                    last_held = held
+                dropped.append({"act": "take", "phrase": clause, "why": "taken off, not taken"})
+                continue
+            if act == "take" and held and (_TAKE_OUT_RE.match(after) or _FROM_OWN_RE.search(after)):
+                # "take out my multimeter": a held thing brought out is in hand (stage 7, F-P); so is "take the
+                # lemon out of my pack" (staged-full 2026-11-22, items T8).
                 act = "use"
+            if act in ("consume", "drop") and not held and last_held is not None and _IT_RE.match(after):
+                # "... and eat it": the held thing the line named before.
+                held = last_held
             if act == "give":
                 wanted = thing_for(after, cset) if clause_amounts else None
                 if not wanted and clause_amounts and _FOR_PRONOUN_RE.search(after):
@@ -721,6 +773,10 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
                 if wanted:
                     act, item = "buy", {"name": wanted, "code": None}
             elif act == "take":
+                if person_object(after, people_here):
+                    # A person gripped is no take of a thing (fighting T38).
+                    dropped.append({"act": "take", "phrase": clause, "why": "a person, not a thing"})
+                    continue
                 noun = noun_after(after, cset, people_here)
                 coin = _coin_take(after, cset, holdings_here) if not noun else None
                 if noun:
@@ -737,7 +793,7 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
                     act = "buy"  # "take it for 4 gold": a purchase at that price
                 else:
                     amount = None
-            elif act in ("use", "drop"):
+            elif act in ("use", "drop", "consume"):
                 if not held:
                     continue
                 item, by = held, held["by"]
@@ -759,6 +815,8 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
                 # ask uses the line's own words for them (stage 7, F-G2).
                 other_words = described_person(clause, str(other["matched_word"]), cset)
             form = _form(act, item, qty, other, amount, by, clause, other_words)
+            if held:
+                last_held = held
             key = (form["act"], (form["item"] or {}).get("name"), form["other"], form["amount"])
             if key in seen:
                 continue
@@ -836,6 +894,8 @@ def act_phrase(form: dict[str, Any], cset: dict[str, Any]) -> str:
         return f"take the {item}"
     if act == "use":
         return f"use the {item}"
+    if act == "consume":
+        return f"eat, drink or use up the {item}"
     return f"drop the {item}"
 
 
@@ -854,7 +914,15 @@ def offer_answer(line: str, open_offers: list[dict[str, Any]] | None, cset: dict
     text = answer_text(line)
     if not text:
         return None
-    answer = trade.answer_from_line(rows, text, cset=cset)
+    from app.clerk import _offer_price
+
+    # The open offer whose price is the sum the line states is the one it answers (staged-full 2026-11-22,
+    # magic T10: "I pay her $40000" settled an offer at 3 silver beside the 4 gold counter).
+    stated = set(amounts_in(text, cset))
+    exact = [o for o in rows if stated and int(_offer_price(o)) in stated]
+    answer = trade.answer_from_line(exact, text, cset=cset) if exact else None
+    if not answer:
+        answer = trade.answer_from_line(rows, text, cset=cset)
     if not answer:
         return None
     offer = next((o for o in rows if int(o.get("id") or 0) == int(answer.get("offer_id") or 0)), None)
@@ -876,7 +944,12 @@ def _one_transaction(found: list[dict[str, Any]], report: dict[str, Any]) -> lis
     silver and take the knife' bought the knife at five silver and paid five silver again). A bare payment to the
     one a purchase in the same line is from, at that purchase's price, is the purchase's price: it is dropped
     (``report["dropped"]`` says so). A payment of another sum (a tip, a debt) stands."""
-    buys = [f for f in found if f.get("act") == "buy" and f.get("amount")]
+    found = _pay_and_take(found, report)
+    # "take the lemon out of my pack and eat it": bringing it out is part of using it up; the use up stands.
+    eaten = [str(f["item"]["name"]) for f in found if f.get("act") == "consume" and f.get("item")]
+    found = [f for f in found if not (f.get("act") == "use" and f.get("item")
+                                      and any(_same_thing(str(f["item"]["name"]), e) for e in eaten))]
+    buys =[f for f in found if f.get("act") == "buy" and f.get("amount")]
     if not buys:
         return found
     kept: list[dict[str, Any]] = []
@@ -893,6 +966,35 @@ def _one_transaction(found: list[dict[str, Any]], report: dict[str, Any]) -> lis
                 continue
         kept.append(form)
     return kept
+
+
+def _pay_and_take(found: list[dict[str, Any]], report: dict[str, Any]) -> list[dict[str, Any]]:
+    """A bare payment to someone and a take of a thing with no other owner named, in one line, are one purchase
+    of that thing from them at that sum (staged-full 2026-11-22, skills T11: "I pay @D the 12 gold he asked and
+    take the billhook" paid twelve gold and the take was refused, so the coin left and nothing came). Only when
+    there is exactly one such pay and one such take; otherwise the forms stand as read."""
+    pays = [f for f in found if f.get("act") == "pay" and not f.get("item") and f.get("amount") and f.get("other")]
+    takes = [f for f in found if f.get("act") == "take" and f.get("item") and not f.get("other")
+             and f.get("by") != "coin"]
+    if len(pays) != 1 or len(takes) != 1:
+        return found
+    pay, take = pays[0], takes[0]
+    if found.index(take) < found.index(pay) or _DEBT_WORDS_RE.search(str(pay.get("clause") or "")):
+        # "I take the discs ... and pay forty caps toward my debt": the take came first and the coin is a debt's.
+        return found
+    buy = {**take, "act": "buy", "other": pay["other"], "other_name": pay.get("other_name") or "",
+           "amount": int(pay["amount"]), "by": "code" if "code" in (pay.get("by"), take.get("by")) else "name",
+           "clause": f"{pay.get('clause') or ''}; {take.get('clause') or ''}".strip("; ")}
+    report.setdefault("dropped", []).append({
+        "act": "pay", "phrase": str(pay.get("clause") or ""),
+        "why": f"one transaction: the sum paid is the price of the {take['item']['name']} taken",
+    })
+    out: list[dict[str, Any]] = []
+    for form in found:
+        if form is pay:
+            continue
+        out.append(buy if form is take else form)
+    return out
 
 
 def _accept_form(offer: dict[str, Any], clause: str) -> dict[str, Any]:

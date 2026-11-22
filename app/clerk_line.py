@@ -51,6 +51,11 @@ _USE = (r"draw(?:s|ing|n)?|drew|rais(?:e|es|ed|ing)|level(?:s|led|ed|ling|ing)?|
 _DROP = (r"drop(?:s|ped|ping)?|set(?:s|ting)?\s+(?:it\s+|them\s+)?down|put(?:s|ting)?\s+(?:it\s+|them\s+)?down|"
          r"leav(?:e|es|ing)|left|discard(?:s|ed|ing)?|toss(?:es|ed|ing)?|let(?:s|ting)?\s+(?:it|them)?\s*go|"
          r"abandon(?:s|ed|ing)?|lay(?:s|ing)?\s+(?:it\s+|them\s+)?(?:down|aside)|laid|cast(?:s|ing)?\s+aside")
+_CONSUME = (r"eat(?:s|en|ing)?|ate|drink(?:s|ing)?|drank|drunk|consum(?:e|es|ed|ing)|quaff(?:s|ed|ing)?|"
+            r"swallow(?:s|ed|ing)?|devour(?:s|ed|ing)?|gulp(?:s|ed|ing)?|munch(?:es|ed|ing)?|chew(?:s|ed|ing)?|"
+            r"nibbl(?:e|es|ed|ing)|bit(?:e|es|ing|ten)?|sip(?:s|ped|ping)?|finish(?:es|ed|ing)?|down(?:s|ed|ing)?|"
+            r"apply|applies|applied|applying|rub(?:s|bed|bing)?")
+_NOUN_BEFORE_RE = re.compile(r"\b(?:your|the|his|her|their|my|our|its|a|an|this|that)\s+$", re.I)
 _VERBS_BY_ACT = {
     "give": _GIVE,
     "sell": _GIVE + "|" + _COIN_MOVE,
@@ -59,6 +64,7 @@ _VERBS_BY_ACT = {
     "take": _TAKE,
     "use": _USE,
     "drop": _DROP,
+    "consume": _CONSUME,
 }
 _VERB_RES = {act: re.compile(r"(?<![A-Za-z])(?:" + forms + r")(?![A-Za-z])", re.I) for act, forms in _VERBS_BY_ACT.items()}
 # The other side saying no to the move, in the sentence that shows it or the next.
@@ -173,6 +179,11 @@ _POOLS: dict[str, tuple[str, ...]] = {
         "The {I} is left where you stand.",
         "You let the {I} go.",
     ),
+    "consume": (
+        "Nothing is left of the {I}.",
+        "The {I} is used up.",
+        "You finish the {I}.",
+    ),
 }
 _REFUSALS: dict[str, tuple[str, ...]] = {
     "not_held_give": ("You have no {I} to give.", "There is no {I} on you to hand over.", "You carry no {I}."),
@@ -265,7 +276,7 @@ def line_for(request: dict[str, Any], verdict_or_applied: dict[str, Any] | None,
             key = "not_held_buy" if other else "not_held_buy_nobody"
         else:
             key = "not_held_take" if act == "take" else "not_held_sell" if act == "sell" else "not_held_drop" if act == "drop" \
-                else "not_held_use" if act == "use" else "not_held_give"
+                else "not_held_use" if act in ("use", "consume") else "not_held_give"
         return _fill(_pick(_REFUSALS[key], seed), I=item or "such thing", O=other, C=coins) if (item or act != "take") else ""
     if reason == clerk.NOT_HERE:
         if other:
@@ -450,7 +461,9 @@ def read(text: str, request: dict[str, Any], line: str, *, records: dict[str, An
     # Sentences that show the move: the verb, the item (a sum for a pure payment) and the other side.
     shows: list[int] = []
     for i, (_s, _e, sent) in enumerate(every):
-        if not verb_re.search(sent):
+        # A verb word after a determiner is a noun: "frowns at your offering" shows no sale (staged-full
+        # 2026-11-22, items T44: the sale was read as shown while she turned the price down).
+        if not any(not _NOUN_BEFORE_RE.search(sent[:m.start()]) for m in verb_re.finditer(sent)):
             continue
         has_thing = names_item(sent) if act != "pay" else bool(_sums_in(sent, money))
         if act in ("sell", "buy") and not has_thing:
