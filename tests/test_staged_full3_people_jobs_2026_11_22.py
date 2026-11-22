@@ -371,7 +371,9 @@ class SlotRestoresIntoANewDataDir(unittest.TestCase):
             before = {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
                       for t in ("dice_rolls", "price_index", "price_ledger", "trade_offers", "npcs", "locations")}
         world.save_campaign_slot("freshdir")
-        old_slot = world.campaign_slots_dir() / "freshdir"
+        # A slot keeps its large strings in the shared _blobs store beside it (world.externalise_blobs), so a
+        # save moves between data folders with its slots folder, blob store included, as it does here.
+        old_slots = world.campaign_slots_dir()
         saved_env = {k: os.environ.get(k) for k in isolated_data_env(tempfile.mkdtemp())}
         fresh = isolated_data_env(tempfile.mkdtemp(prefix="morkyn-staged3-fresh-"))
         os.environ.update(fresh)
@@ -380,7 +382,7 @@ class SlotRestoresIntoANewDataDir(unittest.TestCase):
             with connect().closing() as conn:
                 have = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
             self.assertNotIn("trade_offers", have, "the fresh dir must start without the first-use tables")
-            shutil.copytree(old_slot, world.campaign_slots_dir() / "freshdir")
+            shutil.copytree(old_slots, world.campaign_slots_dir(), dirs_exist_ok=True)
             world.load_campaign_slot("freshdir")
             with connect().closing() as conn:
                 after = {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in before}
