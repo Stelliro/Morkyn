@@ -557,8 +557,8 @@ class TheStorySeesWhatTheyAre(unittest.TestCase):
         self.assertNotIn("Guard 1", packet)
         people = json.loads(packet)["world_state"]["current_location"].get("people") or []
         shown = {p["code"]: p["name"] for p in people}
-        self.assertEqual(shown.get(rows["Ghoul"]["code"]), "an unnamed ghoul")
-        self.assertEqual(shown.get(rows["Guard"]["code"]), "an unnamed guard")
+        self.assertEqual(shown.get(rows["Ghoul"]["code"]), "a ghoul")
+        self.assertEqual(shown.get(rows["Guard"]["code"]), "a guard")
 
     def test_a_figure_named_later_is_shown_by_name(self):
         from app import unnamed
@@ -569,11 +569,11 @@ class TheStorySeesWhatTheyAre(unittest.TestCase):
             {"name": "Ghoul 10", "kind": "Ghoul", "kind_number": 10, "code": "C"},
         ]}]}
         names = unnamed.story_names(records)
-        self.assertEqual(names, {"Ghoul 1": "an unnamed ghoul", "Ghoul 10": "an unnamed ghoul"})
+        self.assertEqual(names, {"Ghoul 1": "a ghoul", "Ghoul 10": "a ghoul"})
         view = unnamed.story_view({"line": "Ghoul 1 [[B]] and Ghoul 10 [[C]] circle Kade [[A]]."}, names)
-        self.assertEqual(view["line"], "an unnamed ghoul [[B]] and an unnamed ghoul [[C]] circle Kade [[A]].")
-        self.assertEqual(unnamed.story_label("Woman"), "an unnamed woman")
-        self.assertEqual(unnamed.story_label("Raider"), "an unnamed raider")
+        self.assertEqual(view["line"], "a ghoul [[B]] and a ghoul [[C]] circle Kade [[A]].")
+        self.assertEqual(unnamed.story_label("Woman"), "a woman")
+        self.assertEqual(unnamed.story_label("Raider"), "a raider")
 
     def test_the_paragraph_briefs_show_it_too(self):
         from app import narration_pipeline, unnamed
@@ -593,7 +593,7 @@ class TheStorySeesWhatTheyAre(unittest.TestCase):
             briefs = narration_pipeline.build_paragraph_briefs(
                 {"paragraphs": 1}, context, "i talk to Woman 1",
                 narration_pipeline.NarrationLedger(1, "i talk to Woman 1", {"paragraphs": 1}))
-        self.assertEqual(captured["names"], {"Woman 1": "an unnamed woman"})
+        self.assertEqual(captured["names"], {"Woman 1": "a woman"})
         self.assertNotIn("Woman 1", json.dumps(briefs))
 
 
@@ -691,7 +691,7 @@ class NoNumberInTheStory(unittest.TestCase):
         self.assertTrue(story)
         for user in story:
             self.assertEqual(label.findall(user), [], user[:160])
-        self.assertIn("an unnamed ghoul [[", "\n".join(story))
+        self.assertIn("a ghoul [[", "\n".join(story))
         self.assertEqual(label.findall(narration), [], narration)
         # A small ask about plain text keeps the number only where two would read alike ("Is Ghoul 1 dead").
         for _s, user in sent:

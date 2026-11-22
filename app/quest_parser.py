@@ -106,7 +106,9 @@ _JOB_RE = re.compile(
 # words the job list has never seen (playtest #81: "any work i can do?" was
 # answered with an offer on T10, and nothing read it).
 _ASKS_WORK_RE = re.compile(
-    r"\b(?:any|some|a|the|honest|paying|more) (?:work|jobs?|tasks?|errands?|employment)\b|"
+    # "is there another job I can do for you" (staged full run 2026-11-22, factions T18).
+    r"\b(?:any|some|a|the|honest|paying|more|another|other) (?:work|jobs?|tasks?|errands?|employment)\b|"
+    r"\b(?:anything|something)(?: else)? (?:i|we) (?:can|could|might) do for (?:you|ya)\b|"
     # A contract asked for, in the asking shape ("a contract I could run", "any contracts going",
     # base100 T11); the noun alone ("I tear up the contract", "I read the contract") asks for nothing.
     r"\b(?:a|an|any|some) contracts?(?: (?:that|which))?(?: (?:i|we) (?:could|can|might|may|should)\b|"
@@ -285,6 +287,10 @@ def player_takes_job(
         return False
     if _HOLDS_OFF_RE.search(own) or _REFUSES_RE.search(own):
         return False
+    # A line that names a job's code takes that job only (jobs bind by reference).
+    codes = named_quest_codes(own)
+    if codes and quest_code_of(quest) not in codes:
+        return False
     if player_accepts(own) and _means_this_offer(quest, existing, own):
         return True
     # "I'll take the patrol" for "Help with mudflats patrol" (7B run 27, T3):
@@ -349,8 +355,34 @@ _TYPED_DECLINE_RE = re.compile(
 )
 
 
+_QUEST_CODE_RE = re.compile(r"(?<![A-Za-z0-9])(?:@|\[\[)?Q(\d+)(?:\]\])?(?![A-Za-z0-9])")
+
+
+def named_quest_codes(player_input: str) -> set[str]:
+    """The job codes the player's own line names (@Q2, [[Q2]], Q2)."""
+    return {f"Q{m.group(1)}" for m in _QUEST_CODE_RE.finditer(_player_own_line(player_input))}
+
+
+def quest_code_of(quest: dict[str, Any] | None) -> str:
+    if not isinstance(quest, dict):
+        return ""
+    code = str(quest.get("code") or "").strip().upper()
+    if not code and quest.get("id"):
+        code = f"Q{int(quest['id'])}"
+    return code
+
+
 def _means_this_offer(quest: dict[str, Any], existing: list[dict[str, Any]] | None, player_input: str) -> bool:
-    """A typed answer can only mean ``quest``: it is the one offer open, or the line names its title."""
+    """A typed answer can only mean ``quest``: the line names its code, or it is the one offer open, or the
+    line names its title.
+
+    Jobs bind by reference (CLAUDE.md, 2026-10-18): a line that names a job's
+    code means that job and no other. "I accept @Q2" took Q1 as well while Q1
+    was the one offer listed (staged full run 2026-11-22, magic T5).
+    """
+    codes = named_quest_codes(player_input)
+    if codes:
+        return quest_code_of(quest) in codes
     words = _title_words(str(quest.get("title") or ""))
     if words and words & set(re.findall(r"[a-z]{4,}", str(player_input or "").lower())):
         return True

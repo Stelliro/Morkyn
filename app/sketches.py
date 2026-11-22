@@ -706,6 +706,63 @@ def _revive(conn, faded: dict[str, Any], row: Any, turn: int, report: dict[str, 
                      faded_on=int(entry["turn_faded"] or 0))
 
 
+def revive_named_by_player(conn, player_line: str, turn: int = 0) -> list[str]:
+    """Faded people the player's line names by their code or full name, put back as they were.
+
+    A sketch fades from the world but the player may have seen them listed:
+    Mattias Heddle [[H]] faded at items T21 and the player's "I walk up to
+    Mattias Heddle @H and punch him" (T23-T25) opened a fight with no foe
+    (staged full run 2026-11-22). The code the player was shown keeps meaning
+    that person: a line naming a faded person's code (while no one else holds
+    it) or their full name brings their row back, same id and code, where they
+    were. Returns the names revived.
+    """
+    line = str(player_line or "")
+    if not line.strip():
+        return []
+    revived: list[str] = []
+    for faded in _faded(conn):
+        entry = conn.execute("SELECT * FROM faded_people WHERE id = ?", (int(faded["_faded_id"]),)).fetchone()
+        if entry is None:
+            continue
+        try:
+            record = json.loads(entry["record"] or "{}")
+        except Exception:
+            continue
+        code = str(record.get("code") or "").strip()
+        name = str(record.get("name") or "").strip()
+        code_free = bool(code) and conn.execute("SELECT 1 FROM npcs WHERE code = ?", (code,)).fetchone() is None
+        by_code = code_free and re.search(r"@" + re.escape(code) + r"(?![A-Za-z0-9_])", line) is not None
+        by_name = (
+            code_free and " " in name
+            and re.search(r"(?<![\w'])" + re.escape(name) + r"(?![\w'])", line, re.I) is not None
+        )
+        if not (by_code or by_name):
+            continue
+        cols = [str(c["name"]) for c in conn.execute("PRAGMA table_info(npcs)").fetchall()]
+        values = {key: record[key] for key in cols if key in record}
+        try:
+            conn.execute(
+                f"INSERT INTO npcs ({', '.join(values)}) VALUES ({', '.join('?' for _ in values)})",
+                tuple(values.values()),
+            )
+        except Exception as exc:
+            turn_ledger.note("npc", "faded_person_not_revived", name=name, code=code,
+                             error=f"{type(exc).__name__}: {exc}"[:200])
+            continue
+        for alias in json.loads(entry["aliases"] or "[]"):
+            conn.execute("INSERT OR IGNORE INTO aliases (alias, entity_type, entity_code) VALUES (?, 'npc', ?)", (alias, code))
+        talks = [int(t) for t in json.loads(entry["conversation_ids"] or "[]")]
+        if talks:
+            conn.execute(f"UPDATE conversations SET npc_id = ? WHERE npc_id IS NULL AND id IN ({','.join('?' * len(talks))})",
+                         (int(record["id"]), *talks))
+        conn.execute("DELETE FROM faded_people WHERE id = ?", (int(entry["id"]),))
+        revived.append(name)
+        turn_ledger.note("npc", "faded_person_named_by_player", name=name, code=code,
+                         by="code" if by_code else "name", faded_on=int(entry["turn_faded"] or 0), turn=int(turn or 0))
+    return revived
+
+
 def _revive_by_name(conn, turn: int, report: dict[str, Any]) -> None:
     """A sketch made this turn under a faded person's exact name is that person, come back."""
     fresh = conn.execute("SELECT * FROM npcs WHERE sketch_turn = ? ORDER BY id", (int(turn),)).fetchall()

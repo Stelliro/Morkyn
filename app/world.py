@@ -2269,6 +2269,38 @@ def _int_from_any(value: Any, fallback: int = 0) -> int:
         return fallback
 
 
+# How warm a stored or rolled attitude is, for "does this roll lower it".
+_ATTITUDE_WARMTH = {
+    "hostile": 0, "antagonistic": 1, "angry": 1, "condescending": 2, "apprehensive": 2, "suspicious": 3,
+    "wary": 3, "dismissive": 3, "cold": 3, "neutral": 4, "cordial": 5, "friendly": 6, "warm": 6,
+}
+
+
+def _social_attitude_held(stored: str, rolled: str, outcome: str, weight: str) -> tuple[str, str]:
+    """(attitude to write, why it was held or "") for a social roll on someone.
+
+    Stell (2026-10-21): a plain question may roll, but simpler asks are
+    easier and a greeting should not cost standing. A partial success never
+    lowers how someone feels; neither does any roll on an ask the rater found
+    free or ordinary (nothing much asked of the person). Skills T1's greeting
+    and work question rolled a 1 and dropped Dafydd to dismissive with trust -1;
+    factions T2 and T8's plain questions rolled partial and dropped attitude
+    neutral -> dismissive (staged full run 2026-11-22). A favour against their
+    interest that fails still cools them.
+    """
+    stored_key = str(stored or "").strip().lower() or "neutral"
+    rolled_key = str(rolled or "").strip().lower()
+    before = _ATTITUDE_WARMTH.get(stored_key, _ATTITUDE_WARMTH["neutral"])
+    after = _ATTITUDE_WARMTH.get(rolled_key, before)
+    if not rolled_key or after >= before:
+        return rolled, ""
+    if str(outcome or "") == "partial":
+        return stored_key, "partial_never_lowers"
+    if str(weight or "").lower() in {"free", "ordinary"}:
+        return stored_key, "plain_ask_never_lowers"
+    return rolled, ""
+
+
 def _playthrough_options(state: dict[str, Any]) -> dict[str, Any]:
     return ((state.get("settings") or {}).get("playthrough_options") or {})
 
@@ -16523,6 +16555,14 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
     if _looks_like_misfiled_location(npc):
         return None
     name = norm_name(str(npc.get("name", "")))
+    # A possessive is the person, not a new name: "Leofric Goodwin's" (from
+    # "Leofric Goodwin's leather wares") minted a second Leofric beside the
+    # known one (staged full run 2026-11-22, items T12).
+    bare = re.sub(r"\s*['’]s$", "", name)
+    if bare != name and bare.strip():
+        turn_ledger.note("npc", "possessive_dropped_from_name", name=name, kept=bare)
+        name = bare
+        npc["name"] = name
     code = norm_name(str(npc.get("code", "")))
     # Never look up / treat location or item codes as NPC codes
     if _is_place_or_item_code(code) or re.fullmatch(r"I\d+|E\d+", code, re.I):
@@ -29517,7 +29557,7 @@ def _action_cost_kind(player_line: str, context: dict[str, Any], ability: dict[s
     # the intent table scored (Saltmarrow #119: "sit down ... get my breath, and
     # use Tidecount" was general, "we wait it out" was investigation, so
     # neither recovered anything).
-    if words in {"rest", "wait", "sleep"} and intent != "combat":
+    if words in {"rest", "wait", "sleep", "meditate"} and intent != "combat":
         return words
     kind = _INTENT_COST_KIND.get(intent, "general")
     conv = context.get("conversation_turn") if isinstance(context.get("conversation_turn"), dict) else {}
@@ -30924,6 +30964,18 @@ def play_turn(
             "answer": "The story has ended. Start a new game or load a save.",
             "input_kind": input_kind,
         }
+    # A faded person the player names by the code they were shown (or their full
+    # name) is back before anything reads the line: "punch Mattias Heddle @H"
+    # opened a fight with no foe once H had faded (staged full run 2026-11-22).
+    if input_kind == "player":
+        try:
+            from app.sketches import revive_named_by_player
+
+            with connect().closing() as c_fade:
+                if revive_named_by_player(c_fade, player_input, _turn_value(c_fade) + 1):
+                    context = get_state(include_hidden=True)
+        except Exception as exc:
+            turn_ledger.note("npc", "faded_revive_failed", error=f"{type(exc).__name__}: {exc}"[:200])
     used_fallback = False
     fallback_reason = ""
     ability_use_pack: dict[str, Any] | None = None
@@ -31488,6 +31540,13 @@ def play_turn(
                     npc_ref = item.get("npc_ref") if isinstance(item.get("npc_ref"), dict) else {}
                     outcome = str(resolved.get("outcome") or resolved.get("result") or "failure")
                     attitude = social_attitude_from_check(outcome, npc_ref)
+                    attitude, held = _social_attitude_held(
+                        str(npc_ref.get("attitude") or ""), attitude, outcome, str((rating or {}).get("weight") or "")
+                    )
+                    if held:
+                        turn_ledger.note("npc", "social_attitude_held", code=str(npc_ref.get("code") or ""),
+                                         kept=attitude, outcome=outcome, weight=str((rating or {}).get("weight") or ""),
+                                         why=held)
                     resolved["social_attitude"] = attitude
                     resolved["social_direction"] = (
                         f"NPC reaction lean: {attitude}. Honor traits. Low rolls colder/harsher. "
@@ -31556,7 +31615,7 @@ def play_turn(
                                         3 if outcome == "success" else 5,
                                         reason="social_success",
                                     )
-                                elif outcome in {"failure", "critical_failure"} and cold:
+                                elif outcome in {"failure", "critical_failure"} and cold and not held:
                                     # Soft flag: next push will hurt more
                                     adjust_npc_trust(c2, code, -1, reason="cold_social")
                         except Exception:

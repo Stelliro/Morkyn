@@ -1279,9 +1279,16 @@ _PHYSICAL_EXERTION_RE = re.compile(
 _SLEEP_RE = re.compile(r"\b(?:sleep|sleeping|nap|napping|doze|dozing|turn\s+in\s+for\s+the\s+night|bed\s+down)\b")
 _REST_RE = re.compile(
     r"\b(?:rest|resting|catch\s+(?:my|our|a)\s+breath|get\s+(?:my|our)\s+breath(?:\s+back)?|"
-    r"get\s+(?:some\s+)?(?:my\s+)?strength\s+back|breather|take\s+a\s+break|lie\s+down|sit\s+and\s+rest)\b"
+    r"get\s+(?:some\s+)?(?:my\s+)?strength\s+back|breather|take\s+a\s+break|lie\s+down|sit\s+and\s+rest|"
+    # A stated meditation, or recovering a pool, is a rest: "meditate for an
+    # hour to recover my mana" passed 6 minutes and recovered nothing (staged
+    # full run 2026-11-22, magic T15).
+    r"(?:recover|regain|restore|replenish|recharge)\w*\s+(?:some\s+of\s+)?(?:my|our|some)?\s*"
+    r"(?:mana|magic|strength|energy|stamina|breath|focus|power))\b"
 )
 _WAIT_RE = re.compile(r"\b(?:wait|waits|waiting|wait\s+it\s+out|sit\s+tight|bide)\b")
+# The Wait control's own "meditate" kind, typed (magic T15, see _REST_RE).
+_MEDITATE_RE = re.compile(r"\b(?:meditat\w*|cultivat\w*)\b")
 
 
 def _unquoted(text: str) -> str:
@@ -1289,7 +1296,7 @@ def _unquoted(text: str) -> str:
 
 
 def recovery_kind(player_input: str) -> str:
-    """"sleep", "rest", "wait" or "" for the player's own line, outside quotes,
+    """"sleep", "meditate", "rest", "wait" or "" for the player's own line, outside quotes,
     with denied clauses removed, and only when the line is not also exertion."""
     text = _unquoted(player_input).lower()
     try:
@@ -1304,6 +1311,8 @@ def recovery_kind(player_input: str) -> str:
         return ""
     if _SLEEP_RE.search(text):
         return "sleep"
+    if _MEDITATE_RE.search(text):
+        return "meditate"
     if _REST_RE.search(text):
         return "rest"
     if _WAIT_RE.search(text):
@@ -1340,7 +1349,7 @@ def typed_recovery_minutes(player_input: str, kind: str = "") -> int:
         return 5
     if re.search(r"\bwait\s+it\s+out\b|\buntil\s+(?:it|the\s+\w+)\s+(?:passes|stops|ends|clears|drops)\b", text):
         return 60
-    return {"sleep": 480, "rest": 20, "wait": 15}.get(kind, 0)
+    return {"sleep": 480, "rest": 20, "meditate": 20, "wait": 15}.get(kind, 0)
 
 
 def action_kind_from_text(player_input: str) -> str:

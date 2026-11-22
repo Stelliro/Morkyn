@@ -510,6 +510,8 @@ _ECHO_DIGITS = {"1": "one", "2": "two", "3": "three", "4": "four"}
 _KEPT_VALUE_RE = re.compile(r"[\"“]|\[\[|\b(?:[A-Z]|[LIEQ]\d+)\b")
 _QUOTED_SPAN_RE = re.compile(r"\"(?:\\.|[^\"\\])*\"|\u201c[^\u201d]*\u201d")
 _ECHO_SHINGLES: frozenset[tuple[str, ...]] | None = None
+# Group 1 is the echo: from "followed by" to the next capital label or the end.
+_LABEL_FOLLOWED_BY_RE = re.compile(r"\b[A-Z][A-Z_]+\s+(followed\s+by\b.*?)(?=\b[A-Z][A-Z_]+\b|$)")
 
 
 def _echo_shingles() -> frozenset[tuple[str, ...]]:
@@ -550,6 +552,17 @@ def cut_contract_echo(line: str) -> tuple[str, str]:
             continue
         if tuple(_ECHO_DIGITS.get(w.group(0).lower(), w.group(0).lower()) for w in run) in shingles:
             covered.update(range(i, i + _ECHO_RUN))
+    # The op list's own glue, "the word ROLE followed by their job", reworded
+    # around it: 'NPC_NEW: ROLE followed by Leofric Goodwin's job, LOC followed
+    # by his code' filed a person "Leofric Goodwin's" with the job "followed by"
+    # (staged full run 2026-11-22, items T12). A label then "followed by" is the
+    # list talking, up to the next label; quoted values are masked out already.
+    for span in _LABEL_FOLLOWED_BY_RE.finditer(masked):
+        if span.start() < value_at:
+            continue
+        for i, w in enumerate(words):
+            if span.start(1) <= w.start() < span.end():
+                covered.add(i)
     if not covered:
         return line, ""
     gone = [i for i in sorted(covered) if not _is_label(words[i].group(0))]
@@ -1372,7 +1385,7 @@ def _apply_op(turn: dict[str, Any], entry: dict[str, Any]) -> None:
             # was stored as the summary and the first NPC_NOTE glued onto it:
             # "Introduced this turn: Aria Aria is a baker ...".
             "summary": (flags.get("DESC") or note or "")[:400],
-            "attitude": (flags.get("ATTITUDE") or positional["attitude"] or "neutral")[:40],
+            "attitude": _clean_attitude(flags.get("ATTITUDE") or positional["attitude"]),
             "personality": "",
             "likes": "",
             "principles": "",
@@ -1784,6 +1797,14 @@ def _person_ref(token: Any) -> str:
     if re.fullmatch(r"[A-Za-z]{1,3}\d{0,3}", text) and (text.isupper() or len(text) <= 2):
         return text.upper()
     return text
+
+
+def _clean_attitude(value: Any) -> str:
+    """An attitude is words: 'ATTITUDE:wary"' stored `wary"` with the line's
+    stray closing quote (staged full run 2026-11-22, factions T6)."""
+    text = re.sub(r"[^A-Za-z' -]+", " ", str(value or ""))
+    text = re.sub(r"\s+", " ", text).strip(" '-")
+    return text[:40] or "neutral"
 
 
 _NPC_ATTITUDES = frozenset({

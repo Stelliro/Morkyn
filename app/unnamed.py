@@ -2009,14 +2009,19 @@ def rename_told(conn, text: str, name: str, location_id: int | None) -> dict[str
 def story_label(kind: str, *, definite: bool = False) -> str:
     """What the story is shown for an unnamed figure: what it is, never "Ghoul 1".
 
-    "an unnamed ghoul" in what the narrator reads (the context, the engine's
-    notes); ``definite`` gives "the ghoul", the form prose uses when the
-    engine writes the figure into the story itself (a bare [[B]] filled in).
+    "a ghoul" in what the narrator reads (the context, the engine's notes);
+    ``definite`` gives "the ghoul", the form prose uses when the engine writes
+    the figure into the story itself (a bare [[B]] filled in). The word
+    "unnamed" was the engine's own and the narrator copied it: "an unnamed man
+    and another unnamed man" (staged full run 2026-11-22, map T9, T12). The
+    code beside the label already says it is someone on record.
     """
     word = str(kind or "").strip().lower()
     if not word:
         return ""
-    return f"the {word}" if definite else f"an unnamed {word}"
+    if definite:
+        return f"the {word}"
+    return f"{'an' if word[:1] in 'aeiou' else 'a'} {word}"
 
 
 def numbered_name(row: Any) -> tuple[str, str]:

@@ -222,7 +222,7 @@ _SUGGESTION_RE = re.compile(
 _ASKS_FOR_SELF_RE = re.compile(r"[^.!?\"“”]*\b(?:for\s+(?:me|us)|i\s+could\s+use)\b[^.!?\"“”]*\?", re.I)
 
 
-def _carries_offer(line: str, *, asked_for_work: bool, took_on_work: bool = False) -> str:
+def _carries_offer(line: str, *, asked_for_work: bool, took_on_work: bool = False, known_speaker: bool = False) -> str:
     """The job language the line carries, as the reason it is a candidate; "" when none."""
     cleaned = _ASKS_FOR_SELF_RE.sub(" ", qp._offer_text(line))
     if qp._GIVER_OFFERS_JOB_RE.search(cleaned):
@@ -234,6 +234,14 @@ def _carries_offer(line: str, *, asked_for_work: bool, took_on_work: bool = Fals
             return "agrees_to_ask"
         if _SETS_TASK_RE.search(cleaned):
             return "sets_the_task"
+        # The answer to the player's ask, put to the player, is where the job is
+        # whatever its words: Margery's "If you're offering to replace what we
+        # lost, that'd be a help" to "is there another job I can do for you"
+        # (staged full run 2026-11-22, factions T18) carried no job word and was
+        # filed as a world fact. The fill, the naming test and the check decide.
+        # Only a person on record: an unknown voice's "You're late" answers nothing.
+        if known_speaker and qp._ADDRESS_RE.search(cleaned):
+            return "answers_ask_for_work"
     if took_on_work:
         # The player took on work no job on record can be (accepts_unrecorded_work):
         # the other side's answer is where the job's terms are, whatever its
@@ -327,7 +335,8 @@ def find_offer_candidates(
             groups.append({"code": code, "paragraph": paragraph, "lines": [line]})
     for group in groups:
         joined = " ".join(group["lines"])
-        why = _carries_offer(joined, asked_for_work=asked_for_work, took_on_work=took_on_work)
+        why = _carries_offer(joined, asked_for_work=asked_for_work, took_on_work=took_on_work,
+                             known_speaker=bool(group["code"]) and group["code"] in by_code)
         if why:
             _add(joined, code=group["code"], kind="spoken", why=why, quote=max(group["lines"], key=len))
     # A posting read aloud: "You read the details aloud: 'Lifting supplies ...'"
@@ -830,7 +839,13 @@ def typed_accepts(player_input: str, open_offers: list[dict[str, Any]] | None) -
     if not offers or not qp.player_accepts(line) or qp.player_refuses(line):
         return []
     picked = None
-    if len(offers) == 1:
+    codes = qp.named_quest_codes(line)
+    if codes:
+        # The line names the job by code: that job or none (magic T5, 2026-11-22:
+        # "I accept @Q2" took Q1, the one offer listed).
+        named = [o for o in offers if qp.quest_code_of(o) in codes]
+        picked = named[0] if len(named) == 1 else None
+    elif len(offers) == 1:
         picked = offers[0]
     else:
         named = [o for o in offers if qp._means_this_offer(o, offers, line)]
