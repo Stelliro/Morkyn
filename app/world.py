@@ -18937,7 +18937,9 @@ def _grant_shown_takes(
     ))
     plain = venues.strip_speech(str(narration or ""))
     sentences = [s for s in re.split(r"(?<=[.!?])\s+|\n+", plain) if s.strip()]
-    owned = [str(r["name"] or "").lower() for r in conn.execute("SELECT name FROM inventory").fetchall()]
+    # A row at quantity 0 is kept so a later gain reuses its code; it is held by no one (staged-full5 2026-11-23,
+    # map T16: the given waterskin stayed as a 0 row and read as still owned).
+    owned = [str(r["name"] or "").lower() for r in conn.execute("SELECT name FROM inventory WHERE quantity > 0").fetchall()]
 
     def covered(name_l: str, tokens: list[str], entries) -> bool:
         for entry in entries:
@@ -24701,6 +24703,11 @@ def _bare_name_notes(
         hits = []
         for row in rows:
             first = str(row["name"]).split()[0].lower().replace("’", "'") if row.get("name") else ""
+            if row.get("kind") == "I":
+                # A thing is named by its head noun, never its first (describing or material) word: "the small
+                # leather pouch" is not the "leather boots" (staged-full5 items T8).
+                head = (_item_name_tokens(str(row.get("name") or "").lower()) or [""])[-1]
+                first = key if head and _singular_item_noun(key) in _token_forms(head) else ""
             if key == first or key == row["slug"] or key.replace("-", "_") == row["slug"]:
                 hits.append(row)
         if not hits:
@@ -29078,7 +29085,7 @@ def apply_turn(
                         "locations": [{"code": "L1", "name": "", "npcs": cast2}],
                         "npcs": cast2,
                         "inventory": rows_to_dicts(
-                            conn.execute("SELECT code, name FROM inventory ORDER BY id").fetchall()
+                            conn.execute("SELECT code, name FROM inventory WHERE quantity > 0 ORDER BY id").fetchall()
                         ),
                         "current_location": {"code": "L1", "name": ""},
                     }
@@ -30853,6 +30860,10 @@ def _clerk_requests_for_line(
                     if mode == "on" and proposed.get("line"):
                         done.append(proposed["line"])
                     continue
+            if req.get("act") == "take" and req.get("other") and _clerk_take_already_given(conn, req, turn):
+                # The scene before handed it over and the engine took it then (_clerk_accept_asked_gift): this
+                # line's take tells that again; nothing to move and nothing to refuse.
+                continue
             kept_requests.append(req)
             # A take of a thing on no record that the previous scene showed (stage1 F-C): the holding is
             # filed from that scene (one yes/no) so the take goes through, instead of refused.
@@ -30938,6 +30949,44 @@ def _clerk_requests_for_line(
             answer=pack.get("answer"),
         )
     return pack
+
+
+_CLERK_TOOK_RE = re.compile(r"^Took (?P<item>.+?) x(?P<qty>\d+) from (?P<who>.+?)\.$")
+
+
+def _clerk_take_already_given(conn, req: dict[str, Any], turn: int) -> str:
+    """A take from a person of a thing the engine already moved to the player from them in the last two turns
+    (the clerk's own journal, "Took pouch x1 from Yolande."), which they no longer hold and the player does
+    (staged-full5 2026-11-23, items T4-T5: the asked-for gift was taken when the scene handed it over, so "I take the
+    small leather pouch Yolande hands me" tells the same hand-over again). The held row's name, noted
+    ``clerk_take_already_given``; "" otherwise, and the take goes on as before."""
+    from app import clerk
+
+    item = req.get("item") if isinstance(req.get("item"), dict) else None
+    name = str((item or {}).get("name") or "").strip()
+    code = str(req.get("other") or "").strip().upper()
+    if not name or not code:
+        return ""
+    npc = clerk._npc_by_code(conn, code)
+    if npc is None or clerk.holding_row(conn, "npc", int(npc["id"]), name) is not None:
+        return ""
+    giver = str(npc["name"] or "").strip()
+    try:
+        rows = conn.execute("SELECT content FROM journal WHERE kind = 'trade' AND turn >= ? ORDER BY id DESC LIMIT 20",
+                            (int(turn) - 2,)).fetchall()
+    except sqlite3.Error:
+        return ""
+    for row in rows:
+        m = _CLERK_TOOK_RE.match(str(row[0] or "").strip())
+        if not m or m.group("who").strip() != giver or not clerk._name_matches(name, m.group("item")):
+            continue
+        held = conn.execute("SELECT name FROM inventory WHERE name = ? AND quantity > 0", (m.group("item"),)).fetchone()
+        if held is None:
+            continue
+        turn_ledger.note("clerk", "clerk_take_already_given", item=name, held=str(held[0]), giver=code,
+                         why="the engine took it from them when the scene before handed it over")
+        return str(held[0])
+    return ""
 
 
 def _clerk_job_item_of(conn, npc_id: int, code: str, name: str) -> int:
@@ -31091,7 +31140,7 @@ def _clerk_reconcile_stock(conn, req: dict[str, Any], context: dict[str, Any], a
     from app import clerk, clerk_scene
     from app.interpreter import _ask, yes_no
 
-    if str(req.get("act") or "") != "buy":
+    if str(req.get("act") or "") != "buy" or int(req.get("offer_id") or 0):
         return None
     code = str(req.get("other") or "").strip().upper()
     item = req.get("item") if isinstance(req.get("item"), dict) else None
@@ -31101,6 +31150,9 @@ def _clerk_reconcile_stock(conn, req: dict[str, Any], context: dict[str, Any], a
     npc = clerk._npc_by_code(conn, code)
     if npc is None or int(npc["location_id"] or 0) != here:
         return None
+    quoted = clerk._offer_for(conn, "buy", name, int(npc["id"]))
+    if quoted is not None and str(quoted.get("note") or "") == "price":
+        return None  # their own quote, read from the scene, is on record: the price answers the buy, not the stock
     if int(clerk._row_get(npc, "dead", 0) or 0) or int(clerk._row_get(npc, "died_turn", 0) or 0):
         return None
     if clerk.holding_row(conn, "npc", int(npc["id"]), name) is not None:

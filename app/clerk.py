@@ -236,8 +236,37 @@ def _item_tokens(name: str) -> list[str]:
     return _item_name_tokens(str(name or "").lower())
 
 
+def _head_nouns(name: str) -> set[str]:
+    """The nouns a name can stand for, with their plural and synonym forms: its head noun, and for "X of Y"
+    both the measure and the thing ("pouch of coins" is a pouch and coins; "half-full flask of water" a flask)."""
+    from app.world import _singular_item_noun, _token_forms
+
+    words = re.findall(r"[a-z0-9']+", str(name or "").lower())
+    parts = re.split(r"\s+(?:of|with|from|for)\s+", " ".join(words), maxsplit=1)
+    heads: set[str] = set()
+    for part in parts:
+        front = [w for w in part.split() if w not in {"a", "an", "the", "some"}]
+        if front:
+            heads.add(_singular_item_noun(front[-1]))
+    tokens = _item_tokens(name)
+    if tokens:
+        heads.add(tokens[-1])
+    return {form for head in heads if head for form in (*_token_forms(head), _singular_item_noun(head))}
+
+
+def _heads_agree(wanted: str, candidate: str) -> bool:
+    """The head nouns of two names agree. A shared describing or material word is no match: "the small leather
+    pouch" is not the "leather boots" (staged-full5 items T8, T9: dropping and picking up the pouch moved the boots)."""
+    want = _head_nouns(wanted)
+    have = _head_nouns(candidate)
+    if not want or not have:
+        return True
+    return bool(want & have)
+
+
 def _name_matches(wanted: str, candidate: str) -> bool:
-    """Does the name asked for mean this row's name? The engine's own matcher (world._sentence_mentions_item)."""
+    """Does the name asked for mean this row's name? The engine's own matcher (world._sentence_mentions_item),
+    with the head nouns agreeing (_heads_agree)."""
     from app.world import _bare_item_name, _sentence_mentions_item
 
     want = _bare_item_name(wanted)
@@ -246,6 +275,8 @@ def _name_matches(wanted: str, candidate: str) -> bool:
         return False
     if want == have:
         return True
+    if not _heads_agree(want, have):
+        return False
     return _sentence_mentions_item(want, have, _item_tokens(have))
 
 

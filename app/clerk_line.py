@@ -499,8 +499,11 @@ def read(text: str, request: dict[str, Any], line: str, *, records: dict[str, An
         if contradiction:
             span_end = every[i + 1][1] if (contradiction == "refusal" and following and _REFUSES_RE.search(following)
                                            and not _REFUSES_RE.search(sent)) else every[i][1]
-            return {"state": "contradicted", "action": "inserted", "after": span_end, "where": "passage",
-                    "why": contradiction, "sentences": [sent] + ([following] if span_end != every[i][1] else [])}
+            out = {"state": "contradicted", "action": "inserted", "after": span_end, "where": "passage",
+                   "why": contradiction, "sentences": [sent] + ([following] if span_end != every[i][1] else [])}
+            if contradiction == "sum":
+                out["sum_span"] = (every[i][0], every[i][1])
+            return out
         return {"state": "shown", "action": None, "where": "shown", "sentence": sent}
     return _unshown_at(every, body, names_item, code, words, carries)
 
@@ -584,14 +587,75 @@ def _append_end(text: str, line: str) -> str:
     return f"{text.rstrip()} {line}".strip()
 
 
+# A seller's answer that moves nothing: the haggle countered, refused or withdrawn.
+_ANSWER_SHOWN_DECISIONS = ("countered", "refused", "withdrawn")
+_ANSWER_CUE_RE = re.compile(r"\b(?:withdraw\w*|refus\w*|insult\w*|counter\w*|declin\w*|no\s+deal|won['’]t|will\s+not|"
+                            r"shakes?\s+(?:his|her|their)\s+head|asks?|wants?|instead)\b", re.I)
+
+
+def _settle_sum(text: str, span: Any, price: int, cset: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+    """The sentence at ``span`` with every sum other than ``price`` rewritten as ``price`` in the world's coins."""
+    s, e = int(span[0]), int(span[1])
+    if not (0 <= s < e <= len(text)) or int(price or 0) <= 0:
+        return text, None
+    sent = text[s:e]
+    coins = currency.format_amount(int(price), cset)
+    found: list[tuple[int, int]] = []
+    try:
+        for hit in currency.parse_all_amounts(sent, cset):
+            if int(hit.get("units") or 0) not in (0, int(price)):
+                found.append((int(hit["span"][0]), int(hit["span"][1])))
+    except Exception:
+        found = []
+    for m in re.finditer(r"\$(\d{1,9})\b", sent):
+        if int(m.group(1)) != int(price):
+            found.append((m.start(), m.end()))
+    if not found:
+        return text, None
+    new = sent
+    for a_, b_ in sorted(set(found), reverse=True):
+        new = new[:a_] + coins + new[b_:]
+    return text[:s] + new + text[e:], {"was": sent[:300], "now": new[:300]}
+
+
+def _show_answer(text: str, pack: dict[str, Any], report: dict[str, Any], mode: str) -> str:
+    """The engine's line for a seller's answer that moved nothing (countered, refused, withdrawn) is shown like any
+    refusal: kept when a sentence names the thing with an answer word, else put in at the end (staged-full5
+    2026-11-23, factions T9: "is insulted by 6 silver and withdraws the belt knife" never reached the scene, as
+    the answer had no request form and show() looked only at forms)."""
+    answer = pack.get("answer") if isinstance(pack.get("answer"), dict) else None
+    if not answer or str(answer.get("decision") or "") not in _ANSWER_SHOWN_DECISIONS:
+        return text
+    beat = str(answer.get("line") or "").strip()
+    item = str(answer.get("item") or "").strip().lower()
+    if not beat:
+        return text
+    for _s, _e, sent in _sentences(text):
+        low = sent.lower()
+        if (item and item.split()[-1] in low and _ANSWER_CUE_RE.search(sent)) or beat.lower() in low:
+            turn_ledger.note("clerk", "clerk_line_shown", act="answer", item=item, ok=False, sentence=sent[:300])
+            return text
+    if mode != "on":
+        turn_ledger.note("clerk", "clerk_line_shadow", act="answer", item=item, ok=False, state="missing",
+                         would="inserted", where="end", beat=beat, kept=[])
+        return text
+    turn_ledger.note("clerk", "clerk_line_inserted", act="answer", item=item, ok=False, beat=beat, where="end")
+    report.setdefault("clerk_beats", []).append({"act": "answer", "item": item, "ok": False, "beat": beat,
+                                                 "state": "missing", "action": "inserted", "where": "end"})
+    return _append_end(text, beat)
+
+
 def show(text: str, pack: dict[str, Any] | None, report: dict[str, Any], *, records: dict[str, Any] | None = None) -> str:
     """The engine's line for every form the clerk settled or refused, put in where the draft leaves it out or
     says otherwise (on mode); read only, noted as ``clerk_line_shadow``, in shadow mode. ``pack`` is
     world._clerk_requests_for_line's pack (mode, requests, verdicts, cset)."""
-    if not isinstance(pack, dict) or not isinstance(pack.get("requests"), list) or not pack["requests"]:
+    if not isinstance(pack, dict):
         return text
     mode = str(pack.get("mode") or "shadow")
     if mode == "off":
+        return text
+    text = _show_answer(text, pack, report, mode)
+    if not isinstance(pack.get("requests"), list) or not pack["requests"]:
         return text
     cset = pack.get("cset") if isinstance(pack.get("cset"), dict) else currency.current_set()
     names: dict[str, str] = {}
@@ -625,6 +689,16 @@ def show(text: str, pack: dict[str, Any] | None, report: dict[str, Any], *, reco
                              kept=[str(s)[:200] for s in seen.get("sentences") or []])
         else:
             spans = seen.get("remove") if not ok else None
+            if ok and seen.get("why") == "sum" and seen.get("sum_span"):
+                # The draft's own sentence names another sum than the one settled: its wrong sum becomes the
+                # settled one and the rest of the sentence is kept (staged-full5 2026-11-23, magic T8 kept "You pay
+                # Matilda 500 silver" beside the engine's "for 5 silver").
+                before = len(text)
+                text, fixed = _settle_sum(text, seen["sum_span"], _price(request, verdict.get("facts") or {}), cset)
+                if fixed:
+                    entry["fixed_sum"] = fixed
+                    seen["after"] = int(seen.get("after") or 0) + len(text) - before
+                    seen["sentences"] = []
             if spans:
                 text = _replace_spans(text, spans, beat)
                 entry["removed"] = [str(s)[:200] for s in seen.get("sentences") or []]
@@ -640,7 +714,7 @@ def show(text: str, pack: dict[str, Any] | None, report: dict[str, Any], *, reco
                 turn_ledger.note("clerk", "clerk_line_contradicted", act=entry["act"], item=entry["item"], ok=ok,
                                  beat=beat, where=entry["where"], why=entry["why"],
                                  kept=[str(s)[:200] for s in entry["kept"]],
-                                 removed=list(entry.get("removed") or []))
+                                 removed=list(entry.get("removed") or []), fixed_sum=entry.get("fixed_sum"))
             else:
                 turn_ledger.note("clerk", "clerk_line_inserted", act=entry["act"], item=entry["item"], ok=ok,
                                  beat=beat, where=entry["where"])

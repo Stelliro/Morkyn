@@ -280,6 +280,9 @@ _SCENERY = {
     # The land itself (staged-full3 2026-11-22, map T9 filed "earth" as a find by the road).
     "earth", "soil", "grass", "sand", "puddle", "puddles", "sheen", "forest", "trees", "field", "fields", "horizon",
     "cobblestones", "cobbles",
+    # The sky and its light (staged-full5 2026-11-23, map T2 filed "sun" from "the sun glinting off your boots").
+    "sun", "moon", "star", "stars", "sunlight", "moonlight", "starlight", "daylight", "sunshine", "cloud", "clouds",
+    "dawn", "dusk", "twilight", "marsh", "swamp", "bog", "river", "lake", "sea", "shore", "hill", "hills", "valley",
 }
 # The junk guard (stage1 F-B): a find candidate's last word that is a verb, an auxiliary or an adverb, not a
 # noun ("items are", "tools scattered", "a radio lying"); and a first word that is a bare pronoun or determiner.
@@ -559,11 +562,41 @@ def _offer_candidates(every, body, people, inventory_rows, cset, line_items: lis
             noun = line_items[0]
         if not noun and asked:
             noun = asked
+        if not noun and i > 0 and _same_paragraph(body, every[i - 1], every[i]):
+            noun = _presented_thing(every, i - 1, body, people, inventory_rows, cset, who)
         if not noun:
             continue
         out.append({"kind": "offer", "by": "price", "offer_kind": "buy", "item": noun, "qty": 1, "unit_price": price,
                     "owner": {"kind": "npc", **who}, "evidence": _norm(sent), "index": i})
     return out
+
+
+# A seller pointing out a thing: "gestures towards a coil of rope on her barge", "points at the lantern".
+_PRESENTED_RE = re.compile(
+    r"\b(?:gestur(?:es|ed|ing)|point(?:s|ed|ing)?|nod(?:s|ded|ding)?|motion(?:s|ed|ing)?|indicat(?:es|ed|ing)|"
+    r"tap(?:s|ped|ping)?|pat(?:s|ted|ting)?)\s+(?:to|towards?|at|toward)\s+"
+    r"(?P<obj>(?:a|an|the|some|two|three|four|five|six|\d+|one|another|his|her|their)\s+[a-z][\w'’-]*(?:\s+[a-z][\w'’-]*){0,3})",
+    re.I,
+)
+
+
+def _presented_thing(every, j: int, body: str, people, inventory_rows, cset, who: dict[str, Any]) -> str | None:
+    """The thing the same speaker brought out, held up or pointed at in the sentence before a quote that names no
+    thing (staged-full5 2026-11-23, magic T6: 'Matilda gestures towards a coil of rope on her barge. "That'll be five
+    silver coins."' filed no offer, and the buy at that price was refused the next turn). None when that sentence is
+    another person's or shows no thing."""
+    sent = every[j][2]
+    prior = _speaker(every, j, body, people)
+    if not prior or str(prior.get("code") or "") != str((who or {}).get("code") or ""):
+        return None
+    shown = [*_PRESENTED_RE.finditer(sent), *_PRODUCED_RE.finditer(sent), *_SHOWN_IN_HAND_RE.finditer(sent)]
+    if not shown:
+        return None
+    last = max(shown, key=lambda m: m.start())
+    noun = clerk_read.noun_after(" " + last.group("obj"), cset, people)
+    if not noun or not _is_thing(noun[0], cset, people) or _held(noun[0], inventory_rows):
+        return None
+    return noun[0]
 
 
 def quoted_sums(sentence: str, cset: dict[str, Any]) -> list[int]:
@@ -645,12 +678,46 @@ def _player_is_subject(before: str, people: list[dict[str, Any]] | None = None) 
     return not any(w.lower() in names for w in re.findall(r"[A-Z][\w'’-]+", rest))
 
 
+# A hand-over with no one named to receive it: "She hands over the pouch." In second-person narration the thing goes
+# to the player (staged-full5 2026-11-23, items T4: the gift was never filed and the next line's take was refused).
+_HANDED_OVER_RE = re.compile(
+    r"\b(?:hands?|handed|handing)\s+"
+    r"(?:over|across)\s+(?:a|an|the|some|his|her|their|one|two|three)\s+[a-z][\w'’-]*[^.;!?]*", re.I)
+
+
+def _handed_over_unnamed(sent: str) -> bool:
+    """The sentence hands a thing "over" with no receiver named, or with "to you"."""
+    m = _HANDED_OVER_RE.search(sent)
+    if not m:
+        return False
+    return not re.search(r"\b(?:to|toward|towards)\s+(?!you\b|your\b)\w+", m.group(0), re.I)
+
+
+# A chore's verbs: the line works with the thing rather than keeping it.
+_CHORE_VERB_RE = re.compile(r"\b(?:carry|carries|carrying|carried|wash|washes|washing|washed|clean|cleans|cleaning|scrub|"
+                            r"scrubs|scrubbing|serve|serves|serving|stack|stacks|stacking|clear|clears|clearing|polish|"
+                            r"polishing|dry|drying|haul|hauls|hauling|sweep|sweeping|scour|scouring|mend|mending)\b", re.I)
+
+
+def _worked_on(player_line: str, item: str) -> bool:
+    """Does the player's line do a chore with this thing ("carry the breakfast plates to the tables")?"""
+    line = str(player_line or "")
+    if not item or not line:
+        return False
+    for m in _CHORE_VERB_RE.finditer(line):
+        tail = re.split(r"[.;!?]|\b(?:and|then)\b", line[m.end():m.end() + 60])[0]
+        if clerk_read._mentions(tail.lower(), item.lower()):
+            return True
+    return False
+
+
 def _handed_candidates(every, body, people, inventory_rows, cset) -> list[dict[str, Any]]:
     from app.interpreter import players_own
 
     out: list[dict[str, Any]] = []
     for i, (_s, _e, sent) in enumerate(every):
-        if not _TO_YOU_RE.search(sent) and not _HERE_TAKE_RE.search(sent) and not _SPOKEN_TAKE_RE.search(sent):
+        if not _TO_YOU_RE.search(sent) and not _HERE_TAKE_RE.search(sent) and not _SPOKEN_TAKE_RE.search(sent) \
+                and not _handed_over_unnamed(sent):
             continue
         # The player's own words ('You look around and call out, "Who else is here this morning?"') hand nothing
         # to the player (staged-full 2026-11-18, people T1).
@@ -816,12 +883,16 @@ def _find_candidates(every, body, people, inventory_rows, cset, place, player_li
                     name, qty = coin_holding(units_found, cset)
                     add(name, qty, sent, i, coin=units_found)
                     break
-    # What the scene itself shows lying here.
+    # What the scene itself shows lying here. Words someone says are no thing lying here (staged-full5 2026-11-23,
+    # magic T9: "The marsh is fulla hidden treasures" in a speech filed "marsh is fulla" at the dock).
+    from app.venues import strip_speech
+
     for i, (_s, _e, sent) in enumerate(every):
-        for m in [*_FIND_AFTER_RE.finditer(sent), *_FIND_BEFORE_RE.finditer(sent)]:
-            if m.re is _FIND_AFTER_RE and not (_FIND_PLACE_RE.search(sent) or _FIND_BEFORE_RE.search(sent)
-                                               or _FREED_CUE_RE.search(sent[m.end():m.end() + 24])
-                                               or re.search(r"\byou\s+(?:find|spot|notice|uncover|discover|come\s+across|turn\s+up)\b", sent, re.I)):
+        shown = strip_speech(sent)
+        for m in [*_FIND_AFTER_RE.finditer(shown), *_FIND_BEFORE_RE.finditer(shown)]:
+            if m.re is _FIND_AFTER_RE and not (_FIND_PLACE_RE.search(shown) or _FIND_BEFORE_RE.search(shown)
+                                               or _FREED_CUE_RE.search(shown[m.end():m.end() + 24])
+                                               or re.search(r"\byou\s+(?:find|spot|notice|uncover|discover|come\s+across|turn\s+up)\b", shown, re.I)):
                 continue
             noun = clerk_read.noun_after(m.group("obj"), cset, people) if m.re is _FIND_AFTER_RE else \
                 clerk_read.noun_after(f"the {m.group('obj')}", cset, people)
@@ -1326,7 +1397,15 @@ def proposals_from_scene(
                                             line_sums=clerk_read.amounts_in(_norm(player_line), cset),
                                             asked=_asked_thing(player_line, cset)))
     if every and "handed" in wanted:
-        candidates.extend(_handed_candidates(every, body, people, rows, cset))
+        handed = _handed_candidates(every, body, people, rows, cset)
+        for cand in handed:
+            if _worked_on(player_line, str(cand.get("item") or "")):
+                # The thing is what the player's own line works with ("carry the breakfast plates to the tables"):
+                # handed over for the chore, never a gift to keep (staged-full5 2026-11-23, factions T2 filed the
+                # plates as a buy at 0).
+                turn_ledger.note("clerk", "clerk_scene_chore_prop", item=cand.get("item"), phrase=_norm(cand.get("evidence"))[:200])
+                continue
+            candidates.append(cand)
     if every and "find" in wanted:
         candidates.extend(_find_candidates(every, body, people, rows, cset, place, player_line, seed=seed, turn=turn, report=report))
     # A beat the must-show contradicted (the clerk refused it, or it says otherwise than the settled form) is

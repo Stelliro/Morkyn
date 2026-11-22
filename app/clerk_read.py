@@ -132,16 +132,21 @@ _ME_RE = re.compile(r"\b(?:me|us|myself|ourselves)\b", re.I)
 _DETERMINER = r"(?:the|a|an|some|this|that|these|those|my|her|his|their|its|one\s+of\s+the|whatever|any|another)"
 _STOP = (r"(?:from|to|for|off|out|into|onto|and|with|at|in|on|back|down|up|over|toward|towards|as|so|then|but|"
          r"if|now|please|again|while|before|after|until|she|he|they|it|that|which|who|around|about|away|aside|"
-         r"along|through|across|you|we|i|here|there|today|tonight)")
+         r"along|through|across|you|we|i|here|there|today|tonight|"
+         # A verb ends the thing: "a gold for an apple is a fair price" is the apple (staged-full5 2026-11-23, items
+         # T12 filed an offer for "apple is a fair"). Never "can": a watering can is a thing.
+         r"is|are|was|were|be|been|will|would|shall|should|could|must|does|did|has|had|have)")
 _WORD = r"[a-z][\w'’-]*"
 _NOUN_PHRASE = r"(?!" + _STOP + r"\b)" + _WORD + r"(?:\s+(?!" + _STOP + r"\b)" + _WORD + r"){0,3}"
 _NOUN_RE = re.compile(
     r"^\s*(?:" + _PRONOUN_OTHER_RE.pattern + r"\s+)?(?:" + _DETERMINER + r"\s+)?"
-    r"(?:(?P<count>\d{1,4}|two|three|four|five|six|seven|eight|nine|ten|a\s+pair\s+of|a\s+couple\s+of)\s+)?"
+    r"(?:(?P<count>\d{1,4}|two|three|four|five|six|seven|eight|nine|ten|a\s+pair\s+of|a\s+couple\s+of|one\s+more|one)\s+)?"
     r"(?P<noun>" + _NOUN_PHRASE + r")",
     re.I,
 )
-_FOR_THING_RE = re.compile(r"\bfor\s+(?:" + _DETERMINER + r"\s+)?(?P<noun>" + _NOUN_PHRASE + r")", re.I)
+# "for one apple", "buy one more apple": "one" counts the thing (staged-full5 2026-11-23, items T16/T42/T43: "buy one
+# apple" built no buy form, so the coin went as a bare payment and the bid was matched to another thing's offer).
+_FOR_THING_RE = re.compile(r"\bfor\s+(?:" + _DETERMINER + r"\s+)?(?:one\s+more\s+|one\s+)?(?P<noun>" + _NOUN_PHRASE + r")", re.I)
 # "thirty caps for it": the thing is the one the line priced earlier, or one on record (stage 5).
 _FOR_PRONOUN_RE = re.compile(r"\bfor\s+(?:it|that|this|them|those|these|the\s+(?:one|thing|lot))\b", re.I)
 # A clause that takes the one before it back: "no wait", "scratch that" (never a bare "wait": "wait for her answer").
@@ -182,6 +187,7 @@ _NOT_A_THING = {
     # Paid for, not bought: a debt, a service, a night's lodging.
     "debt", "debts", "fee", "fees", "toll", "rent", "room", "bed", "night", "passage", "ride", "information",
     "trouble", "silence", "service", "services", "favour", "favor", "repair", "repairs", "lesson", "lessons",
+    "payment", "payments",
     "trip", "journey", "meal", "drinks", "share", "cut", "half", "price", "cost", "rest", "safety", "protection",
     # Paid as amends, not bought (staged-full 2026-11-18, factions T15 "two silver for the insult").
     "insult", "insults", "offence", "offense", "slight", "apology", "amends", "damage", "damages", "harm", "wrong",
@@ -593,9 +599,11 @@ def _referent(earlier: str, other: dict[str, Any] | None, npc_holdings: dict[str
 
 
 def _priced_offer_of(other: dict[str, Any] | None, open_offers: list[dict[str, Any]] | None,
-                     line: str) -> dict[str, Any] | None:
+                     line: str, cset: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """The open, priced offer a pay with no sum answers: {"name", "price", "id"} or None. Offers by the one paid
-    (any seller when nobody is named); one whose thing the line names wins, else the newest; a gift (no price) never."""
+    (any seller when nobody is named); one whose thing the line names wins, else the newest; a gift (no price) never.
+    A line that names another thing than every offer's binds none (staged-full5 2026-11-23, items T42: "How much
+    for one apple? ... I will pay it" was bound to the clay cup's offer)."""
     code = str((other or {}).get("code") or "").upper()
     low = str(line or "").lower()
     priced: list[dict[str, Any]] = []
@@ -617,6 +625,10 @@ def _priced_offer_of(other: dict[str, Any] | None, open_offers: list[dict[str, A
     if not priced:
         return None
     named = [p for p in priced if _mentions(low, p["name"].lower())]
+    if not named and cset is not None:
+        other_thing = asked_price_thing(str(line or ""), cset) or thing_for(str(line or ""), cset)
+        if other_thing:
+            return None
     pool = named or priced
     return max(pool, key=lambda p: p["id"])
 
@@ -885,7 +897,7 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
                     # "I pay @B the price he asked", "pay him" after naming the knife (staged-full3 2026-11-22,
                     # factions T10, map T7, magic T7): the sum is the one that person's open offer holds, and the
                     # pay is the buy of its thing at that price. Nothing priced on record: nothing to pay.
-                    bound = _priced_offer_of(other, open_offers, text)
+                    bound = _priced_offer_of(other, open_offers, text, cset)
                     if bound is None:
                         continue
                     act, item, amount = "buy", {"name": bound["name"], "code": None}, bound["price"]
@@ -938,6 +950,11 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
                     item, by = held, held["by"]
                 amount = None
                 other = None
+                if act == "consume" and _PART_EATEN_RE.search(clause):
+                    # "eat one half", "a bite of the loaf": part of one thing is eaten and the thing is kept, in
+                    # hand (staged-full5 2026-11-23, factions T13: half a loaf used up the whole loaf).
+                    act = "use"
+                    dropped.append({"act": "consume", "phrase": clause, "why": "part eaten: the thing is kept"})
             if other is not None and other.get("kind") == "place" and act != "take":
                 other = None
             if other is None and act in ("give", "sell", "buy", "pay"):
@@ -1090,6 +1107,13 @@ def _same_thing(a: str, b: str) -> bool:
 # the purchase it is, so it is the buy's even before it (staged-full4 2026-11-23, map T15 granted two waterskins).
 # A phrasing-level rule, kept narrow: only a take whose own clause says "at <someone's / the> price".
 _AT_PRICE_RE = re.compile(r"\bat\s+(?:your|his|her|their|that|the|this|my)\s+(?:asking\s+)?price\b", re.I)
+# The player's own quoted words ('"Then I'll take one loaf," I say ... and I pay her the price she named'): a take said
+# aloud beside a buy of the same thing is the buyer's word for that buy, never a second move.
+_SPOKEN_CLAUSE_RE = re.compile(r"^\s*[\"“‘]")
+# Part of one thing eaten or drunk: "one half", "a bite of", "some of", "a sip of", "half the loaf".
+_PART_EATEN_RE = re.compile(r"\b(?:half|halves|a\s+(?:bite|piece|slice|sip|swig|mouthful|corner|chunk|morsel|bit)\s+"
+                            r"(?:of|from)|some\s+of|part\s+of|(?:a\s+)?little\s+of|nibble|nibbles|nibbling|sip|sips|sipping)\b",
+                            re.I)
 
 
 def _one_transaction(found: list[dict[str, Any]], report: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1111,7 +1135,8 @@ def _one_transaction(found: list[dict[str, Any]], report: dict[str, Any]) -> lis
                 and any(b.get("item") and (_same_thing(str(form["item"]["name"]), str(b["item"]["name"]))
                                            or _mentions(str(b["item"]["name"]).lower(), str(form["item"]["name"]).lower())
                                            or _mentions(str(form["item"]["name"]).lower(), str(b["item"]["name"]).lower()))
-                        for b in buys if found.index(b) < at or _AT_PRICE_RE.search(str(form.get("clause") or "")))):
+                        for b in buys if found.index(b) < at or _AT_PRICE_RE.search(str(form.get("clause") or ""))
+                        or _SPOKEN_CLAUSE_RE.match(str(form.get("clause") or "")))):
             # "pay him the price he asked and take the knife": taking what was bought, after buying it, is the buy's
             # hand-over, not a second move from the place (staged-full3 2026-11-22, factions T10-T11 took the knife
             # twice). A take before the buy ("I take the board and offer her five caps for it") stands.
@@ -1163,6 +1188,21 @@ def _pay_and_take(found: list[dict[str, Any]], report: dict[str, Any]) -> list[d
     return out
 
 
+# A seller's sales words for a thing: praise first ("the finest fruit", "this fine treat", "a fine blade"), or a word
+# for any kind of thing ("a treat", "the goods"). Such a name tells what is said of the thing, not what it is.
+_PITCH_WORDS = {"finest", "fine", "best", "freshest", "fresh", "choicest", "choice", "lovely", "nice", "excellent",
+                "prime", "quality", "tasty", "juicy", "sweet", "superb", "grand", "prized", "special", "perfect"}
+_PITCH_HEADS = {"treat", "treats", "fruit", "fruits", "sample", "samples", "one", "ones", "thing", "things", "item",
+                "items", "piece", "pieces", "ware", "wares", "goods", "produce", "offering", "offerings", "selection",
+                "specimen", "specimens", "harvest", "harvests", "bargain", "deal"}
+
+
+def pitch_name(name: str) -> bool:
+    """Is this offer name the seller's sales words rather than the thing's own name (_PITCH_WORDS, _PITCH_HEADS)?"""
+    words = _bare(str(name or "")).split()
+    return bool(words) and (words[0] in _PITCH_WORDS or words[-1] in _PITCH_HEADS)
+
+
 def _accept_form(offer: dict[str, Any], clause: str) -> dict[str, Any]:
     from app.clerk import _offer_price
 
@@ -1204,21 +1244,42 @@ def requests_from_line(line: str, *, inventory_rows: list[dict[str, Any]], peopl
     own = candidates(line, inventory_rows=inventory_rows, people_here=people_here, cset=cset, addressed=addressed,
                      holdings_here=holdings_here, npc_holdings=npc_holdings, open_offers=open_offers, report=report)
     shown = plain(shown_line(line, people_here, inventory_rows))
-    if answer is not None and answer.get("action") == "accept":
+    rebound: dict[str, Any] | None = None
+    if answer is not None and answer.get("action") in ("accept", "haggle"):
         named = [f for f in own if f.get("act") in ("buy", "take", "sell") and f.get("item")]
         offer_name = str(answer["offer"].get("item_name") or "")
         if named and not any(_same_thing(str(f["item"].get("name") or ""), offer_name) for f in named):
-            # The line moves another thing than the offer's: it does not accept that offer (factions T11: the
-            # knife's buy accepted the 'weapon' offer).
-            report["dropped"].append({"act": "accept", "phrase": answer_text(line)[:200],
-                                      "why": f"the line names another thing than the offer's {offer_name}"})
-            answer = None
+            from app.clerk import _offer_price
+
+            price = int(_offer_price(answer["offer"]))
+            stated = set(amounts_in(answer_text(line), cset))
+            if (answer.get("action") == "accept" and len(named) == 1 and price > 0 and price in stated
+                    and pitch_name(offer_name)):
+                # The offer was filed under the seller's sales words ("the finest fruit", "this fine treat") and the
+                # line buys its own thing from them at that very price: the line's name is the thing's (staged-full5
+                # 2026-11-23, items T16: "one more apple at your price of two coppers" was asked as "buy a finest
+                # fruit" and refused, and the 2-copper quote was lost).
+                rebound = named[0]
+            else:
+                # The line moves another thing than the offer's: it does not accept or haggle over that offer
+                # (factions T11: the knife's buy accepted the 'weapon' offer; staged-full5 items T43: "buy one apple
+                # ... pay her 2 copper" was read as a bid on the clay cup).
+                report["dropped"].append({"act": answer.get("action"), "phrase": answer_text(line)[:200],
+                                          "why": f"the line names another thing than the offer's {offer_name}"})
+                answer = None
     if answer is not None:
         offer = answer["offer"]
         report["answer"] = {k: v for k, v in answer.items() if k != "offer"}
         report["answer"]["item"] = str(offer.get("item_name") or "")
         about = [f for f in own if f.get("item") and _same_thing(str(f["item"].get("name") or ""), str(offer.get("item_name") or ""))]
-        if answer.get("action") == "accept":
+        if rebound is not None:
+            form = _accept_form(offer, answer_text(line))
+            form["item"] = {**form["item"], "name": str(rebound["item"].get("name") or form["item"]["name"])}
+            report["answer"]["item"] = form["item"]["name"]
+            report["answer"]["rebound_from"] = str(offer.get("item_name") or "")
+            found.append(form)
+            own = [f for f in own if f is not rebound]
+        elif answer.get("action") == "accept":
             if any(f.get("act") in ("buy", "sell", "give") and f.get("amount") for f in about):
                 # The line itself moves the thing at a sum ("five caps is fine and hand her the board"):
                 # its own form settles the offer on record (clerk._agreed_offer_for); the answer is noted only.

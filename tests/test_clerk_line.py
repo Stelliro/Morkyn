@@ -197,8 +197,10 @@ class ShowInsertsOnlyInOnMode(unittest.TestCase):
         out = clerk_line.show(WRONG_SUM, self._pack("on", _sale_form(), SALE_OK), report, records={"people": PEOPLE})
         beat = report["clerk_beats"][0]
         self.assertEqual(beat["state"], "contradicted")
-        self.assertIn("counts ten bottle caps into your palm. " + beat["beat"], out)
-        self.assertEqual(beat["kept"], ["Rosa takes the circuit board and counts ten bottle caps into your palm."])
+        # Since staged-full5 (magic T8) the draft's wrong sum is rewritten as the settled one; the rest is kept.
+        self.assertIn("Rosa takes the circuit board and counts 5 bottle caps into your palm. " + beat["beat"], out)
+        self.assertNotIn("ten bottle caps", out)
+        self.assertEqual(beat["kept"], [])
 
     def test_a_refused_give_shown_as_handed_gets_the_refusal_line(self):
         from app import clerk_line

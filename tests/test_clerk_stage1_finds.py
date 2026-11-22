@@ -212,7 +212,9 @@ class ListAsk(unittest.TestCase):
                           ("holding", clerk_scene.FIND_LIST, "electrical wire", 1, "place"),
                           ("holding", clerk_scene.FIND_LIST, "vial", 1, "place")])
         self.assertEqual(report["list"]["kept"], ["old radio", "rusted tools", "electrical wire", "vial"])
-        self.assertEqual([(d["name"], d["why"]) for d in report["list"]["dropped"]], [("items are", "not a thing")])
+        # "are" ends the noun since staged-full5 (clerk_read._STOP), so "items are" reads as the category "items".
+        self.assertEqual([d["name"] for d in report["list"]["dropped"]], ["items are"])
+        self.assertIn(report["list"]["dropped"][0]["why"], ("not a thing", "category"))
         listed = _notes(notes, "clerk_scene_list")
         self.assertEqual(len(listed), 1, notes)
         self.assertTrue(listed[0]["asked"])
