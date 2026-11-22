@@ -380,6 +380,7 @@ _WRAPPED_SINGLE_RE = re.compile(r"(['\"])([^'\"\n]+)\1")
 # KEY = value pair whose key was read is the op form, never a value's first
 # character.
 _PAIR_SIGN_RE = re.compile(r"^[=:]+\s*")
+_LIST_DASH_RE = re.compile(r"^(?:[-–—*•]+\s+)+")
 # A field label standing alone as a token ("NAME=", "title:"); a one-letter
 # code with a colon ("A:") is not one.
 _BARE_LABEL_RE = re.compile(r"[A-Za-z_]{2,}[=:]")
@@ -886,6 +887,10 @@ def _tokenize_line(line: str) -> tuple[str, list[str], dict[str, str]]:
         if own_op in _IDENTITY_FIRST_OPS and own_op != "NPC_NEW" and flags.get("NAME"):
             positionals.insert(0, flags.pop("NAME"))
     flags = {key: _PAIR_SIGN_RE.sub("", str(text)) for key, text in flags.items()}
+    # 'NPC_NEW: "NAME - Elias Lacey; ROLE - Baker"' filed a second Elias Lacey
+    # called "- Elias Lacey", a "- Baker" (staged full3, items T1): a dash and a
+    # space opening a field's value is a list mark or the pair's sign, not text.
+    flags = {key: _LIST_DASH_RE.sub("", str(text)) for key, text in flags.items()}
     flags = {key: text for key, text in flags.items() if text}
     return opcode, positionals, flags
 

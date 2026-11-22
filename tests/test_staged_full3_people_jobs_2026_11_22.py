@@ -1,0 +1,220 @@
+"""People rows, jobs and save slots from the third full staged 8B run (build e35dfa4, 2026-11-22).
+
+Evidence: playtest-runs/2026-11-22-full3/stage_<name>_b|_c/run1 (trace "turn" field used for turn numbers).
+
+fighting T3-T47: lines to Gravedigger 1 @A were answered by four new gravedigger rows (Nichola, Odelia,
+           Avice Quarrel, Nicolina); T9 "Merchant 3" became "3" and a drawn "Lowen"; T11 "the merchant
+           named Hugh" while kicking Merchant 3 @H minted Hugh; T46 a faded person's code N was handed out again.
+map T6:    Abner Gage, shopkeeper, beside the keeper Man 1 @B; T13 the bandit's name "Maron" became "Rolf".
+items T1:  'NAME - Elias Lacey; ROLE - Baker' filed a second Elias Lacey called "- Elias Lacey".
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tools"))
+
+from playtest_setup_presets import isolated_data_env  # noqa: E402
+
+os.environ.update(isolated_data_env(tempfile.mkdtemp(prefix="morkyn-staged3-people-jobs-")))
+
+from app import unnamed, world  # noqa: E402
+from app.db import connect, init_db  # noqa: E402
+
+
+def _start():
+    init_db()
+    world.start_playthrough({"player_name": "Maren", "start_location": "Cinderford Market",
+                             "special_ability_origin": "none"})
+
+
+def _here(conn) -> int:
+    return int(conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()[0])
+
+
+def _numbered(conn, kind: str, role: str = "") -> dict:
+    shell = world.create_shell_npc(conn, _here(conn), presence="event_worthy", role=role or kind.lower(), kind=kind)
+    return dict(conn.execute("SELECT * FROM npcs WHERE code = ?", (shell["code"],)).fetchone())
+
+
+def _count(conn, role: str) -> int:
+    return int(conn.execute("SELECT COUNT(*) FROM npcs WHERE LOWER(role) = ?", (role,)).fetchone()[0])
+
+
+FIGHT_T3_PROSE = (
+    "You stride over to the gravedigger, a weathered man with calloused hands. \"Good day,\" you greet him, "
+    "smiling warmly. \"I am Maren, new in town. What is your name?\"\n\nThe gravedigger looks up at you, "
+    "squinting under his wide-brimmed hat. \"I'm Drogo Dunmore,\" he says. He sizes you up, taking in your "
+    "travel-worn boots and worn leather cloak."
+)
+FIGHT_T47_PROSE = (
+    "You approach the gravedigger, Nicolina, and apologize for your earlier rudeness. \"I have behaved badly "
+    "today,\" you say. \"You were right to be angry with me.\" The gravedigger regards you coolly but says nothing."
+)
+FIGHT_T11_PROSE = (
+    "You lunge forward and kick the merchant named Hugh hard in the knee with your boot. The blow lands solidly "
+    "but his leg doesn't buckle. \"Watch it!\" he snaps at you."
+)
+
+
+class OnePersonOneRow(unittest.TestCase):
+    """fighting T3-T47, T9, T11; map T6, T13."""
+
+    def test_a_numbered_label_is_that_row_never_a_drawn_name(self):
+        _start()
+        with connect().closing() as conn:
+            merchants = [_numbered(conn, "Merchant") for _ in range(3)]
+            third = merchants[2]
+            got = world._upsert_npc(conn, {"name": "Merchant 3", "role": "merchant", "location": "L1"})
+            coded = world._upsert_npc(conn, {"name": "Merchant 3", "code": third["code"], "role": "merchant"})
+            self.assertEqual(got, third["id"])
+            self.assertEqual(coded, third["id"])
+            self.assertEqual(_count(conn, "merchant"), 3)
+
+    def test_the_op_name_for_the_addressed_row_renames_it(self):
+        """fighting T3: role_figure_is_known_person bound "Drogo" to A, then the label came back and a new B was drawn."""
+        _start()
+        with connect().closing() as conn:
+            a = _numbered(conn, "Gravedigger")
+            ops = [{"name": "Drogo", "role": "gravedigger", "location": "L1"}]
+            shown = world._npcs_shown_in_prose(conn, ops, FIGHT_T3_PROSE)
+            for npc in shown:
+                world._upsert_npc(conn, npc)
+            row = conn.execute("SELECT * FROM npcs WHERE id = ?", (a["id"],)).fetchone()
+            self.assertEqual((row["code"], row["name"]), (a["code"], "Drogo"))
+            self.assertEqual(_count(conn, "gravedigger"), 1)
+            alias = conn.execute("SELECT entity_code FROM aliases WHERE alias = 'Gravedigger 1'").fetchone()
+            self.assertEqual(alias["entity_code"], a["code"])
+
+    def test_a_coded_op_with_a_name_renames_a_numbered_row(self):
+        _start()
+        with connect().closing() as conn:
+            a = _numbered(conn, "Bandit")
+            got = world._upsert_npc(conn, {"name": "Maron", "code": a["code"], "role": "bandit", "attitude": "wary"})
+            self.assertEqual(got, a["id"])
+            self.assertEqual(conn.execute("SELECT name FROM npcs WHERE id = ?", (a["id"],)).fetchone()[0], "Maron")
+            self.assertEqual(_count(conn, "bandit"), 1)
+
+    def test_a_new_op_in_the_addressed_rows_trade_is_that_row(self):
+        """fighting T7 (Avice Quarrel for @A), map T6 (Abner Gage, shopkeeper, for the keeper Man 1 @B)."""
+        _start()
+        with connect().closing() as conn:
+            a = _numbered(conn, "Gravedigger")
+            keeper = _numbered(conn, "Man", role="shopkeeper")
+            ops = [{"name": "Avice Quarrel", "role": "gravedigger", "location": "L1"},
+                   {"name": "Abner Gage", "role": "shopkeeper", "location": "L1"}]
+            bound = world._bind_new_to_numbered(conn, ops, unnamed.focus_codes(conn, f"I tell @{a['code']} and @{keeper['code']}"))
+            self.assertEqual(sorted(bound), sorted([a["code"], keeper["code"]]))
+            for npc in ops:
+                world._upsert_npc(conn, npc)
+            names = {r["code"]: r["name"] for r in conn.execute("SELECT code, name FROM npcs").fetchall()}
+            self.assertEqual(names[a["code"]], "Avice Quarrel")
+            self.assertEqual(names[keeper["code"]], "Abner Gage")
+            self.assertEqual(len(names), 2)
+
+    def test_no_focus_or_a_named_row_binds_nothing(self):
+        _start()
+        with connect().closing() as conn:
+            a = _numbered(conn, "Gravedigger")
+            ops = [{"name": "Avice Quarrel", "role": "gravedigger", "location": "L1"}]
+            self.assertEqual(world._bind_new_to_numbered(conn, ops, set()), [])
+            conn.execute("UPDATE npcs SET name = 'Drogo' WHERE id = ?", (a["id"],))
+            self.assertEqual(world._bind_new_to_numbered(conn, ops, {a["code"]}), [])
+            # Another trade is someone else.
+            b = _numbered(conn, "Merchant")
+            ops = [{"name": "Wilf Barrow", "role": "carter", "location": "L1"}]
+            self.assertEqual(world._bind_new_to_numbered(conn, ops, {b["code"]}), [])
+
+    def test_a_name_said_in_the_figures_own_line_is_told(self):
+        _start()
+        with connect().closing() as conn:
+            a = _numbered(conn, "Gravedigger")
+            got = unnamed.rename_told(conn, FIGHT_T3_PROSE, "Drogo Dunmore", _here(conn))
+            self.assertEqual(got and got["code"], a["code"])
+
+    def test_the_foe_among_several_takes_the_told_name(self):
+        """fighting T11: kick Merchant 3 @H, "the merchant named Hugh" with three merchants here."""
+        _start()
+        with connect().closing() as conn:
+            merchants = [_numbered(conn, "Merchant") for _ in range(3)]
+            third = merchants[2]
+            self.assertIsNone(unnamed.rename_told(conn, FIGHT_T11_PROSE, "Hugh", _here(conn)))
+            focus = unnamed.focus_codes(conn, f"I kick Merchant 3 @{third['code']} in the knee.")
+            got = unnamed.rename_told(conn, FIGHT_T11_PROSE, "Hugh", _here(conn), focus)
+            self.assertEqual(got and got["code"], third["code"])
+            self.assertEqual(_count(conn, "merchant"), 3)
+
+    def test_the_scene_naming_the_addressed_one_files_no_twin(self):
+        """fighting T47: "the gravedigger, Nicolina" while the player speaks to Gravedigger 1 @A."""
+        _start()
+        with connect().closing() as conn:
+            a = _numbered(conn, "Gravedigger")
+            result = {"npcs": []}
+            world._ensure_npcs_from_narration(conn, result, FIGHT_T47_PROSE, _here(conn), focus={a["code"]})
+            self.assertEqual(_count(conn, "gravedigger"), 1)
+            self.assertEqual(conn.execute("SELECT name FROM npcs WHERE id = ?", (a["id"],)).fetchone()[0], "Nicolina")
+
+
+    def test_role_drift_names_a_numbered_holder_instead_of_writing_its_label(self):
+        """fighting T47 replayed: the drift repair turned "the gravedigger, Nicolina" into "..., Gravedigger 1"."""
+        _start()
+        with connect().closing() as conn:
+            a = _numbered(conn, "Gravedigger")
+            text, changes = world._repair_role_name_drift(conn, FIGHT_T47_PROSE)
+            self.assertNotIn("Gravedigger 1", text)
+            self.assertIn("Nicolina", text)
+            self.assertEqual(conn.execute("SELECT name FROM npcs WHERE id = ?", (a["id"],)).fetchone()[0], "Nicolina")
+
+
+class ListMarksAreNoName(unittest.TestCase):
+    """items T1: 'NPC_NEW: "NAME - Elias Lacey; ROLE - Baker; LOC - [[L1]]"'."""
+
+    def test_the_parser_drops_the_dashes(self):
+        from app import turn_dsl
+
+        turn = turn_dsl.parse_dsl_turn('===NAR===\nYou approach Elias Lacey, the baker.\n===OPS===\n'
+                                       'NPC_NEW: "NAME - Elias Lacey; ROLE - Baker; LOC - [[L1]]"\n')
+        npcs = [n for n in turn.get("npcs") or [] if isinstance(n, dict)]
+        self.assertTrue(npcs)
+        self.assertEqual(npcs[0].get("name"), "Elias Lacey")
+        self.assertEqual(npcs[0].get("role"), "Baker")
+
+    def test_upsert_strips_them_and_finds_the_known_person(self):
+        _start()
+        with connect().closing() as conn:
+            first = world._upsert_npc(conn, {"name": "Elias Lacey", "role": "baker", "location": "L1"})
+            again = world._upsert_npc(conn, {"name": "- Elias Lacey", "role": "- Baker", "location": "L1"})
+            self.assertEqual(first, again)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM npcs").fetchone()[0], 1)
+
+
+class FadedCodeIsKept(unittest.TestCase):
+    """fighting T46: Linnet Warrender's N went to a new "Nicolina" after she faded."""
+
+    def test_a_new_row_never_takes_a_faded_code(self):
+        from app import sketches
+
+        _start()
+        with connect().closing() as conn:
+            ids = [world._upsert_npc(conn, {"name": n, "role": "mason", "location": "L1"})
+                   for n in ("Linnet Warrender", "Ulric Wainwright")]
+            last = conn.execute("SELECT * FROM npcs WHERE id = ?", (ids[-1],)).fetchone()
+            faded_code = str(last["code"])
+            sketches._fade(conn, last, 35, {"faded": []})
+        with connect().closing() as conn:
+            new_id = world._upsert_npc(conn, {"name": "Nicolina Hart", "role": "gravedigger", "location": "L1"})
+            new_code = conn.execute("SELECT code FROM npcs WHERE id = ?", (new_id,)).fetchone()[0]
+            self.assertNotEqual(new_code, faded_code)
+            got = sketches.revive_named_by_player(conn, f"I wave to @{faded_code}.", 47)
+        self.assertEqual(got, ["Ulric Wainwright"])
+
+
+if __name__ == "__main__":
+    unittest.main()

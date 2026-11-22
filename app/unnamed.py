@@ -1964,42 +1964,106 @@ def file_figures(conn, result: dict[str, Any], narration: str, location_id: int 
 # ------------------------------------------------------------ named later
 
 
-def rename_told(conn, text: str, name: str, location_id: int | None) -> dict[str, Any] | None:
+def still_numbered(row: Any) -> bool:
+    """A row that is still only its kind and number ("Gravedigger 1"): no one has named it yet."""
+    try:
+        number = int(row["kind_number"] or 0)
+        kind = str(row["kind"] or "").strip()
+        return number > 0 and bool(kind) and str(row["name"] or "").strip() == numbered(kind, number)
+    except Exception:
+        return False
+
+
+def focus_codes(conn, player_line: str) -> set[str]:
+    """The people this turn is about: the codes the player's line names (@A) and the fight's foes."""
+    codes = {c.upper() for c in re.findall(r"@([A-Za-z]{1,3})(?![A-Za-z0-9_])", str(player_line or ""))}
+    try:
+        from app import encounter_board
+
+        board = encounter_board.load_encounter(conn)
+        if board.get("active"):
+            codes |= {str(f.get("code") or "").strip().upper() for f in board.get("foes") or []
+                      if isinstance(f, dict) and str(f.get("code") or "").strip()}
+    except Exception:
+        pass
+    return codes
+
+
+def addressed_numbered(conn, location_id: int | None, role: str, focus: Any) -> Any:
+    """The one still-numbered person here this turn is about whose kind is the role's ("gravedigger").
+
+    The player spoke to Gravedigger 1 @A and the scene named "the gravedigger,
+    Nicolina": that is A gaining a name, not a second gravedigger (staged full3,
+    fighting T3-T47 minted five). None when no such row, or more than one.
+    """
+    focus = {str(c).upper() for c in focus or () if str(c).strip()}
+    words = re.findall(r"[a-z]+", str(role or "").lower())
+    if not location_id or not focus or not words:
+        return None
+    kind = singular(words[-1])
+    rows = [r for r in _here(conn, int(location_id), kind)
+            if still_numbered(r) and str(r["code"] or "").upper() in focus]
+    return rows[0] if len(rows) == 1 else None
+
+
+def give_name(conn, row: Any, name: str) -> dict[str, Any]:
+    """A numbered row takes the name the scene gives it, keeping its code and number; the old label is an alias."""
+    name = str(name or "").strip()
+    was = str(row["name"] or "")
+    _keep(conn, int(row["id"]))
+    conn.execute("UPDATE npcs SET name = ? WHERE id = ?", (name, int(row["id"])))
+    try:
+        conn.execute("INSERT OR IGNORE INTO aliases (alias, entity_type, entity_code) VALUES (?, 'npc', ?)",
+                     (was, str(row["code"] or "")))
+    except Exception:
+        pass
+    turn_ledger.note("npc", "numbered_figure_named", was=was, name=name, code=str(row["code"] or ""))
+    return {"code": str(row["code"] or ""), "name": name, "role": str(row["role"] or ""),
+            "attitude": str(row["attitude"] or "neutral"), "was": was}
+
+
+def rename_told(conn, text: str, name: str, location_id: int | None, focus: Any = ()) -> dict[str, Any] | None:
     """A name the prose tells for a numbered figure here renames that row, keeping its code and number.
 
     "The raider, who says his name is Kade, lowers his rifle": the one Raider
     here is Kade now. The figure is the one the telling sentence (or the one
     before it) refers back to as "the <kind>"; with two of that kind here it
-    names neither and nothing is renamed.
+    names neither and nothing is renamed, unless exactly one of them is the
+    one this turn is about (`focus`: the player's @code, the foe): "kick
+    Merchant 3 @H" and "the merchant named Hugh" is Merchant 3 (staged full3,
+    fighting T11). A name said in the figure's own line ("I'm Drogo Dunmore")
+    is told too (fighting T3).
     """
     if not location_id or not str(name or "").strip():
         return None
-    sentences = _sentences(text)
-    told = re.compile(r"\b(?:name\s+(?:is|was)|named|called|introduces\s+(?:him|her|them)self\s+as)\s+" + re.escape(name) + r"\b")
-    for index, sentence in enumerate(sentences):
-        if not told.search(sentence):
-            continue
-        for near in (sentence, sentences[index - 1] if index > 0 else ""):
-            for m in re.finditer(r"\b[Tt]he\s+(?:[a-z][\w'’-]*\s+){0,2}?([A-Za-z][\w'’-]*)\b", near):
-                kind = singular(m.group(1))
-                rows = [r for r in _here(conn, int(location_id), kind) if int(r["kind_number"] or 0) > 0]
-                if len(rows) != 1:
-                    continue
-                row = rows[0]
-                if str(row["name"] or "") != numbered(str(row["kind"] or ""), int(row["kind_number"] or 0)):
-                    continue  # already named
-                _keep(conn, int(row["id"]))
-                conn.execute("UPDATE npcs SET name = ? WHERE id = ?", (name.strip(), int(row["id"])))
-                try:
-                    conn.execute("INSERT OR IGNORE INTO aliases (alias, entity_type, entity_code) VALUES (?, 'npc', ?)",
-                                 (str(row["name"] or ""), str(row["code"] or "")))
-                except Exception:
-                    pass
-                turn_ledger.note("npc", "numbered_figure_named", was=str(row["name"] or ""), name=name.strip(),
-                                 code=str(row["code"] or ""))
-                return {"code": str(row["code"] or ""), "name": name.strip(), "role": str(row["role"] or ""),
-                        "attitude": str(row["attitude"] or "neutral"), "was": str(row["name"] or "")}
-        return None
+    focus = {str(c).upper() for c in focus or () if str(c).strip()}
+    told = re.compile(r"\b(?:name\s+(?:is|was)|named|called|introduces\s+(?:him|her|them)self\s+as)\s+"
+                      + re.escape(name) + r"\b")
+    # Said in the figure's own line: the speech is kept for this reading only.
+    said = re.compile(r"(?:\bI['’]m|\bI\s+am|\b[Mm]y\s+name['’]s|\b[Nn]ame['’]s)\s+" + re.escape(name) + r"\b")
+    spoken = re.sub(r"\s+", " ", re.sub(r"\s*\[\[[^\]]*\]\]", "", str(text or ""))).strip()
+    readings = (
+        (_sentences(text), told),
+        ([s for s in re.split(r"(?<=[.!?])\s+(?=[\"“A-Z])", spoken) if s.strip()], said),
+    )
+    for sentences, pattern in readings:
+        for index, sentence in enumerate(sentences):
+            if not pattern.search(sentence):
+                continue
+            for near in (sentence, sentences[index - 1] if index > 0 else ""):
+                near = re.sub(r"[\"“][^\"”]*[\"”]", " ", near)  # "the" inside someone's words is not the figure
+                for m in re.finditer(r"\b[Tt]he\s+(?:[a-z][\w'’-]*\s+){0,2}?([A-Za-z][\w'’-]*)\b", near):
+                    kind = singular(m.group(1))
+                    rows = [r for r in _here(conn, int(location_id), kind) if int(r["kind_number"] or 0) > 0]
+                    if len(rows) > 1 and focus:
+                        rows = [r for r in rows if str(r["code"] or "").upper() in focus]
+                    if len(rows) != 1:
+                        continue
+                    row = rows[0]
+                    if not still_numbered(row):
+                        continue  # already named
+                    return give_name(conn, row, name)
+            break
     return None
 
 

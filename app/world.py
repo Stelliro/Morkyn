@@ -969,10 +969,26 @@ def _next_alpha_code(conn, table: str = "npcs") -> str:
     max(id)+1 can collide when ids and codes drift (deletes, mixed allocators).
     """
     n = max(1, _max_id(conn, table) + 1)
+    # A faded person's code is theirs still: the player was shown it and may
+    # name it to bring them back (sketches.revive_named_by_player). Linnet
+    # Warrender's N went to a new "Nicolina" once she faded (staged full3,
+    # fighting T46).
+    held: set[str] = set()
+    if table == "npcs":
+        try:
+            for (record,) in conn.execute("SELECT record FROM faded_people").fetchall():
+                try:
+                    data = json.loads(record or "{}")
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(data, dict) and str(data.get("code") or "").strip():
+                    held.add(str(data["code"]).strip().upper())
+        except Exception:
+            held = set()
     for _ in range(20_000):
         code = alpha_code(n)
         row = conn.execute(f"SELECT 1 AS ok FROM {table} WHERE code = ?", (code,)).fetchone()
-        if not row:
+        if not row and code.upper() not in held:
             return code
         n += 1
     raise RuntimeError(f"Could not allocate free code for {table}")
@@ -16022,6 +16038,25 @@ def _repair_role_name_drift(conn, text: str) -> tuple[str, list[dict[str, Any]]]
             if len(holders) != 1:
                 continue
             holder = holders[0]
+            # A holder still only "Gravedigger 1" has no name to keep: the name
+            # the scene gives is theirs now. Swapping it wrote the engine's
+            # label into the prose ("the gravedigger, Gravedigger 1"; staged
+            # full3, fighting T47 replayed).
+            try:
+                from app import unnamed as _unnamed_drift
+
+                held_row = next((r for r in people if str(r["name"] or "") == holder), None)
+                held_row = conn.execute(
+                    "SELECT * FROM npcs WHERE name = ? AND location_id IN (%s)" % ",".join("?" * len(places)),
+                    (holder, *places),
+                ).fetchone() if held_row is not None else None
+                if held_row is not None and _unnamed_drift.still_numbered(held_row) and is_plausible_person_name(given):
+                    _unnamed_drift.give_name(conn, held_row, given)
+                    everyone.add(given.lower())
+                    roster = [(given if p == holder else p, j) for p, j in roster]
+                    continue
+            except Exception:
+                pass
             out = re.sub(rf"\b{re.escape(given)}\b", holder, out)
             parts = given.split()
             if len(parts) > 1:
@@ -16589,6 +16624,45 @@ def _dead_row(row: Any) -> bool:
         return False
 
 
+def _bind_new_to_numbered(conn, npcs: list[Any], focus: Any) -> list[str]:
+    """A new person an op files in the trade of the still-numbered one this turn is about is that one, named.
+
+    The player spoke to Gravedigger 1 @A and the op filed NPC_NEW "Avice
+    Quarrel" ROLE gravedigger at the market: one person, now named, so the op
+    takes A's code (and _upsert_npc renames the row). Only someone this turn is
+    about (the player's @code, the fight's foe), only one row of that kind,
+    only a name no one holds. Returns the codes bound.
+    """
+    focus = {str(c).upper() for c in focus or () if str(c).strip()}
+    if not focus:
+        return []
+    from app import unnamed
+
+    here = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+    here_id = int((here[0] if here else 0) or 0)
+    if not here_id:
+        return []
+    bound: list[str] = []
+    for npc in npcs or []:
+        if not isinstance(npc, dict):
+            continue
+        name = re.sub(r"^(?:[-–—*•:=]+\s*)+", "", norm_name(str(npc.get("name") or ""))).strip()
+        code = norm_name(str(npc.get("code") or ""))
+        if not name or not is_plausible_person_name(name):
+            continue
+        if code and conn.execute("SELECT 1 FROM npcs WHERE code = ?", (code,)).fetchone():
+            continue
+        if conn.execute("SELECT 1 FROM npcs WHERE name = ? COLLATE NOCASE", (name,)).fetchone():
+            continue
+        row = unnamed.addressed_numbered(conn, here_id, str(npc.get("role") or ""), focus - set(bound))
+        if row is None:
+            continue
+        npc["code"] = str(row["code"] or "")
+        bound.append(npc["code"].upper())
+        turn_ledger.note("npc", "new_is_numbered_figure", name=name, code=npc["code"], was=str(row["name"] or ""))
+    return bound
+
+
 def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
     if not isinstance(npc, dict):
         return None
@@ -16596,6 +16670,16 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
     if _looks_like_misfiled_location(npc):
         return None
     name = norm_name(str(npc.get("name", "")))
+    # A list mark or a field label is no part of a name or a job: "- Elias
+    # Lacey", a "- Baker", stood beside Elias Lacey as a second person
+    # (staged full3, items T1).
+    for key in ("name", "role"):
+        raw = str(npc.get(key) or "")
+        cleaned = re.sub(r"^(?:[-–—*•:=]+\s*|(?:name|role)\s*[:=]\s*)+", "", raw.strip(), flags=re.I).strip()
+        if cleaned != raw.strip() and cleaned:
+            npc[key] = cleaned
+            if key == "name":
+                name = norm_name(cleaned)
     # A possessive is the person, not a new name: "Leofric Goodwin's" (from
     # "Leofric Goodwin's leather wares") minted a second Leofric beside the
     # known one (staged full run 2026-11-22, items T12).
@@ -16604,10 +16688,50 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
         turn_ledger.note("npc", "possessive_dropped_from_name", name=name, kept=bare)
         name = bare
         npc["name"] = name
-    code = norm_name(str(npc.get("code", "")))
+    code = norm_name(str(npc.get("code") or ""))  # an op's code None is no code, not "None"
     # Never look up / treat location or item codes as NPC codes
     if _is_place_or_item_code(code) or re.fullmatch(r"I\d+|E\d+", code, re.I):
         code = ""
+    # A numbered label ("Merchant 3") is that row, never a name to trim or
+    # redraw: the job came off as "3", which was no name, so a drawn "Lowen"
+    # was filed beside Merchant 3 (staged full3, fighting T9; "Gravedigger 1"
+    # became "Nichola" at T3).
+    numbered_label = None
+    if name:
+        try:
+            numbered_label = conn.execute(
+                "SELECT * FROM npcs WHERE name = ? COLLATE NOCASE AND COALESCE(kind_number, 0) > 0 LIMIT 1", (name,)
+            ).fetchone()
+        except Exception:
+            numbered_label = None
+        if numbered_label is not None and code and code.upper() != str(numbered_label["code"] or "").upper():
+            # The label names one row and no other; a code a binding step put
+            # beside it (another merchant here) gives way.
+            turn_ledger.note("npc", "numbered_label_over_code", name=name, code=code,
+                             label_code=str(numbered_label["code"] or ""))
+        if numbered_label is not None:
+            code = str(numbered_label["code"] or "")
+            npc["code"] = code
+            # The op's attitude / trust still land, through the known-person path below.
+    # A still-numbered row whose code the op names with a person's name in its
+    # kind's trade (or no trade) is that figure gaining a name, not someone
+    # else wearing the code (staged full3, fighting T3: "Drogo" for
+    # Gravedigger 1 @A).
+    if code and name and numbered_label is None and is_plausible_person_name(name):
+        try:
+            from app import unnamed as _unnamed_name
+
+            by_code_row = conn.execute("SELECT * FROM npcs WHERE code = ?", (code,)).fetchone()
+            if by_code_row is not None and _unnamed_name.still_numbered(by_code_row):
+                role_words = re.findall(r"[a-z]+", str(npc.get("role") or "").lower())
+                kind = _unnamed_name.kind_head(str(by_code_row["kind"] or ""))
+                stored_role_words = {_unnamed_name.singular(w) for w in re.findall(r"[a-z]+", str(by_code_row["role"] or "").lower())}
+                if (not role_words or _unnamed_name.singular(role_words[-1]) == kind
+                        or _unnamed_name.singular(role_words[-1]) in stored_role_words
+                        or str(npc.get("role") or "").strip().lower() in _PLACEHOLDER_ROLES):
+                    _unnamed_name.give_name(conn, by_code_row, name)
+        except Exception as exc:
+            turn_ledger.note("npc", "numbered_name_failed", code=code, name=name, error=f"{type(exc).__name__}: {exc}"[:160])
     if _is_place_or_item_code(name):
         name = ""
     if not name and code:
@@ -16637,12 +16761,13 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
     # Guild Tallyman" stored a person called Tallyman Darrick (8B run 104, T1).
     role_words_here = {w.lower() for w in re.findall(r"[A-Za-z]+", str(npc.get("role") or "")) if len(w) >= 4}
     parts = name.split()
-    if len(parts) >= 2 and parts[0].lower() in role_words_here and parts[0].lower() not in _NOT_A_JOB:
+    if (len(parts) >= 2 and parts[0].lower() in role_words_here and parts[0].lower() not in _NOT_A_JOB
+            and numbered_label is None):
         name = " ".join(parts[1:])
         npc["name"] = name
         turn_ledger.note("npc", "job_dropped_from_name", name=name, job=parts[0])
     # Event titles / system job lines must not become people ("System pings a local job")
-    if not is_plausible_person_name(name):
+    if numbered_label is None and not is_plausible_person_name(name):
         shown_as = str(npc.get("_figure_pronouns") or npc.get("pronouns") or "").lower()
         name = unique_person_name(conn, name_seed(code, name, npc.get("role") or ""),
                                   sex={"he": "male", "she": "female"}.get(shown_as, ""))
@@ -16658,7 +16783,7 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
     # with E Rosamund Colley, the town's harbour reeve) is the one person who
     # holds that job here; with nobody holding it, a person is drawn for the
     # job. A role is never stored as somebody's name.
-    phrase = _role_phrase(name, str(npc.get("role") or ""))
+    phrase = _role_phrase(name, str(npc.get("role") or "")) if numbered_label is None else ""
     if phrase:
         holders = _role_holders(conn, phrase, location_id)
         by_code = conn.execute("SELECT * FROM npcs WHERE code = ?", (code,)).fetchone() if code else None
@@ -22086,7 +22211,14 @@ def _npcs_shown_in_prose(conn, npcs: list[dict[str, Any]], narration: str) -> li
             twin = _known_here_in_role(conn, role_words, text, npc_name, place=npc.get("location"))
             if twin is not None:
                 turn_ledger.note("npc", "role_figure_is_known_person", name=npc_name, known=str(twin["name"] or ""))
-                npc["name"] = str(twin["name"] or npc_name)
+                # A twin still only "Gravedigger 1" takes the op's name (the
+                # code keeps them one row, _upsert_npc renames): handing the
+                # label back on lost "Drogo" and drew a new person (staged
+                # full3, fighting T3).
+                from app import unnamed as _unnamed_twin
+
+                if not (_unnamed_twin.still_numbered(twin) and is_plausible_person_name(npc_name)):
+                    npc["name"] = str(twin["name"] or npc_name)
                 if str(twin["code"] or "").strip():
                     npc["code"] = str(twin["code"])
                 keep_ids.add(id(npc))
@@ -22805,6 +22937,7 @@ def _ensure_npcs_from_narration(
     *,
     companions: Any = (),
     keeper_role: str = "",
+    focus: Any = (),
 ) -> list[dict[str, Any]]:
     """
     If prose introduces speaking/visible figures but the model returned no/few npcs,
@@ -22949,7 +23082,14 @@ def _ensure_npcs_from_narration(
         try:
             from app import unnamed
 
-            renamed = unnamed.rename_told(conn, text, introduced["name"], int(location_id))
+            renamed = unnamed.rename_told(conn, text, introduced["name"], int(location_id), focus)
+            # "the gravedigger, Nicolina" while the player speaks to Gravedigger 1
+            # @A: the one this turn is about, of that kind, gains the name
+            # (staged full3, fighting T47).
+            if not renamed and introduced.get("role"):
+                row = unnamed.addressed_numbered(conn, int(location_id), introduced["role"], focus)
+                if row is not None:
+                    renamed = unnamed.give_name(conn, row, introduced["name"])
         except Exception:
             renamed = None
         if renamed:
@@ -27541,6 +27681,14 @@ def apply_turn(
         from app import whereabouts
 
         here_at_start = whereabouts.here_id(conn)
+        # Who this turn is about (the player's @codes, the fight's foes): a
+        # still-numbered one of them the scene names gains the name, not a twin.
+        try:
+            from app import unnamed as _unnamed_focus
+
+            turn_focus = _unnamed_focus.focus_codes(conn, player_input if input_kind == "player" else "")
+        except Exception:
+            turn_focus = set()
         # Places that exist before this turn, and the move the model asked for:
         # a place made under that move's name is not kept if the move is not.
         try:
@@ -27976,6 +28124,10 @@ def apply_turn(
         # figure are one person (app/sketches.py).
         touched_npc_ids: set[int] = set()
         bound_npc_hints: dict[int, str] = {}
+        try:
+            _bind_new_to_numbered(conn, collected_npcs, turn_focus)
+        except Exception as exc:
+            turn_ledger.note("npc", "numbered_bind_failed", error=f"{type(exc).__name__}: {exc}"[:160])
         for npc in collected_npcs:
             upserted_id = _upsert_npc(conn, npc)
             _store_figure_aliases(conn, npc, upserted_id)
@@ -28309,6 +28461,7 @@ def apply_turn(
                 loc_id_seed,
                 companions=seed_companions,
                 keeper_role=venues.keeper_role_for_kind(str(venues._field(seed_venue, "kind", "") or "")) if keeperless else "",
+                focus=turn_focus,
             )
             if seeded and keeperless:
                 bind_venue_keeper(conn, int(loc_id_seed), seed_companions)
