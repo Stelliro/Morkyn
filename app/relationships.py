@@ -198,4 +198,9 @@ RELATIONSHIP_EVENTS = {
     "lied_to_npc_caught": {"affinity_delta": -15, "fear_delta": 0, "respect_delta": -10},
     "saved_npc_life": {"affinity_delta": +40, "fear_delta": 0, "respect_delta": +30},
     "killed_npc_friend": {"affinity_delta": -50, "fear_delta": +40, "respect_delta": -20},
+    # Small kindnesses with no check (app/kind_acts.py): thanks or a friendly
+    # word, a hand with a chore, a gift handed over.
+    "kind_word_npc": {"affinity_delta": +3, "fear_delta": 0, "respect_delta": +1},
+    "small_help_npc": {"affinity_delta": +6, "fear_delta": 0, "respect_delta": +3},
+    "gift_npc": {"affinity_delta": +5, "fear_delta": 0, "respect_delta": +2},
 }

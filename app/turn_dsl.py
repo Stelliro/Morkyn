@@ -1647,6 +1647,14 @@ def _apply_op(turn: dict[str, Any], entry: dict[str, Any]) -> None:
         name = args[0] if args else flags.get("NAME", "")
         if not name:
             _no_value(entry, "name")
+        if _CHECK_OUTCOME_NAME_RE.fullmatch(str(name).strip()):
+            # A check's outcome is no skill: 'SKILL: DELTA 0, "partial success"'
+            # filed a skill called "Partial Success" (staged full4,
+            # relationships T7). The check's own skill gain is the engine's.
+            from app import turn_ledger
+
+            turn_ledger.note("ops", "skill_name_is_an_outcome", name=str(name)[:40])
+            raise TurnDslError(f"SKILL name is a check outcome on line {entry['line']}")
         delta_token = flags.get("DELTA")
         if delta_token in (None, "") and len(args) > 1:
             delta_token = args[1]
@@ -1838,6 +1846,12 @@ _NPC_ATTITUDES = frozenset({
     "afraid", "fearful", "nervous", "angry", "calm", "indifferent", "guarded", "kind", "rude",
 })
 _LOCATION_CODE_RE = re.compile(r"^\[?\[?L\d+\]?\]?$", re.I)
+# A check's outcome words, never a skill's name ("partial success", "critical_failure").
+_CHECK_OUTCOME_NAME_RE = re.compile(
+    r"(?:(?:critical|crit|partial|full|hard|soft|mixed|great|minor|major|total)[\s_-]+)?"
+    r"(?:success(?:es|ful)?|failure|fail(?:ed)?|miss(?:ed)?|hit)",
+    re.I,
+)
 _SHORT_CODE_RE = re.compile(r"^\[?\[?[A-Z]{1,2}\d{0,3}\]?\]?$")
 # An entity code at the edge of a name slot (7B run 8, T0): NPC_NEW / TALK /
 # NPC_NOTE / CAST "L1 Linnet Eastlake" made a person called "L1 Linnet
@@ -1886,6 +1900,25 @@ def _classify_npc_args(args: list[str]) -> dict[str, str]:
     """
     out: dict[str, Any] = {"name": "", "location": "", "role": "", "attitude": ""}
     words: list[str] = []
+    # One quoted arg holding the person, the job and the attitude, comma
+    # apart (staged full4, people T1): NPC_NEW "Ursula Hazelrigg, wet nurse
+    # and healer, neutral attitude" was read as one name, judged no person's
+    # and redrawn. A capitalised head is the name; each part after it is read
+    # as its own argument ("neutral attitude" is the attitude).
+    expanded: list[str] = []
+    for raw in args:
+        text = str(raw or "")
+        head, comma, rest = text.partition(",")
+        head_words = head.split()
+        if comma and 1 <= len(head_words) <= 4 and all(re.fullmatch(r"[A-Z][\w'’-]*", w) for w in head_words):
+            expanded.append(head.strip())
+            for part in rest.split(","):
+                part = re.sub(r"\s+attitude$", "", part.strip(), flags=re.I)
+                if part:
+                    expanded.append(part)
+        else:
+            expanded.append(text)
+    args = expanded
     for raw in args:
         token = _strip_name_codes(raw)
         if not token:

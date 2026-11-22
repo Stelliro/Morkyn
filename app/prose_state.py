@@ -1395,6 +1395,13 @@ _LABEL_LINE_RE = re.compile(
 _HOLDINGS_LINE_RE = re.compile(
     r"^\s*(?:The\s+)?[A-Z][\w'’-]*(?:\s+[A-Z][\w'’-]*){0,4}\s*\[\[[A-Z]{1,3}\]\]\s+holds:\s+[^.!?\"“\n]*\.?\s*$"
 )
+# A packet field pasted as a header over its list: "Mabel Wadley (code A)
+# already_said:" and the remembered lines under it (staged full4,
+# relationships T6). A name with "(code X)" or a packet key, ending in a colon.
+_PACKET_HEADER_LINE_RE = re.compile(
+    r"^\s*(?:The\s+)?[A-Z][\w'’-]*(?:\s+[A-Z][\w'’-]*){0,4}\s*(?:\[\[[A-Z]{1,3}\]\]\s*)?"
+    r"(?:\(code\s+[A-Z]{1,3}\)\s*(?:[a-z]+(?:[_ ][a-z]+){0,3})?|[a-z]+(?:_[a-z]+)+)\s*:\s*$"
+)
 # Stage directions about the scene itself, not about what happens in it.
 _STAGE_SENTENCE_RE = re.compile(
     # A shift to somewhere, or a shift and nothing else, is about the scene as
@@ -1500,7 +1507,43 @@ def _repair_codes(text: str, names: dict[str, str] | None, fixes: list[dict[str,
             pieces[index] = re.sub(r"(?<![\w\[@])@([A-Z]{1,3})(?![\w])", swap, piece)
         out = "".join(pieces)
         fixes.append({"why": "bare_person_code", "text": ", ".join(bare[:4])})
+    out = _repair_letter_codes(out, known, fixes)
     return out
+
+
+# A one-letter person code standing as a name with no mark at all, outside
+# speech: "B is in her mid-forties", "B's eyes flick to yours", "B sets the
+# package aside" (staged full4, factions T8). Only where a name stands (a
+# sentence's start, or after "and"/"as"/"while"/"when"/"but"/"then"), only a
+# code the records hold, never "I". "A" is an English word, so it counts
+# only before a possessive or a verb no article goes before.
+_LETTER_CODE_LEAD = r"(?:(?<=^)|(?<=[.!?…]\s)|(?<=[.!?…][\"”]\s)|(?<=\n)|(?<=\band\s)|(?<=\bas\s)|(?<=\bwhile\s)|(?<=\bwhen\s)|(?<=\bbut\s)|(?<=\bthen\s))"
+_LETTER_CODE_RE = re.compile(_LETTER_CODE_LEAD + r"([B-HJ-Z])(?=['’]s\b|\s+[a-z])")
+_A_CODE_RE = re.compile(
+    _LETTER_CODE_LEAD + r"(A)(?=['’]s\b|\s+(?:is|was|has|had|says|said|asks|asked|nods|nodded|sets|set|turns|turned|"
+    r"looks|looked|smiles|smiled|takes|took|watches|watched|leans|leaned|stands|stood|replies|replied)\b)"
+)
+
+
+def _repair_letter_codes(text: str, known: dict[str, str], fixes: list[dict[str, Any]]) -> str:
+    letters = {code for code in known if len(code) == 1}
+    if not letters:
+        return text
+    pieces = re.split(r"(\"[^\"\n]*\"|“[^”\n]*”)", text)
+    found: list[str] = []
+    for index in range(0, len(pieces), 2):
+        def swap(m: re.Match[str]) -> str:
+            code = m.group(1)
+            if code not in letters:
+                return m.group(0)
+            found.append(code)
+            return f"[[{code}]]"
+
+        piece = _LETTER_CODE_RE.sub(swap, pieces[index])
+        pieces[index] = _A_CODE_RE.sub(swap, piece)
+    if found:
+        fixes.append({"why": "bare_letter_code", "text": ", ".join(sorted(set(found)))})
+    return "".join(pieces)
 
 
 # The engine's clock-and-setting line pasted into the prose: "It's 09:51 in the morning on Day 1 of
@@ -1528,7 +1571,18 @@ def repair_meta_leaks(text: str, names: dict[str, str] | None = None) -> tuple[s
     code_fixes = list(fixes)
     lines = source.split("\n")
     kept_lines: list[str] = []
+    in_packet_block = False
     for line in lines:
+        if in_packet_block:
+            # The block's items: the unquoted lines right under the header, up to a blank line.
+            if line.strip() and not re.search(r"[\"“”]", line):
+                fixes.append({"why": "packet_block_line", "text": line.strip()[:160]})
+                continue
+            in_packet_block = False
+        if _PACKET_HEADER_LINE_RE.match(line):
+            fixes.append({"why": "packet_header_line", "text": line.strip()[:160]})
+            in_packet_block = True
+            continue
         if _OP_KEYWORD_LINE_RE.match(line):
             fixes.append({"why": "op_line", "text": line.strip()[:160]})
             continue

@@ -1148,11 +1148,18 @@ def next_state(
             continue
         if code not in before and code not in revealed:
             revealed.append(code)
+    # Someone the draft only lists as present and the prose names without
+    # their saying a word: seen, not turned to. "Amice Cropper waves from
+    # across the square" while Matilda waits for the player's answer moved the
+    # target off Matilda (staged full4, people T5).
+    quiet: set[str] = set()
     for code in cast_present:
         if code in asked_about and code not in speakers and code not in shown_outside:
             continue
         if code not in before and code not in revealed and (code in speakers or code in named_in_prose):
             revealed.append(code)
+            if code not in speakers:
+                quiet.add(code)
     if same_place:
         known_here = set(previous.get("here") or [])
         for code in speakers:
@@ -1168,8 +1175,19 @@ def next_state(
     addressed = [c for c in _codes((resolution or {}).get("addressed")) if c in here]
     group = bool((resolution or {}).get("group"))
     last_speaker = speakers[-1] if speakers else ""
-    if revealed:
-        target, why, keep_group = [revealed[-1]], "revealed", False
+    # The player is talking to someone here: a quiet newcomer is in the scene
+    # (present, below) but does not take the target from that person.
+    takers = [c for c in revealed if not (addressed and not group and c in quiet and c not in addressed)]
+    if takers != revealed:
+        try:
+            from app import turn_ledger
+
+            turn_ledger.note("npc", "quiet_newcomer_not_target", codes=[c for c in revealed if c not in takers],
+                             partner=addressed)
+        except Exception:
+            pass
+    if takers:
+        target, why, keep_group = [takers[-1]], "revealed", False
     elif addressed and not group and any(c in speakers for c in addressed):
         target, why, keep_group = addressed, "partner", False
     elif last_speaker:

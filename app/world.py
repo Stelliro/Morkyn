@@ -16811,6 +16811,26 @@ def _bind_new_to_numbered(conn, npcs: list[Any], focus: Any) -> list[str]:
     return bound
 
 
+def _role_held_by_other_here(conn, role: str, existing: Any, location_id: Any) -> bool:
+    """Someone else living at this person's place (or the op's) already holds exactly this job."""
+    wanted = str(role or "").strip().lower()
+    if not wanted:
+        return False
+    try:
+        places = {int(existing["location_id"] or 0), int(location_id or 0)} - {0}
+        if not places:
+            return False
+        marks = ",".join("?" for _ in places)
+        row = conn.execute(
+            f"SELECT 1 FROM npcs WHERE id != ? AND location_id IN ({marks}) AND LOWER(TRIM(COALESCE(role, ''))) = ? "
+            "AND COALESCE(died_turn, 0) = 0 LIMIT 1",
+            (int(existing["id"]), *sorted(places), wanted),
+        ).fetchone()
+    except Exception:
+        return False
+    return row is not None
+
+
 def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
     if not isinstance(npc, dict):
         return None
@@ -16877,7 +16897,26 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
                 if (not role_words or _unnamed_name.singular(role_words[-1]) == kind
                         or _unnamed_name.singular(role_words[-1]) in stored_role_words
                         or str(npc.get("role") or "").strip().lower() in _PLACEHOLDER_ROLES):
-                    _unnamed_name.give_name(conn, by_code_row, name)
+                    if npc.get("_name_shown") is False:
+                        # A name only the op gives, never in the prose the player
+                        # read, does not replace the label they were shown: the
+                        # row keeps it and the name is an alias, so a later
+                        # scene that says it finds this person (staged full4,
+                        # people T4: Woman 1 became "Matilda" off an op alone).
+                        try:
+                            conn.execute(
+                                "INSERT OR IGNORE INTO aliases (alias, entity_type, entity_code) VALUES (?, 'npc', ?)",
+                                (name, str(by_code_row["code"] or "")),
+                            )
+                        except Exception:
+                            pass
+                        turn_ledger.note("npc", "unshown_name_kept_as_alias", code=code, name=name,
+                                         label=str(by_code_row["name"] or ""))
+                        name = str(by_code_row["name"] or name)
+                        npc["name"] = name
+                        numbered_label = by_code_row  # the label is that row: the numbered-label paths below apply
+                    else:
+                        _unnamed_name.give_name(conn, by_code_row, name)
         except Exception as exc:
             turn_ledger.note("npc", "numbered_name_failed", code=code, name=name, error=f"{type(exc).__name__}: {exc}"[:160])
     if _is_place_or_item_code(name):
@@ -17104,6 +17143,14 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
         if stored_role and stored_role.lower() not in _PLACEHOLDER_ROLES and role.lower() != stored_role.lower():
             if role.lower() in _PLACEHOLDER_ROLES or _is_player_title_word(conn, role):
                 turn_ledger.note("npc", "role_kept", name=str(existing["name"] or ""), kept=stored_role, given=role)
+                role = stored_role
+            elif _role_held_by_other_here(conn, role, existing, location_id):
+                # Another person here holds that job: NPC_NEW "Wenna Moorcroft"
+                # ROLE "spice seller" made the alewife the spice seller beside
+                # Arnulf, who is one (staged full4, magic T10). The op mixed
+                # the two up; Wenna keeps her own.
+                turn_ledger.note("npc", "role_kept", name=str(existing["name"] or ""), kept=stored_role, given=role,
+                                 why="another_persons_role")
                 role = stored_role
         # A re-declared person keeps how they feel and their rank against the
         # op's defaults: NPC_NEW "Delia" (no ATTITUDE, so "neutral") reset her
@@ -22888,8 +22935,12 @@ _INTRODUCED_PERSON_RE = re.compile(
 )
 # "His name is Reinald Strand" (8B run 48, T1): the tallyman the prose named
 # was never stored, as no pattern read a name told this way.
+# A self-introduction tells the name the same way: "She introduces herself as
+# Ursula Hazelrigg, a wet nurse and healer" (staged full4, people T1; the
+# same telling unnamed.rename_told reads).
 _NAME_TOLD_RE = re.compile(
-    r"\b(?:[Hh]is|[Hh]er|[Tt]heir)\s+name\s+(?:is|was)\s+(?P<name>[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)\b"
+    r"\b(?:(?:[Hh]is|[Hh]er|[Tt]heir)\s+name\s+(?:is|was)|introduc(?:es|ed)\s+(?:him|her|them)sel(?:f|ves)\s+as)"
+    r"\s+(?P<name>[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)\b"
 )
 
 
@@ -28377,6 +28428,13 @@ def apply_turn(
         except Exception as exc:
             turn_ledger.note("npc", "numbered_bind_failed", error=f"{type(exc).__name__}: {exc}"[:160])
         for npc in collected_npcs:
+            # Whether the prose the player reads says this name at all (speech
+            # included): a still-numbered row is renamed only by a name shown.
+            if isinstance(npc, dict) and str(npc.get("name") or "").strip() and "_name_shown" not in npc:
+                npc["_name_shown"] = bool(re.search(
+                    r"(?<![\w])" + re.escape(norm_name(str(npc.get("name") or ""))) + r"(?![\w])",
+                    str(narration or ""), re.I,
+                ))
             upserted_id = _upsert_npc(conn, npc)
             _store_figure_aliases(conn, npc, upserted_id)
             if isinstance(npc, dict) and npc.get("_creature_kind"):
@@ -28876,6 +28934,16 @@ def apply_turn(
             _apply_turn_npc_relationship_deltas(conn, result, player_input)
         except Exception:
             pass
+        # Thanks, help, a gift: a kind act to the person the line is to moves
+        # their standing too, not only blows and rolls (app/kind_acts.py).
+        if input_kind == "player":
+            try:
+                from app import kind_acts
+
+                kind_acts.record(conn, result, player_input, (prompt_context or {}).get("conversation_turn"),
+                                 relationships_on=_play_system_enabled(conn, "relationships_enabled", True))
+            except Exception as exc:
+                turn_ledger.note("npc", "kind_act_failed", error=f"{type(exc).__name__}: {exc}"[:200])
 
         # --- Hidden agenda trigger check ------------------------------------
         # After the turn applies, evaluate whether any scene NPC's active agenda
@@ -30548,7 +30616,8 @@ def _clerk_requests_for_line(
                 out = clerk.apply(conn, req, turn=turn)
                 verdict = {"ok": out["ok"], "reason": out["reason"], "facts": out.get("facts") or {}}
                 if out["ok"]:
-                    applied.append({"act": req["act"], **(out.get("applied") or {})})
+                    applied.append({"act": req["act"], **(out.get("applied") or {}),
+                                    "_who": str(req.get("who") or ""), "_other": str(req.get("other") or "")})
                     done.append(_clerk_done_line(req, out, cset))
                 else:
                     refused.append(_clerk_refused_line(req, verdict, who, cset, str(label.get("other_name") or "")))
@@ -31164,7 +31233,12 @@ def _clerk_applied_summary(pack: dict[str, Any]) -> dict[str, Any]:
     coin_decided = coin_acts or read_coin or any(a in ("buy", "sell", "pay") for a in decided_acts)
     # ``coin_acts``: the clerk moved coin this turn, whatever the net (a sale and a purchase at one price
     # net 0; the prose coin reader must still stay off: clerk-stage3 F-AD).
+    # A thing the player handed to a person for nothing: a gift (app/kind_acts.py).
+    gifts = [str(e.get("_other") or "").upper() for e in pack.get("applied") or []
+             if isinstance(e, dict) and e.get("act") == "give" and str(e.get("_who") or "player") == "player"
+             and re.fullmatch(r"[A-Za-z]{1,3}", str(e.get("_other") or ""))]
     return {"items": items, "units": units, "acts": acts, "coin_acts": coin_acts, "coin_decided": coin_decided,
+            "gifts": gifts,
             "decided_acts": decided_acts, "decided_items": decided_items,
             # The acts the clerk read in the line, kept or dropped by its ask (items T29: the pay's ask said no and
             # the prose take reader then granted "pot" and "small pile").

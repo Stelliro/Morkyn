@@ -1,0 +1,160 @@
+"""
+Kind acts toward a person, recorded in the relationship the engine keeps.
+
+Thanks, help, a gift and a friendship line moved nothing (staged full4: map
+T3 and T17, skills T3 and T9, factions T4); only blows and social rolls
+wrote a person's standing. This reads what the engine already has for the
+player's line, with no model call:
+
+- who the line is to (the conversation's ``addressed``: an @code or a name),
+- a gift the Clerk applied to that person (``clerk_applied["gifts"]``),
+- the player's own words, by word class: gratitude and friendship said, or
+  help offered ("let me carry ...") in the speech; a help verb in the
+  player's act outside the speech ("I help @A round up two geese").
+
+One act per person per turn, the strongest. A social check rolled this turn
+already decided the reaction, so words add nothing then; a failed check
+means a declared help did not land. Words alone stop moving affinity once a
+person is friendly; help and gifts stop at trusted (no farming the standing
+with "thank you" every turn). Ledger notes say what was recorded and why
+not.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any
+
+# Word classes, not phrasings: the words that thank, befriend or offer help.
+_GRATITUDE_RE = re.compile(r"\b(?:thank(?:s|ed|ing)?|grateful|gratitude|appreciate[sd]?)\b", re.I)
+_FRIENDSHIP_RE = re.compile(r"\b(?:friend|friends|friendship|befriend)\b", re.I)
+_OFFER_HELP_RE = re.compile(
+    r"\b(?:let\s+me|i\s+can|i['’]ll|i\s+will|allow\s+me)\s+(?:help|assist|carry|stack|fetch|lend|mend|fix|"
+    r"keep|watch|guard|bring|lift|haul|gather|round\s+up)\b",
+    re.I,
+)
+# The player's own act outside speech: a help verb ("I help", "I thank" is words).
+_HELP_ACT_RE = re.compile(
+    r"\b(?:help|helps|helped|helping|assist|assists|assisted|aid|aids|lend\s+a\s+hand)\b",
+    re.I,
+)
+_ASKED_HELP_RE = re.compile(r"\bfor\s+(?:\w+\s+)?help\b|\bhelp\s+(?:me|us|myself)\b|\b(?:need|needs|want|wants)\s+help\b", re.I)
+_THANK_ACT_RE =re.compile(r"\b(?:thank|thanks|thanked)\b", re.I)
+# A line that turns the kind words round: "no thanks", "thanks for nothing".
+_NOT_KIND_RE = re.compile(r"\b(?:no\s+thanks|thanks\s+for\s+nothing|not\s+(?:your|a)\s+friend|no\s+friend)\b", re.I)
+_QUOTE_RE = re.compile(r"\"[^\"]*\"?|“[^”]*”?")
+
+# Preset deltas (app/relationships.RELATIONSHIP_EVENTS holds them) and the
+# affinity each kind stops raising at.
+KINDS = {
+    "gift": ("gift_npc", 60),
+    "help": ("small_help_npc", 60),
+    "word": ("kind_word_npc", 30),
+}
+_RANK = {"gift": 3, "help": 2, "word": 1}
+_TRUST = {"gift": 2, "help": 2, "word": 1}
+
+
+def read(player_input: str, addressed: list[str], gifts: list[str] | None = None) -> dict[str, str]:
+    """{code: kind} for the kind acts in the player's line (pure).
+
+    ``addressed``: the person codes the line is to; ``gifts``: codes the Clerk
+    applied a give to this turn.
+    """
+    line = str(player_input or "")
+    out: dict[str, str] = {}
+    for code in gifts or []:
+        code = str(code or "").strip().upper()
+        if code:
+            out[code] = "gift"
+    targets = [str(c or "").strip().upper() for c in addressed or [] if str(c or "").strip()]
+    if len(targets) != 1 or not line.strip() or _NOT_KIND_RE.search(line):
+        return out
+    speech = " ".join(m.group(0) for m in _QUOTE_RE.finditer(line))
+    # Asking for help is not giving it: "I ask @A for help", "I beg her to help me".
+    acts = _ASKED_HELP_RE.sub(" ", _QUOTE_RE.sub(" ", line))
+    kind = ""
+    if _HELP_ACT_RE.search(acts):
+        kind = "help"
+    elif _GRATITUDE_RE.search(speech) or _FRIENDSHIP_RE.search(speech) or _OFFER_HELP_RE.search(speech) \
+            or _THANK_ACT_RE.search(acts):
+        kind = "word"
+    code = targets[0]
+    if kind and _RANK[kind] > _RANK.get(out.get(code, ""), 0):
+        out[code] = kind
+    return out
+
+
+def _social_rolled(result: dict[str, Any]) -> tuple[bool, bool]:
+    """(a social check rolled, any check failed) this turn."""
+    social = failed = False
+    for check in result.get("skill_checks") or []:
+        if not isinstance(check, dict):
+            continue
+        skill = check.get("skill") if isinstance(check.get("skill"), dict) else {}
+        if str(skill.get("category") or "") == "social":
+            social = True
+        if str(check.get("outcome") or "") in {"failure", "critical_failure"}:
+            failed = True
+    return social, failed
+
+
+def _attacked(result: dict[str, Any]) -> set[str]:
+    combat = result.get("_deterministic_combat") if isinstance(result.get("_deterministic_combat"), dict) else {}
+    target = combat.get("target") if isinstance(combat.get("target"), dict) else {}
+    code = str(target.get("code") or "").strip().upper()
+    return {code} if code else set()
+
+
+def record(conn, result: dict[str, Any], player_input: str, resolution: dict[str, Any] | None,
+           *, relationships_on: bool = True) -> list[dict[str, Any]]:
+    """Write the kind acts of this turn; the rows changed."""
+    from app import turn_ledger
+
+    if not isinstance(result, dict):
+        return []
+    clerk = result.get("clerk_applied") if isinstance(result.get("clerk_applied"), dict) else {}
+    addressed = list((resolution or {}).get("addressed") or []) if isinstance(resolution, dict) else []
+    acts = read(player_input, addressed, list(clerk.get("gifts") or []))
+    if not acts:
+        return []
+    if not relationships_on:
+        turn_ledger.note("npc", "kind_act_not_written", acts=acts, why="relationships_off")
+        return []
+    social, failed = _social_rolled(result)
+    struck = _attacked(result)
+    from app.relationships import RELATIONSHIP_EVENTS, get_or_create_relationship, update_relationship
+
+    written: list[dict[str, Any]] = []
+    for code, kind in acts.items():
+        if code in struck or (result.get("_attack_attempted") and kind != "gift"):
+            turn_ledger.note("npc", "kind_act_not_written", code=code, kind=kind, why="attack_this_turn")
+            continue
+        if kind == "word" and social:
+            turn_ledger.note("npc", "kind_act_not_written", code=code, kind=kind, why="social_check_decided")
+            continue
+        if kind == "help" and failed:
+            turn_ledger.note("npc", "kind_act_not_written", code=code, kind=kind, why="check_failed")
+            continue
+        row = conn.execute(
+            "SELECT id, name FROM npcs WHERE code = ? AND COALESCE(died_turn, 0) = 0", (code,)
+        ).fetchone()
+        if row is None:
+            continue
+        event, cap = KINDS[kind]
+        before = get_or_create_relationship(conn, int(row["id"]))
+        if int(before.get("affinity") or 0) >= cap:
+            turn_ledger.note("npc", "kind_act_capped", code=code, kind=kind, affinity=int(before.get("affinity") or 0),
+                             cap=cap)
+            continue
+        after = update_relationship(conn, int(row["id"]), reason=f"Player: {kind} to {row['name']}",
+                                    **RELATIONSHIP_EVENTS[event])
+        try:
+            from app.world import adjust_npc_trust
+
+            adjust_npc_trust(conn, code, _TRUST[kind], reason=f"kind_{kind}")
+        except Exception:
+            pass
+        entry = {"code": code, "kind": kind, "affinity": [int(before.get("affinity") or 0), int(after["affinity"])]}
+        turn_ledger.note("npc", "kind_act_recorded", **entry)
+        written.append(entry)
+    return written
