@@ -486,6 +486,28 @@ def _coin_name_of(text: str, cset: dict[str, Any]) -> str:
     return words[-1]
 
 
+_MONEY_NOUN_RE = re.compile(r"\b(?:coins?|coinage|money|cash|currency|purse|pieces?|bits?|change)\b", re.I)
+
+
+def money_noun(text: str, cset: dict[str, Any]) -> bool:
+    """Is the find named as money? A word of money in it ("gold coins", "a few coins", "silver pieces"), or a coin
+    word that means only the coin: one whose singular and plural differ ("bottle caps", "credits") or a form of it
+    that is not the bare metal ("coppers", "crowns"). A bare metal word ("gold", "amber gold") is a colour or a
+    material unless the sentence counts it (coin_find's stated sum)."""
+    bare = _LIST_DET_RE.sub("", " ".join(str(text or "").lower().split())).strip()
+    if not bare:
+        return False
+    if _MONEY_NOUN_RE.search(bare):
+        return True
+    ambiguous = set()
+    for denom in (cset or {}).get("denominations") or []:
+        singular = str(denom.get("singular") or "").lower()
+        if singular and singular == str(denom.get("plural") or "").lower():
+            ambiguous.add(singular)
+    last = bare.split()[-1]
+    return last not in ambiguous
+
+
 def coin_find(text: str, sentence: str, cset: dict[str, Any], *, seed: int = 0, turn: int = 0,
               report: dict[str, Any] | None = None) -> tuple[str, int, int] | None:
     """A coin lying in the scene (stage 8b, F-S): (the holding's name, how many, units) for a find that names
@@ -496,6 +518,12 @@ def coin_find(text: str, sentence: str, cset: dict[str, Any], *, seed: int = 0, 
     if not name:
         return None
     stated = [u for u in clerk_read.amounts_in(str(sentence or ""), cset) if u > 0]
+    if not stated and not money_noun(text, cset):
+        # "amber gold" (honey), "the silver of the river": the coin's word as a colour or a metal, not money
+        # (staged-full7 2026-11-23, factions T8 filed 8 gold rolled from a jar of honey).
+        turn_ledger.note("clerk", "clerk_coin_find_not_money", text=_norm(text)[:80], sentence=_norm(sentence)[:200],
+                         why="the coin's word with no count and no word of money: a colour or a metal")
+        return None
     if stated:
         held_name, qty = coin_holding(stated[0], cset)
         return held_name, qty, stated[0]
@@ -826,11 +854,55 @@ def _handed_it(every, i: int, body: str, people, inventory_rows, cset) -> dict[s
     return None
 
 
-def searched_or_took(line: str) -> bool:
+# The search verbs that stand without an object ("I look around", "I search", "I forage"); every other verb of
+# _SEARCHED_RE needs one ("open" with nothing after it is a state: "with my hands open").
+_BARE_SEARCH_VERB_RE = re.compile(r"(?:look|search|dig|rummag|scan|forag|scaveng|hunt|root|scour|peer|prob|feel|comb|"
+                                  r"sift|loot|ransack)\w*$", re.I)
+_SEARCH_PARTICLE_RE = re.compile(r"^(?:\s*(?:around|about|through|over|for|at|in|into|inside|under|underneath|behind|"
+                                 r"beneath|up|out|across|among|amid|along)\b)+", re.I)
+_LOOK_VERB_RE = re.compile(r"(?:look|peer|scan|gaz|stare|watch)\w*$", re.I)
+_OBJECT_DET_RE = re.compile(r"^(?:(?:the|a|an|some|this|that|these|those|its|his|her|their|each|every|any)\s+)+", re.I)
+
+
+def _search_counts(text: str, verb_start: int, verb: str, inventory_rows: list[dict[str, Any]] | None) -> bool:
+    """Does this search verb search the place? The verb's own object decides (grammar, not another word): none is a
+    search only for a verb that stands alone; the player's own things ("check my pack") or a thing they hold ("open
+    the jar of honey" just bought) are no search of the place; a look over scenery ("look over the fields") is a
+    view (staged-full7 2026-11-23: factions T8, map T9, magic T15, items T50 filed finds from such lines)."""
+    rest = text[verb_start + len(verb):]
+    obj = re.split(r"[.,;:!?]|\s+(?:and|then|but|while|as|before|after|to)\s+", rest, maxsplit=1)[0]
+    lead = _SEARCH_PARTICLE_RE.match(obj)
+    particle = lead.group(0).strip().lower() if lead else ""
+    obj = _SEARCH_PARTICLE_RE.sub("", obj).strip()
+    if not obj:
+        return bool(_BARE_SEARCH_VERB_RE.match(verb))
+    if re.match(r"(?:the\s+contents\s+of\s+)?(?:my|our)\b", obj, re.I):
+        return False
+    if inventory_rows and re.match(r"(?:the|this|that|these|those)\b", obj, re.I) \
+            and clerk_read.held_item_in(obj, inventory_rows) is not None:
+        return False
+    if _LOOK_VERB_RE.match(verb) and not re.search(r"\b(?:under|underneath|beneath|behind|in|into|inside|through|"
+                                                     r"among|amid|for)\b", particle):
+        # A look over, at or across the land is a view; a look under, behind or into it is a search.
+        head = _OBJECT_DET_RE.sub("", obj.lower()).split()
+        last = head[-1] if head else ""
+        if last in _SCENERY and not re.fullmatch(_CONTAINER, last, re.I):
+            return False
+    return True
+
+
+def _verb_word(match: re.Match[str]) -> tuple[int, str]:
+    """The verb word a search match starts with, and where."""
+    first = re.match(r"\s*([\w'’-]+)", match.group(0))
+    word = first.group(1) if first else match.group(0)
+    return match.start() + (first.start(1) if first else 0), word
+
+
+def searched_or_took(line: str, inventory_rows: list[dict[str, Any]] | None = None) -> bool:
     """Does the player's line itself search or take (the finds' gate)? Only their own acts count: words they say
     aloud and their questions are no search ('"who do I take it to?" I ask': staged-full6 2026-11-23, factions T12
     filed the drover as a find), and a chore is no search ("sweep out the rooms": factions T2 filed the floorboards;
-    the chore verbs are _CHORE_VERB_RE's)."""
+    the chore verbs are _CHORE_VERB_RE's). Each verb's own object decides (_search_counts)."""
     from app.venues import strip_speech
 
     text = strip_speech(_norm(line))
@@ -838,6 +910,9 @@ def searched_or_took(line: str) -> bool:
     chores = [m.span() for m in _CHORE_VERB_RE.finditer(text)]
     for m in _SEARCHED_RE.finditer(text):
         if any(a <= m.start() < b for a, b in chores):
+            continue
+        at, verb = _verb_word(m)
+        if not _search_counts(text, at, verb, inventory_rows):
             continue
         return True
     return False
@@ -847,7 +922,7 @@ def _find_candidates(every, body, people, inventory_rows, cset, place, player_li
                      report: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     line = _norm(player_line)
-    if line and not searched_or_took(line):
+    if line and not searched_or_took(line, inventory_rows):
         return out
     if line and is_own_gear_check(line):
         # Looking over their own things is no search of the place (staged-full 2026-11-18, items T30 "front desk").
@@ -1227,7 +1302,7 @@ def shown_ask_text(item_name: str, passage: str, phrase: str = "") -> str:
     return f"Read this.\n\n{passage}\n\nIs there {thing} here the player could pick up? Answer yes or no."
 
 
-def is_search_line(line: str) -> bool:
+def is_search_line(line: str, inventory_rows: list[dict[str, Any]] | None = None) -> bool:
     """Does the player's line search the place (the list ask's gate, stage 7 F-P)? Search, rummage, dig, sift,
     comb, forage, scavenge, scour, loot, "look around / through / for", "go / sort through", "check / examine /
     inspect / open the <container or place thing>"; never take, pick up, grab, pull, draw, take out, reach, and
@@ -1245,7 +1320,13 @@ def is_search_line(line: str) -> bool:
         return False
     if is_own_gear_check(kept):
         return False
-    return True
+    # Each search verb's own object decides (_search_counts): the player's own pack, a thing they hold, a look over
+    # the fields are no search of the place (staged-full7 2026-11-23, factions T8, map T9, items T50).
+    for found in _LIST_SEARCH_RE.finditer(kept):
+        at, verb = _verb_word(found)
+        if _search_counts(kept, at, verb, inventory_rows):
+            return True
+    return False
 
 
 _OWN_LIST_INTRO_RE = re.compile(
@@ -1374,6 +1455,19 @@ def _echoes_line(sentence: str, player_line: str) -> bool:
     return any(" " + " ".join(said[i:i + _ECHO_WORDS]) + " " in line for i in range(len(said) - _ECHO_WORDS + 1))
 
 
+def _scaled_echo(said: int, bid: int, asking: int = 0) -> bool:
+    """Is ``said`` the bid times a power of ten (10, 100, 1000, 10000) while the bid already meets what the engine
+    holds the thing worth (``asking``, the ledger or the reference)? Then it is the bid misread, not a counter. With
+    no asking price known, a sum ten times the bid may be a real counter to a low bid, and it stands."""
+    try:
+        said, bid, asking = int(said), int(bid), int(asking or 0)
+    except (TypeError, ValueError):
+        return False
+    if said <= bid or bid <= 0 or asking <= 0 or bid < asking:
+        return False
+    return said % bid == 0 and said // bid in (10, 100, 1000, 10000)
+
+
 def proposals_from_scene(
     narration: str,
     *,
@@ -1433,6 +1527,8 @@ def proposals_from_scene(
         owner = {"kind": "npc", "code": code, "name": str(who.get("name") or ""), "id": int(who.get("id") or 0)}
         proposal = {"kind": "offer", "by": "player_offer", "offer_kind": offer["act"], "item": item, "qty": 1,
                     "unit_price": amount, "owner": owner, "counter": None, "evidence": _norm(player_line)[:300]}
+        if int(offer.get("asking") or 0) > 0:
+            proposal["asking"] = int(offer["asking"])
         out.append(proposal)
         # A sum the other side names in answer is a counter candidate (one ask).
         for i, (_s, _e, sent) in enumerate(every):
@@ -1442,6 +1538,14 @@ def proposals_from_scene(
             speaker = _speaker(every, i, body, people)
             if not speaker or speaker["code"] != code:
                 continue
+            if _scaled_echo(sums[0], amount, int(offer.get("asking") or 0)):
+                # Narrow repair, called that: the bid told back with its digits in the wrong coin ("$20000" = 2 gold
+                # answered "That'll be 20 gold pieces"; staged-full7 2026-11-23, magic T8 filed a counter of ten times
+                # the bid, above the purse). A sum that is the bid times or over a power of ten is the bid misread,
+                # never the seller's counter; the offer stands at the bid.
+                turn_ledger.note("clerk", "clerk_counter_scale_echo", item=item, bid=amount, said=sums[0],
+                                 sentence=_norm(sent)[:200], why="the bid's digits in another coin; not a counter")
+                break
             candidates.append({"kind": "offer", "by": "counter", "offer_kind": offer["act"], "item": item, "qty": 1,
                                "unit_price": sums[0], "owner": owner, "evidence": _norm(sent), "index": i, "counter_of": proposal})
             break
@@ -1483,6 +1587,8 @@ def proposals_from_scene(
         if cand["kind"] == "offer" and cand.get("by") == "price" and (cand["owner"]["code"], cand["item"].lower()) in filed_pairs:
             base = next((p for p in out if p["kind"] == "offer" and p["owner"]["code"] == cand["owner"]["code"]
                          and p["item"].lower() == cand["item"].lower()), None)
+            if base is not None and _scaled_echo(cand["unit_price"], base["unit_price"], int(base.get("asking") or 0)):
+                continue  # the bid misread in another coin (magic T8): no counter, no second offer
             if base is not None and cand["unit_price"] != base["unit_price"] and not any(
                     c.get("by") == "counter" and c.get("counter_of") is base for c in deduped):
                 cand = {**cand, "by": "counter", "counter_of": base}
@@ -1520,7 +1626,7 @@ def proposals_from_scene(
     # that the regex path did not find are filed as the place's holdings with no further ask. It counts
     # toward the ask cap like any other.
     line = _norm(player_line)
-    if every and ask is not None and line and is_search_line(line) and "find" in wanted:
+    if every and ask is not None and line and is_search_line(line, rows) and "find" in wanted:
         found_already = [str(c.get("item") or "") for c in candidates if c.get("kind") == "holding" and c.get("by") == "find"]
         if asked >= MAX_ASKS:
             report["list"] = {"asked": False, "why": "ask cap", "answers": [], "kept": [], "dropped": []}
@@ -1561,9 +1667,13 @@ def proposals_from_scene(
 
 
 def file_proposals(conn: sqlite3.Connection, proposals: list[dict[str, Any]], *, turn: int, cset: dict[str, Any],
-                   here_id: int = 0) -> list[dict[str, Any]]:
+                   here_id: int = 0, decided_offers: set[int] | None = None) -> list[dict[str, Any]]:
     """Write the proposals as records: holdings rows (clerk.hold) and open offers (trade.open_offer, a counter
-    through trade.counter_offer). Nothing touches the purse or the inventory. Returns what was filed."""
+    through trade.counter_offer). Nothing touches the purse or the inventory. Returns what was filed.
+    ``decided_offers`` are the offer ids the clerk answered before the draft this turn: the scene never re-prices
+    them (staged-full7 2026-11-23, persist T4: the engine's counter of 1 gold 50 silver was replaced by a "3 silver"
+    the scene said for another thing, and the player's payment of the counter settled at 3 silver)."""
+    decided = {int(i) for i in decided_offers or set() if i}
     filed: list[dict[str, Any]] = []
     clerk.ensure_schema(conn)
     trade.ensure_schema(conn)
@@ -1607,6 +1717,15 @@ def file_proposals(conn: sqlite3.Connection, proposals: list[dict[str, Any]], *,
         existing = clerk._offer_for(conn, offer_kind, name, owner_id if kind == "npc" else 0)
         if existing is not None and int(clerk._offer_price(existing)) == unit_price * qty:
             entry = {"what": "offer", "kind": offer_kind, "item": name, "price": unit_price * qty, "id": int(existing["id"]), "already": True}
+        elif existing is not None and int(existing.get("id") or 0) in decided:
+            turn_ledger.note("clerk", "clerk_scene_reprice_skipped", offer_id=int(existing["id"]), item=name,
+                             price=int(clerk._offer_price(existing)), scene_price=unit_price * qty,
+                             sentence=str(p.get("evidence") or "")[:200],
+                             why="the clerk answered this offer before the draft; the engine's price stands")
+            entry = {"what": "offer", "kind": offer_kind, "item": name, "price": int(clerk._offer_price(existing)),
+                     "id": int(existing["id"]), "already": True, "decided": True}
+            filed.append(entry)
+            continue
         elif (existing is not None and kind == "npc" and unit_price * qty > 0 and not p.get("counter")
               and existing.get("status") in trade.OPEN_STATES and str(existing.get("note") or "") != GIFT_NOTE):
             # The same seller names a new price for the same thing: it replaces the one on the table as a counter,

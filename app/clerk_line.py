@@ -125,11 +125,25 @@ def a(name: str) -> str:
     return f"{'an' if text[:1].lower() in 'aeiou' else 'a'} {text}"
 
 
+def plural_name(name: str) -> bool:
+    """Does the item name take a plural verb? Its head noun (the last word before "of", else the last word) ends in
+    an "s" that is not "ss" ("leather boots", "soft-soled boots"; not "compress of herbs", "coil of rope", "cutlass")
+    (staged-full7 2026-11-23, items T31 / skills T6: "The leather boots is in your hand")."""
+    words = re.sub(r"\s+of\s+.*$", "", str(name or "").strip().lower()).split()
+    head = re.sub(r"[^a-z]", "", words[-1]) if words else ""
+    return len(head) > 2 and head.endswith("s") and not head.endswith(("ss", "us", "is"))
+
+
 def _fill(template: str, *, I: str = "", O: str = "", C: str = "") -> str:
-    """A pool line with its slots filled; "the {I}" / "a {I}" lose their article for an article-free name."""
+    """A pool line with its slots filled; "the {I}" / "a {I}" lose their article for an article-free name, and the
+    verb after the name agrees with it ("The leather boots are ...")."""
     text = template
     if article_free(I):
         text = re.sub(r"\b(?:the|a|an)\s+\{I\}", "{I}", text)
+    if plural_name(I):
+        text = re.sub(r"\{I\}\s+is\b", "{I} are", text)
+        text = re.sub(r"\{I\}\s+goes\b", "{I} go", text)
+        text = re.sub(r"\{I\}\s+has\b", "{I} have", text)
     return text.format(I=I, O=O, C=C)
 
 
@@ -173,6 +187,12 @@ _POOLS: dict[str, tuple[str, ...]] = {
         "You take up the {I}.",
         "The {I} is in your hand.",
         "You ready the {I}.",
+    ),
+    # A use that put worn gear on (clerk.apply's "equipped"): the done line says worn, never "in your hand".
+    "wear": (
+        "You put on the {I}.",
+        "The {I} is on you now.",
+        "You are wearing the {I}.",
     ),
     "drop": (
         "You set down the {I}.",
@@ -265,6 +285,8 @@ def line_for(request: dict[str, Any], verdict_or_applied: dict[str, Any] | None,
         if act in ("sell", "buy") and not coins:
             # No coin on the record: the goods still moved; say that much.
             return _fill(_pick(_POOLS["give"] if act == "sell" else _POOLS["take"], seed), O=other, I=item, C="")
+        if act == "use" and (verdict.get("equipped") or facts.get("equipped")):
+            return _fill(_pick(_POOLS["wear"], seed), O=other, I=item, C=coins)
         return _fill(_pick(_POOLS[act], seed), O=other, I=item, C=coins)
     reason = str(verdict.get("reason") or "")
     if reason == clerk.STOCK_UNKNOWN:

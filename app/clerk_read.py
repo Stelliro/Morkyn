@@ -85,7 +85,9 @@ _VERBS: tuple[tuple[str, str], ...] = (
     ("buy", r"buy|buying|purchase|purchasing"),
     ("pay", r"pay|paying|settle|settling"),
     ("take", r"take|taking|grab|grabbing|pick\s+up|picking\s+up|pick|picking"),
-    ("use", r"use|using|draw|drawing|wield|wielding|equip|equipping|brandish|brandishing|pull\s+out|pulling\s+out|"
+    # "use it up" / "use up the compress" is a consume (the particle "up": staged-full7 2026-11-23, items T40);
+    # _join_particles moves a split "up" beside its verb.
+    ("use", r"use(?!\s+up\b)|using(?!\s+up\b)|draw|drawing|wield|wielding|equip|equipping|brandish|brandishing|pull\s+out|pulling\s+out|"
             # Worn gear put on (staged-full3 2026-11-22, items T17, skills T19): clerk.apply equips it.
             r"put\s+on|putting\s+on|wear|wearing|don|donning|pull\s+on|pulling\s+on|slip\s+on|slipping\s+on|"
             r"strap\s+on|strapping\s+on|buckle\s+on|buckling\s+on|"
@@ -94,7 +96,7 @@ _VERBS: tuple[tuple[str, str], ...] = (
     ("drop", r"drop|dropping|discard|discarding|set\s+down|setting\s+down|put\s+down|putting\s+down|"
              r"toss\s+away|leave\s+behind"),
     # A held thing used up (staged-full 2026-11-22, items T8/T14/T33/T37).
-    ("consume", r"eat|eating|drink|drinking|consume|consuming|quaff|quaffing|swallow|swallowing|devour|devouring|"
+    ("consume", r"use\s+up|using\s+up|eat|eating|drink|drinking|consume|consuming|quaff|quaffing|swallow|swallowing|devour|devouring|"
                 r"gulp\s+down|gulping\s+down|gulp|gulping|munch\s+on|munching\s+on|munch|munching|chew|chewing|"
                 r"nibble|nibbling|finish\s+off|finishing\s+off"),
 )
@@ -115,6 +117,11 @@ _ACCEPT_LEAD_RE = re.compile(r"^\s*(?:deal|done|fine|agreed|alright|all\s+right|
 _CLAUSE_SPLIT_RE = re.compile(r"[,;.?\n]+|!(?=\s|$)|\s+(?:and|then|but)\s+(?=\w)", re.I)
 _ASKED_RE = re.compile(r"\b(?:ask|asks|asking|asked|whether|wonder|wondering)\b", re.I)
 _QUESTION_RE = re.compile(r"\?\s*$")
+# The acts on the player's own held thing alone (no other side, no coin), and the lead before the verb that makes
+# the clause the player's own plain act: nothing, or "I" (with "then" / "and" / an -ly adverb).
+_SELF_ACTS = ("use", "consume", "drop")
+_OWN_LEAD_RE = re.compile(r"\W*(?:(?:then|and|so|now|finally|next)\s+)?(?:i\s+)?(?:(?:then|also|carefully|slowly|quickly|"
+                          r"\w+ly)\s+)?", re.I)
 # A wish, a request for leave or an offer to help just before the verb: "I'd like to", "I want to", "can I",
 # "let me" (staged-full 2026-11-22).
 _WANT_RE = re.compile(
@@ -511,13 +518,20 @@ def _last_named_person(earlier: str, people: list[dict[str, Any]]) -> dict[str, 
 # put back beside its verb, so the one verb class reads it ("set down the small belt knife !I9 on the counter").
 _SPLIT_DOWN_RE = re.compile(r"\b(set|setting|put|putting|lay|laying|place|placing)\s+((?:(?!down\b|on\b|in\b|into\b)"
                             r"[\w!@'\u2019\[\]-]+\s+){1,6}?)down\b", re.I)
+# "on" may be followed by where it is worn: "put my leather boots !I1 back on my feet" (staged-full7 2026-11-23,
+# items T26 filed nothing). Word list (a body part after "on my / your"), called that.
+_WORN_ON = r"(?:my|your|his|her|their)\s+(?:feet|foot|head|hands?|back|shoulders?|body|legs?|arms?|wrists?|fingers?|neck|chest|waist|face|hips?)\b"
 _SPLIT_ON_RE = re.compile(r"\b(put|putting|pull|pulling|slip|slipping|strap|strapping|buckle|buckling)\s+"
                           r"((?:(?!on\b|in\b|into\b|down\b)[\w!@'\u2019\[\]-]+\s+){1,6}?)(?:back\s+)?on\b"
-                          r"(?=\s*(?:again\b|[.,;!?]|and\b|$))", re.I)
+                          r"(?=\s*(?:again\b|[.,;!?]|and\b|$|" + _WORN_ON + r"))", re.I)
+# "use it up", "use the compress up": the particle beside its verb ("use up it"), read as a consume (items T40).
+_SPLIT_UP_RE = re.compile(r"\b(use|using)\s+((?:(?!up\b)[\w!@'\u2019\[\]-]+\s+){1,6}?)up\b"
+                          r"(?=\s*(?:[.,;!?]|and\b|then\b|$))", re.I)
 
 
 def _join_particles(text: str) -> str:
     out = _SPLIT_DOWN_RE.sub(lambda m: f"{m.group(1)} down {m.group(2)}", text)
+    out = _SPLIT_UP_RE.sub(lambda m: f"{m.group(1)} up {m.group(2).rstrip()} ", out)
     return _SPLIT_ON_RE.sub(lambda m: f"{m.group(1)} on {m.group(2).rstrip()} ", out)
 
 
@@ -743,8 +757,12 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
     dropped: list[dict[str, Any]] = report.setdefault("dropped", []) if isinstance(report, dict) else []
     previous = ""
     last_held: dict[str, Any] | None = None
+    # The sentences that end in "?": the clause split drops the mark, so a clause is a question by the sentence
+    # it sits in ('"... and what does it pay?" I ask': staged-full7 2026-11-23, persist T5 read "pay" and bought
+    # the job's letters). A question commits to nothing.
+    questions = [(q.start(), q.end()) for q in re.finditer(r"[^.!?\n]*\?", text)]
     for start, clause in _clauses(text):
-        if _QUESTION_RE.search(clause):
+        if _QUESTION_RE.search(clause) or any(a <= start < b for a, b in questions):
             previous = clause
             continue
         first_of_clause = len(out)
@@ -995,6 +1013,11 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
                 # ask uses the line's own words for them (stage 7, F-G2).
                 other_words = described_person(clause, str(other["matched_word"]), cset)
             form = _form(act, item, qty, other, amount, by, clause, other_words)
+            if act in _SELF_ACTS and held and item and _OWN_LEAD_RE.fullmatch(before):
+                # The clause is the player's own verb on a held thing ("I drink the cup of water", "... and use it
+                # up"): an act by grammar, no ask (the attack line's pattern; staged-full7 2026-11-23, items T6: the
+                # ask said no and the cup was never drunk). Only an unclear clause is asked.
+                form["grammar"] = True
             if held:
                 last_held = held
             key = (form["act"], (form["item"] or {}).get("name"), form["other"], form["amount"])
@@ -1355,6 +1378,9 @@ def requests_from_line(line: str, *, inventory_rows: list[dict[str, Any]], peopl
         if form.get("by") == "code":
             # The code is the player's own choice and the verb and sum are the engine's find: nothing to confirm.
             report["unasked"].append({"act": form["act"], "phrase": phrase, "asked": False})
+        elif form.get("grammar"):
+            # The player's own verb on a held thing, plain (candidates): grammar decides, no ask.
+            report["unasked"].append({"act": form["act"], "phrase": phrase, "asked": False, "by": "grammar"})
         elif ask is None:
             why = "no model"
         elif asked >= MAX_ASKS:
@@ -1369,7 +1395,7 @@ def requests_from_line(line: str, *, inventory_rows: list[dict[str, Any]], peopl
         if answer is False:
             report["dropped"].append({"act": form["act"], "phrase": phrase, "why": "the model says no"})
             continue
-        if answer is None and form.get("by") not in ("code", "offer", "coin"):
+        if answer is None and form.get("by") not in ("code", "offer", "coin") and not form.get("grammar"):
             report["dropped"].append({"act": form["act"], "phrase": phrase, "why": f"{why}; built from a name, not a code"})
             continue
         try:

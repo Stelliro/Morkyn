@@ -31207,6 +31207,8 @@ def _clerk_done_line(req: dict[str, Any], out: dict[str, Any], cset: dict[str, A
             return f"{_currency.format_amount(int(coin['units']), cset)}, picked up"
         return f"the {name}, taken"
     if act == "use":
+        if isinstance((out.get("applied") or {}).get("equipped"), dict):
+            return f"the {name}, worn"
         return f"the {name}, in hand"
     if act == "consume":
         return f"the {name}, used up"
@@ -31440,6 +31442,9 @@ def _clerk_requests_for_line(
             if mode == "on":
                 out = clerk.apply(conn, req, turn=turn)
                 verdict = {"ok": out["ok"], "reason": out["reason"], "facts": out.get("facts") or {}}
+                if out["ok"] and isinstance((out.get("applied") or {}).get("equipped"), dict):
+                    # Worn gear put on: the engine's line says worn, not in hand (staged-full7, items T31).
+                    verdict["equipped"] = dict(out["applied"]["equipped"])
                 if out["ok"]:
                     applied.append({"act": req["act"], **(out.get("applied") or {}),
                                     "_who": str(req.get("who") or ""), "_other": str(req.get("other") or "")})
@@ -31987,7 +31992,14 @@ def _clerk_scene_read(conn, result: dict[str, Any], narration: str, player_input
         verdict = verdicts[i] if i < len(verdicts) and isinstance(verdicts[i], dict) else {}
         if isinstance(req, dict) and req.get("act") in ("buy", "sell") and req.get("amount") and req.get("other") \
                 and not verdict.get("ok"):
-            offers.append({"act": req["act"], "item": req.get("item"), "other": req["other"], "amount": req["amount"]})
+            entry = {"act": req["act"], "item": req.get("item"), "other": req["other"], "amount": req["amount"]}
+            try:
+                # What the engine holds the thing worth (ledger, else reference): a scene sum ten times a bid that
+                # already meets it is the bid misread, not a counter (staged-full7, magic T8).
+                entry["asking"] = int(clerk._asking_price(conn, str((req.get("item") or {}).get("name") or ""), 1, cset)[0])
+            except Exception:
+                pass
+            offers.append(entry)
     who = conn.execute("SELECT name, public_name FROM player WHERE id = 1").fetchone()
     player_name = str((who["public_name"] if who else "") or (who["name"] if who else "") or "you")
     report: dict[str, Any] = {"asks": []}
@@ -32021,6 +32033,30 @@ def _clerk_scene_read(conn, result: dict[str, Any], narration: str, player_input
         # Taken already by the early hand-over (_clerk_hand_over_early): never filed and taken again.
         proposals = [p for p in proposals if not (p.get("by") == "handed"
                                                    and any(_cr._same_thing(str(p.get("item") or ""), t) for t in handed_taken))]
+    # A thing moved between the player and a person by a transfer the clerk settled this turn (a buy, sale, take or
+    # give) is that act told in prose, whatever the prose calls it: never filed again as the person's holding and a
+    # gift (staged-full7 2026-11-23, map T6 "smaller skin", factions T7 "squat glass jar", items T39/T41, persist T4
+    # "prized bundle"). Decided by the clerk's own record of the parties, not by the thing's name.
+    settled_with = {str((e or {}).get("_other") or "").strip().upper() for e in pack.get("applied") or []
+                    if isinstance(e, dict) and str(e.get("act") or "") in ("buy", "sell", "take", "give")
+                    and str(e.get("_who") or "player") == "player"} - {""}
+    if settled_with and proposals:
+        kept_handed: list[dict[str, Any]] = []
+        for p in proposals:
+            owner = p.get("owner") if isinstance(p.get("owner"), dict) else {}
+            if p.get("kind") == "holding" and p.get("by") == "handed" and owner.get("kind") == "npc" \
+                    and str(owner.get("code") or "").upper() in settled_with:
+                turn_ledger.note("clerk", "clerk_scene_settled_transfer_skipped", item=str(p.get("item") or ""),
+                                 holder=str(owner.get("code") or ""), sentence=str(p.get("evidence") or "")[:200],
+                                 why="the clerk settled a transfer with this person this turn; the prose tells it again")
+                continue
+            kept_handed.append(p)
+        proposals = kept_handed
+    # The offers the clerk answered before the draft this turn (a counter, an acceptance): the engine's decision,
+    # told to the narrator as fact; a price the scene says for them is never a re-price (persist T4).
+    decided_offers = {int((o or {}).get("offer_id") or 0) for o in pack.get("offers") or [] if isinstance(o, dict)}
+    decided_offers |= {int((e or {}).get("offer") or 0) for e in pack.get("applied") or [] if isinstance(e, dict)}
+    decided_offers.discard(0)
     if proposals:
         # A thing on record as held by a person here is theirs, never also a find lying here (staged-full6 2026-11-23,
         # magic T7: Silas's brass lantern was filed at the shop as well, "the lantern in hand", and stayed there).
@@ -32035,7 +32071,8 @@ def _clerk_scene_read(conn, result: dict[str, Any], narration: str, player_input
                     continue
             kept_props.append(p)
         proposals = kept_props
-    filed = clerk_scene.file_proposals(conn, proposals, turn=turn, cset=cset, here_id=here) if proposals else []
+    filed = clerk_scene.file_proposals(conn, proposals, turn=turn, cset=cset, here_id=here,
+                                       decided_offers=decided_offers) if proposals else []
     read = "+".join(kinds) if kinds else "all"
     if filed:
         turn_ledger.note("clerk", "clerk_scene_filed", mode=mode, read=read, proposals=proposals, filed=filed,
