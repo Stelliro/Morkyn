@@ -3645,13 +3645,52 @@ def _is_door(origin: dict[str, Any] | None, dest: dict[str, Any] | None) -> bool
 
 
 _SPOKEN_RE = re.compile(r"\"[^\"]*\"|“[^”]*”")
+# A look is not a walk (staged run 2026-11-22 full3, magic T7: "I climb the
+# wall ... to get a look over the rooftops toward the guild house" walked the
+# player to the guild hall). From the looking verb to the end of its clause;
+# "look for" (a search for somewhere) keeps its words.
+SIGHT_LINE_RE = re.compile(
+    r"\b(?:to\s+)?(?:(?:get|gets|getting|got|take|takes|taking|took|have|has|having|had|catch|catches|caught|steal|steals|stole)"
+    r"\s+(?:a\s+)?(?:better\s+|good\s+|quick\s+|closer\s+|long\s+)?)?"
+    r"(?:look|looks|looking|looked|gaze|gazes|gazed|gazing|peer|peers|peered|peering|glance|glances|glanced|glancing|"
+    r"stare|stares|stared|staring|squint|squints|squinted|squinting|watching|watched|scan|scans|scanned|scanning|"
+    r"viewing|viewed|surveying|surveyed)\b(?!\s+(?:for|after)\b)"
+    r"(?:(?!\b(?:and|then|but|as|while|before|after|until|so)\b)[^.,;!?\"“”])*",
+    re.I,
+)
+
+
+def strip_sight_lines(text: str) -> str:
+    """``text`` without its looking clauses: where the player looks is not where they go."""
+    return SIGHT_LINE_RE.sub(" ", str(text or ""))
 
 
 def own_words(player_input: str) -> str:
     """The player's line without what they say aloud: a direction or a place in
     quoted speech is talk, not a walk (staged run 2026-11-22, skills T20 and
-    map T20: "The east road was rough going" walked the marker four tiles east)."""
-    return _SPOKEN_RE.sub(" ", str(player_input or ""))
+    map T20: "The east road was rough going" walked the marker four tiles east).
+    Nor where they only look ("I gaze north over the hills")."""
+    return strip_sight_lines(_SPOKEN_RE.sub(" ", str(player_input or "")))
+
+
+# "walk on", "keep going", "continue along the track", "carry on": the player
+# goes on the way they were going (staged run 2026-11-22 full3, map T10).
+CONTINUE_RE = re.compile(
+    r"\b(?:walk|walks|walked|walking|press|presses|pressed|pressing|push|pushes|pushed|pushing|head|heads|headed|heading|"
+    r"ride|rides|rode|riding|march|marches|marched|marching|trudge|trudges|trudged|trudging|move|moves|moved|moving|"
+    r"keep|keeps|kept|keeping|travel|travels|travelled|traveled|travelling|traveling)\s+on\b"
+    r"|\b(?:keep|keeps|kept|keeping)\s+(?:on\s+)?(?:going|walking|moving|heading|riding|marching|travel+ing)\b"
+    r"|\bcontinu(?:e|es|ed|ing)\s+(?:on\b|walking|moving|heading|riding|marching|along|down|up|my\s+way|our\s+way|"
+    r"the\s+(?:road|track|path|trail|journey|walk|way))"
+    r"|\bcarr(?:y|ies|ied|ying)\s+on\b(?=\s*(?:$|[.,;!?]|along|down|up|walking|toward|towards|the\s+(?:road|track|path|trail)))",
+    re.I,
+)
+
+
+def continues_on(player_input: str) -> bool:
+    """The player's own words go on the way they were going, with no compass word of their own."""
+    words = own_words(player_input)
+    return bool(CONTINUE_RE.search(words)) and not direction_in_text(words)
 
 
 def _direction_from_inputs(
@@ -3691,12 +3730,14 @@ def plan_story_walk(
     dest: dict[str, Any] | None = None,
     travel: bool = False,
     town: bool = False,
+    last_heading: str = "",
 ) -> dict[str, Any]:
     """Decide whether this turn steps the grid. Does not move the token.
 
     ``town``: the player is inside a plotted town and the town rules moved (or
     kept) them this turn, so the world token stays on the town cell, explicit
     WALK included (docs/TownGrid.md 5.1).
+    ``last_heading``: the way the last walk actually went; "walk on" goes on that way.
     """
     if town:
         return {"action": "skip", "reason": "town"}
@@ -3744,6 +3785,15 @@ def plan_story_walk(
     if direction and (travel or status == "unresolved"):
         return {"action": "steps", "direction": direction, "steps": _steps_for(explicit, direction),
                 "reason": "unresolved_direction"}
+    if not direction and continues_on(player_input):
+        # "Walk on" goes on the way the last walk went, the normal step count
+        # (staged run 2026-11-22 full3, map T10/T11: east one turn, the
+        # draft's WALK west the next). No walk on record: nothing moves.
+        heading = canonical_direction(last_heading)
+        if heading:
+            return {"action": "steps", "direction": heading, "steps": _steps_for(explicit, heading),
+                    "reason": "continue_heading"}
+        return {"action": "skip", "reason": "continue_no_heading", "unasked": explicit or None}
     if explicit:
         return {"action": "skip", "reason": "map_walk_unasked", "unasked": explicit}
     return {"action": "skip", "reason": "no_step"}
@@ -3798,6 +3848,7 @@ def apply_story_map_walk(
     travel: bool = False,
     save: bool = False,
     town: bool = False,
+    last_heading: str = "",
 ) -> dict[str, Any]:
     """Move the token for one story turn and pin outdoor places to the tiles they occupy."""
     plan = plan_story_walk(
@@ -3810,6 +3861,7 @@ def apply_story_map_walk(
         dest=dest,
         travel=travel,
         town=town,
+        last_heading=last_heading,
     )
     if plan.get("action") == "skip":
         skipped = {"status": "skipped", "reason": plan.get("reason") or "no_step", "steps_taken": 0}

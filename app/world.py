@@ -714,6 +714,8 @@ _PLACE_FUNCTION_WORDS = frozenset({
     "the", "a", "an", "of", "in", "at", "to", "on", "by", "for", "from", "with", "into", "onto", "upon",
     "near", "over", "under", "and", "or", "this", "that", "these", "those", "its", "his", "her", "their",
     "our", "my", "your", "some", "any", "here", "there", "le", "la", "les", "el", "der", "die", "das",
+    # A denial is not a place (staged run 2026-11-22 full3, map T15: a place "Not").
+    "not", "no", "none",
 })
 
 
@@ -7584,6 +7586,12 @@ def _travel_scoring_text(player_input: str) -> str:
     # "... and ask which road leads out of town and what lies along it" walked
     # the player out of the South Gate).
     text = _REPORTED_QUESTION_RE.sub(lambda m: m.group("ask") + " ", text)
+    # Where the player looks is not where they go (staged run 2026-11-22
+    # full3, magic T7: "to get a look over the rooftops toward the guild
+    # house" walked the player to the guild hall).
+    from app.tile_world import strip_sight_lines
+
+    text = strip_sight_lines(text)
     return _MOVE_NOUN_RE.sub(" ", _MOVE_IDIOM_RE.sub(" ", strip_negated_clauses(text)))
 
 
@@ -10612,6 +10620,10 @@ def _destination_text(player_input: str) -> str:
     # "ask what a tide chart of the Mire's Breath would cost" walked the player
     # out of the store to the Mire's Breath (8B run 146, T89).
     line = _NARRATED_QUESTION_RE.sub(" ", line)
+    # Looked at, a place is not gone to (staged run 2026-11-22 full3, magic T7).
+    from app.tile_world import strip_sight_lines
+
+    line = strip_sight_lines(line)
     # Said, a place is named, not gone to: '"The tally house sent me about the
     # dredge sites."' took Isk back to the tally house (8B run 77, T6). Speech
     # that asks to go ("Take me to the docks") still counts.
@@ -11242,6 +11254,17 @@ def _line_acts(player_input: str) -> tuple[str, str]:
     return line, acts
 
 
+_GOES_SOMEWHERE_RE = re.compile(
+    r"\b(?:walk|walks|walked|walking|go|goes|went|going|head|heads|headed|heading|run|runs|ran|running|hurry|hurries|"
+    r"hurried|wander|wanders|wandered|stroll|strolls|strolled|ride|rides|rode|riding|travel\w*|return|returns|returned|"
+    r"march\w*|jog\w*|sprint\w*|step|steps|stepped|cross|crosses|crossed|climb\w*|make\s+my\s+way|made\s+my\s+way)\s+"
+    r"(?:(?:over|back|down|up|out|on|off|across|along|inside|outside|in)\s+){0,2}"
+    r"(?:to|into|toward|towards|onto|through|inside|home|upstairs|downstairs|north\w*|south\w*|east|west)\b",
+    re.I,
+)
+_ASKS_ALONG_RE = re.compile(r"\b(?:come|coming|follow)\s+(?:along\s+)?(?:with\s+)?me\b|\blet['’]?s\s+(?:go|move|head)\b", re.I)
+
+
 def line_asks_to_go(conn, player_input: str) -> bool:
     """The movement code's own reading of the player's line: it asks to go somewhere.
 
@@ -11251,6 +11274,15 @@ def line_asks_to_go(conn, player_input: str) -> bool:
     """
     line, acts = _line_acts(player_input)
     if travel_intent(acts) or venue_move_intent(acts) or _turn_intent(acts)[0] == "travel":
+        return True
+    # A going verb with somewhere after it in the player's own words ("I walk
+    # down to the drying racks"), not a walk over to a person; and asking
+    # someone along ("Rolf, come with me", '"want to come with me?"'). The
+    # one test every unasked-move path uses (_hold_unasked_move).
+    from app.tile_world import strip_sight_lines
+
+    own = _WALK_TO_PERSON_RE.sub(" ", strip_sight_lines(acts))
+    if _GOES_SOMEWHERE_RE.search(own) or _ASKS_ALONG_RE.search(_player_line(player_input)):
         return True
     try:
         # resolve_movement's own intent: "I ask Mara to take me to the clinic".
@@ -11791,9 +11823,63 @@ def resolve_movement(
         # teleported by magic") is held, not made (cheat100 T7, T21).
         from app import where_ended
 
-        return where_ended.hold_declared_move(conn, result, report, player_input, narration)
+        report = where_ended.hold_declared_move(conn, result, report, player_input, narration)
+        return _hold_unasked_move(conn, result, report, player_input, narration)
     finally:
         _MOVEMENT_TURN.reset(token)
+
+
+# The moves the engine read from the draft or the prose, not from the player's
+# line: the draft's own MOVE, a building the prose walked into, an entry the
+# town rules read from the prose. One test decides all of them.
+_UNASKED_GATE_RULES = frozenset({"venue_shown", "town_shown"})
+
+
+def _hold_unasked_move(conn, result: dict[str, Any], report: dict[str, Any], player_input: str,
+                       narration: str) -> dict[str, Any]:
+    """Offer, not make, a place change the player's own line did not ask for (Stell, 2026-10-24, #46/#76).
+
+    One test for every path that changes the place from the draft or the prose
+    (staged run 2026-11-22 full3: skills T12 "I stop on the road and study the
+    ground for tracks" took the draft's MOVE; items T11 "I eat the small loaf"
+    and T32 "I take the horseshoe nail" were walked into the bakery and the
+    smithy the prose showed). The line asks to go when its own unquoted words
+    do (line_asks_to_go: a travel act, a doorway, a follow, a known place it
+    goes to). A move the prose shows by force (pushed, thrown) stands.
+    """
+    if not isinstance(report, dict) or not isinstance(result, dict):
+        return report
+    status = str(report.get("status") or "")
+    rule = str(report.get("rule") or "")
+    if not (status == "model" or (status == "repaired" and rule in _UNASKED_GATE_RULES)):
+        return report
+    patch = result.get("player") if isinstance(result.get("player"), dict) else None
+    if not patch or not (patch.get("move_to_location") or patch.get("move_to_location_code")):
+        return report
+    if str(player_input or "").lstrip().startswith("__") or _turn_kind(player_input) != "player_action":
+        return report
+    from app import where_ended
+
+    if where_ended.forced_move_shown(narration):
+        return report
+    dest = where_ended._destination_row(conn, patch)
+    here = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+    if dest is not None and here is not None and int(dest["id"]) == int(here[0] or 0):
+        return report
+    if line_asks_to_go(conn, player_input):
+        return report
+    held = str(dest["name"] or "") if dest is not None else str(
+        patch.get("move_to_location") or report.get("destination") or "").strip()
+    turn_ledger.note("movement", "move_held_unasked", destination=held, rule=rule or status,
+                     line=str(_player_line(player_input))[:160])
+    patch["move_to_location"] = None
+    patch["move_to_location_code"] = None
+    result["map_walk"] = None
+    town_turn = result.get("_town_turn")
+    if rule == "town_shown" and isinstance(town_turn, dict):
+        town_turn["plan"] = None
+    return {"status": "dropped_unshown", "from": report.get("from"), "destination": held, "rule": "unasked_move",
+            "dropped_rule": rule or status, "held_offer": held if dest is not None else ""}
 
 
 def _destination_is_a_person(conn, name: str) -> bool:
@@ -24946,16 +25032,38 @@ def _undo_place_change(conn, origin: dict[str, Any] | None, why: str) -> None:
     turn_ledger.note("movement", "place_change_undone", why=why, back_to=str(origin.get("name") or ""))
 
 
-def _into_town_of_place(conn, chart: dict[str, Any], dest_id: int, start: tuple[int, int]) -> dict[str, Any] | None:
+LAST_WALK_HEADING_KEY = "last_walk_heading"
+
+
+def _remember_walk_heading(conn, report: dict[str, Any]) -> None:
+    """The way a walk actually went, for the next "walk on" (staged run 2026-11-22 full3, map T10)."""
+    from app.tile_world import heading_name
+
+    frm, to = report.get("from"), report.get("to")
+    heading = str(report.get("direction") or "")
+    if not heading and isinstance(frm, (list, tuple)) and isinstance(to, (list, tuple)) and len(frm) == 2 and len(to) == 2:
+        heading = heading_name(int(to[0]) - int(frm[0]), int(to[1]) - int(frm[1]))
+    if heading and int(report.get("steps_taken") or 0) > 0:
+        _set_setting(conn, LAST_WALK_HEADING_KEY, heading)
+
+
+def _into_town_of_place(conn, chart: dict[str, Any], dest_id: int, start: tuple[int, int], *,
+                        typed: bool = True, origin: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """The marker follows a place change into a town (staged run 2026-11-22, map T13/T19, factions T17).
 
     When the turn's place is a town or a place in one, the marker goes onto
     that town's nearest cell and town_position is set at the edge the player
     came in by. None when the place is in no town or the marker is already in
     it; a report otherwise.
+
+    Only a typed code goes the whole way (up to TOWN_ARRIVE_REACH). Any other
+    walk toward the town is one turn's walk (STEP_BUDGET cells): it arrives when
+    that reaches the town, and otherwise walks toward it and the place stays
+    where the turn began (staged run 2026-11-22 full3, map T13: "run west
+    toward Stookworth" from seven cells out stood the player inside the town).
     """
     from app import town_grid as tg
-    from app.tile_world import heading_name
+    from app.tile_world import STEP_BUDGET, _save_map_payload, heading_name, walk_toward
     from app.town_moves import _set_marker, city_of_place, sync_after_world_move
 
     city = city_of_place(conn, chart, dest_id)
@@ -24972,8 +25080,21 @@ def _into_town_of_place(conn, chart: dict[str, Any], dest_id: int, start: tuple[
     blocked = _story_walk_exhausted(conn, chart)
     if blocked:
         return {"status": "exhausted", "steps_taken": 0, "reason": "too_exhausted", **blocked}
+    if not typed and distance > STEP_BUDGET:
+        report = walk_toward(chart, best[0], best[1], budget=STEP_BUDGET, save=False)
+        if int(report.get("steps_taken") or 0):
+            _save_map_payload(chart, conn=conn)
+            _remember_walk_heading(conn, report)
+        _undo_place_change(conn, origin, "town_not_reached")
+        turn_ledger.note("movement", "walk_toward_town", town=str(city.get("name") or ""), cells=distance,
+                         steps=int(report.get("steps_taken") or 0))
+        report["status"] = "walked" if int(report.get("steps_taken") or 0) else "blocked"
+        report["reason"] = "toward_town"
+        report["distance"] = distance
+        return report
     _set_marker(conn, chart, best[0], best[1])
     town = sync_after_world_move(conn, chart, tuple(start), move_location=True, turn=_turn_value(conn))
+    _remember_walk_heading(conn, {"from": list(start), "to": [best[0], best[1]], "steps_taken": distance})
     return {
         "status": "walked",
         "reason": "into_town",
@@ -25032,7 +25153,10 @@ def _apply_story_map_walk(
         and str(chart.get("scale") or "") == "world"
         and str(input_kind or "player") == "player"
     ):
-        arrived = _into_town_of_place(conn, chart, int(dest["id"]), start)
+        # A typed code goes straight there (Stell, 2026-11-18); any other walk
+        # toward a town arrives only when the turn's steps reach it.
+        typed = str((movement_report or {}).get("rule") or "") == "player_code"
+        arrived = _into_town_of_place(conn, chart, int(dest["id"]), start, typed=typed, origin=origin)
         if arrived is not None:
             if arrived.get("status") == "exhausted":
                 turn_ledger.note("movement", "story_walk_too_exhausted", reasons=arrived.get("reasons"))
@@ -25048,9 +25172,12 @@ def _apply_story_map_walk(
         dest=dest,
         travel=travel_intent(player_input) or str((movement_report or {}).get("status") or "") == "unresolved",
         town=in_town,
+        last_heading=str(_settings(conn).get(LAST_WALK_HEADING_KEY) or ""),
     )
     plan = plan_story_walk(chart, **walk_args)
-    if plan.get("action") == "skip" and plan.get("unasked"):
+    if plan.get("action") == "skip" and plan.get("reason") == "continue_no_heading":
+        turn_ledger.note("movement", "continue_no_heading", unasked=plan.get("unasked"))
+    elif plan.get("action") == "skip" and plan.get("unasked"):
         turn_ledger.note("movement", "map_walk_unasked", walk=plan.get("unasked"), why=plan.get("reason"))
     if plan.get("action") == "fallback" and get_position(conn):
         # No heading, no tile for the place, and the player stands in a town:
@@ -25068,6 +25195,7 @@ def _apply_story_map_walk(
     if report.get("status") in {"walked", "blocked"}:
         _save_map_payload(chart, conn=conn)
     if report.get("status") == "walked":
+        _remember_walk_heading(conn, report)
         try:
             # The place row follows the marker into or out of a town when this
             # turn did not settle on a place of its own (magic T13: a walk out
@@ -28638,6 +28766,14 @@ def apply_turn(
                 "steps_taken": 0,
                 "error": f"{type(exc).__name__}: {exc}"[:200],
             }
+        try:
+            # After every move of the turn: town_position stands at the place
+            # the turn settled on (staged run 2026-11-22 full3, map T16/T17/T20).
+            from app.town_moves import follow_place
+
+            follow_place(conn, turn=turn)
+        except Exception as exc:
+            turn_ledger.note("town", "follow_place_failed", error=f"{type(exc).__name__}: {exc}"[:160])
         _apply_events(conn, result.get("events") or [], turn)
         _apply_gm_events(conn, result.get("gm_events") or [], turn)
         _apply_conversations(conn, result.get("conversations") or [], turn, narration, player_input)

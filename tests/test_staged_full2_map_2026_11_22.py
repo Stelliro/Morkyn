@@ -215,7 +215,8 @@ class TheDraftsWalkAloneMovesNothing(unittest.TestCase):
     def test_map_t10_walk_on_with_no_direction_is_not_walked_back_west(self):
         plan = self._plan(MAP_T10, map_walk={"direction": "west", "steps": 4})
         self.assertEqual(plan["action"], "skip", plan)
-        self.assertEqual(plan["reason"], "map_walk_unasked")
+        # "Walk on" with no walk on record (full3: it goes on the last heading when there is one).
+        self.assertEqual(plan["reason"], "continue_no_heading")
         self.assertEqual(plan["unasked"], {"direction": "west", "steps": 4})
 
     def test_map_t20_a_direction_inside_quoted_speech_is_talk(self):
@@ -258,7 +259,7 @@ class TheEngineWalkHonoursTheOneDecision(_TownWorld):
                                           map_walk={"direction": "west", "steps": 4})
         self.assertEqual(int(report.get("steps_taken") or 0), 0, report)
         self.assertEqual(_marker(), xy)
-        self.assertIn("map_walk_unasked", _decisions(ledger))
+        self.assertIn("continue_no_heading", _decisions(ledger))
 
     def test_map_t20_a_talk_line_in_town_moves_nothing(self):
         start = self._row("Twin Banner Square", parent_id=self.settle)
@@ -284,12 +285,25 @@ class APlaceInATownBringsTheMarkerIn(_TownWorld):
         self.assertEqual((int(pos["cx"]), int(pos["cy"])), _marker())
 
     def test_map_t13_fled_back_to_the_town_from_eight_cells_out(self):
+        # Since the full3 run (map T13): a walk toward the town that is not a
+        # typed code is one turn's walk; it arrives only when the steps reach.
         outside = self._outside_row()
         xy = self._outside_at(5, 8)
         self._stand(xy, outside)
         report, _ = self._story_walk(MAP_T13.format(town=self.town_name),
                                      {"status": "model", "from": self._code(outside), "destination": self.town_name},
                                      map_walk={"direction": "west", "steps": 4}, move_to=self.settle)
+        self.assertEqual(report.get("reason"), "toward_town", report)
+        self.assertNotIn(_marker(), self.cells)
+        self.assertEqual(int(_here()["id"]), outside)
+
+    def test_map_t13_from_within_one_turns_walk_it_arrives(self):
+        outside = self._outside_row()
+        xy = self._outside_at(2, tile_world.STEP_BUDGET)
+        self._stand(xy, outside)
+        report, _ = self._story_walk(MAP_T13.format(town=self.town_name),
+                                     {"status": "model", "from": self._code(outside), "destination": self.town_name},
+                                     move_to=self.settle)
         self.assertEqual(report.get("reason"), "into_town", report)
         self._assert_in_town()
         self.assertEqual(int(_here()["id"]), self.settle)
@@ -501,7 +515,8 @@ class HowFarOutsideTheTown(_TownWorld):
         self.assertEqual(away["cells"], 2)
         self.assertTrue(away["lies"])
         view = prompts._place_view(state)
-        self.assertEqual(view["from_town"], away)
+        # Told as one plain sentence since the full3 run (prompts.town_bearing_line).
+        self.assertEqual(view["from_town"], f"{self.town_name} is 2 cells {away['lies']} of you.")
 
     def test_a_place_that_is_not_outside_a_town_carries_nothing(self):
         self._stand((int(self.cell["x"]), int(self.cell["y"])), self.settle, position=True)

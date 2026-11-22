@@ -423,6 +423,10 @@ _IDENTITY_LABELS = frozenset({"NAME", "TITLE"})
 # The field words read on any op line; another op's own words (QUEST's AT,
 # LEAD's TO) are text on this one ('NPC_NEW: "AT: the gate"').
 _ALL_FIELD_KEYS = frozenset(_FLAG_KEYS)
+# Labels that end a name though no op has them as a field (staged run
+# 2026-11-22 full3, map T3: 'LOC_NEW: "name: Gage\'s Shop kind: general store"'
+# filed a second shop called all of that). The value after one is not read.
+_IDENTITY_END_LABELS = frozenset({"KIND", "CATEGORY"})
 
 
 def _identity_part(value: str, own_op: str, own_fields: frozenset[str] | set[str]) -> tuple[str, list[tuple[str, str]], list[str]]:
@@ -433,7 +437,8 @@ def _identity_part(value: str, own_op: str, own_fields: frozenset[str] | set[str
     head = re.match(rf"(?:(?i:{labels})\s*[:=]\s*|(?:{labels})\s+)(?=\S)", text)
     if head:
         text = text[head.end():]
-    keys = "|".join(sorted(_ALL_FIELD_KEYS | set(own_fields) | _IDENTITY_LABELS, key=len, reverse=True))
+    keys = "|".join(sorted(_ALL_FIELD_KEYS | set(own_fields) | _IDENTITY_LABELS | _IDENTITY_END_LABELS,
+                           key=len, reverse=True))
     field_re = re.compile(rf"(?:(?:^|(?<=[\s,;]))(?:(?i:({keys}))\s*[:=]|({keys})(?=\s))|\n\s*(\w+)\s*[:=])\s*")
     marks = list(field_re.finditer(text))
     identity = text[: marks[0].start()] if marks else text
@@ -473,11 +478,20 @@ _BAND_OPS = frozenset({"GOLD", "XP", "HP", "KARMA"})
 _ITEM_OPS = frozenset({"GRANT", "TAKE"})
 
 
+# staged run 2026-11-22 full3, map T15: "LOC_NEW: not given" and "SKILL: not
+# given" filed a place called "Not" and a skill gain for 'not'. The class: an
+# absence said in two words ("not given", "not known", "no one"), and a bare
+# function word on its own. Neither names anything.
+_EMPTY_NEGATION_RE = re.compile(r"^(?:not|no)(?:\s+[a-z]+)?$")
+# (Not "a": a single letter is a person's code, "REL A".)
+_BARE_FUNCTION_WORDS = frozenset({"not", "no", "the", "of", "and", "or", "to", "yes"})
+
+
 def _is_placeholder_op(op: str, positionals: list[str], flags: dict[str, str]) -> bool:
     if op in _BAND_OPS or flags:
         return False
     text = " ".join(str(p) for p in positionals).strip().strip("\"'.,;:").strip().lower()
-    return text in _PLACEHOLDER_VALUES
+    return text in _PLACEHOLDER_VALUES or text in _BARE_FUNCTION_WORDS or bool(_EMPTY_NEGATION_RE.match(text))
 
 
 # waste100 T61 (Hermes 3 8B): "MOVE: None - still at L1." minted a place called
@@ -494,7 +508,14 @@ def _is_placeholder_aside(op: str, line: str) -> bool:
     if op in _BAND_OPS:
         return False
     value = re.sub(r"^[A-Za-z_]+\s*:?\s*", "", line.strip(), count=1)
-    return bool(_PLACEHOLDER_ASIDE_RE.match(value))
+    if _PLACEHOLDER_ASIDE_RE.match(value):
+        return True
+    # "MOVE: not given - still here": on an op that names something, an absence
+    # said in two words with an aside is empty too (text ops keep their words).
+    return (op in _IDENTITY_FIRST_OPS or op == "MOVE") and bool(_NEGATION_ASIDE_RE.match(value))
+
+
+_NEGATION_ASIDE_RE = re.compile(r"^[\"']?(?:not|no)\s+[a-z]+[\"']?\s*(?:[-–—(;,.:]|$)", re.I)
 
 
 # waste100 T88/T91: the op list's own wording written back as an op line

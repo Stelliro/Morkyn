@@ -383,13 +383,15 @@ class UnaskedMoveIsDropped(unittest.TestCase):
         self.assertIsNone(result["player"]["move_to_location"])
         self.assertIsNone(result["map_walk"])
 
-    def test_move_the_prose_shows_stands(self):
+    def test_move_the_prose_shows_is_offered_on_a_talk_line(self):
+        # Since the full3 run (2026-11-22): a talk line asks to go nowhere, so
+        # a move only the prose shows is offered, not made (Stell, #46/#76).
         prose = TURN6_FINAL + "\n\nYou head northeast out of the lane, Ashwalker trailing behind."
         result = self._result()
         with connect() as conn:
             report = world.resolve_movement(conn, result, TURN6_INPUT, intent="conversation", narration=prose)
-        self.assertEqual(report["status"], "model")
-        self.assertEqual(result["player"]["move_to_location"], "Plains2")
+        self.assertEqual(report["status"], "dropped_unshown")
+        self.assertIsNone(result["player"]["move_to_location"])
 
     def test_move_the_player_asked_for_stands(self):
         result = self._result()

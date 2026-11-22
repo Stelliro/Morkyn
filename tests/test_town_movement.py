@@ -693,21 +693,23 @@ class ModelMoves(unittest.TestCase):
         self.assertEqual(_scalar("SELECT COUNT(*) FROM locations"), rows)
         self.assertEqual(_pos()["inside"], "")
 
-    def test_prose_entering_a_listed_plot_enters_it(self):
+    def test_prose_entering_a_listed_plot_on_a_look_line_is_offered(self):
         # Stand at a bakery door first, then let the prose (no MOVE) go in.
+        # Since the full3 run (2026-11-22): the line only looks, so the entry the
+        # town rules read from the prose (town_shown) is offered, not made.
         _play("I go to the bakery.", "You walk down the lane to the bakery door.")
         with connect() as conn:
             pos = tm.get_position(conn)
             town = tg.stored_cell(conn, get_map(None, conn=conn), pos["cx"], pos["cy"])
             door = tm._frontage_plot(town, tm._pos_index(pos, town["side"]))
         self.assertEqual(door.get("vk"), "bakery")
+        before = _scalar("SELECT current_location_id FROM player WHERE id = 1")
         with mock.patch.object(venues, "is_open", return_value=True):
             out = _play("I look at the loaves in the window.", "You push the door and step inside the bakery, where the air is warm.")
         movement = out["state"]["movement"]
-        self.assertEqual(movement["rule"], "town_shown", movement)
-        row = _scalar("SELECT id FROM locations WHERE plot_id = ?", door["id"])
-        self.assertTrue(row, "the bakery the prose entered is the plot at the door")
-        self.assertEqual(_scalar("SELECT current_location_id FROM player WHERE id = 1"), row)
+        self.assertEqual((movement["rule"], movement.get("dropped_rule")), ("unasked_move", "town_shown"), movement)
+        self.assertEqual(_scalar("SELECT current_location_id FROM player WHERE id = 1"), before)
+        self.assertEqual(_pos()["inside"], "")
 
     def test_prose_entering_an_unlisted_kind_mints_nothing(self):
         rows = _scalar("SELECT COUNT(*) FROM locations")

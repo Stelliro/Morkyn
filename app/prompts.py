@@ -832,6 +832,21 @@ def _player_is_in(context: dict[str, Any], name: str, code: str) -> str:
     return ", ".join(parts) + "."
 
 
+def town_bearing_line(away: dict[str, Any]) -> str:
+    """'Stookworth is 3 cells west of you.' from {"town", "cells", "lies"} (lies: the way to the town)."""
+    town = str(away.get("town") or "").strip()
+    lies = str(away.get("lies") or "").strip()
+    try:
+        cells = int(away.get("cells") or 0)
+    except (TypeError, ValueError):
+        cells = 0
+    if not town:
+        return ""
+    if cells <= 0 or not lies or lies == "here":
+        return f"{town} is right beside you."
+    return f"{town} is {cells} cell{'s' if cells != 1 else ''} {lies} of you."
+
+
 def _place_view(context: dict[str, Any]) -> dict[str, Any] | None:
     current = context.get("current_location") if isinstance(context.get("current_location"), dict) else {}
     source = _location_with_people(context)
@@ -849,7 +864,9 @@ def _place_view(context: dict[str, Any]) -> dict[str, Any] | None:
     # Outside a town: how far it is, from the marker (world.get_state, map T8).
     away = current.get("from_town")
     if isinstance(away, dict) and away.get("town"):
-        place["from_town"] = {k: away.get(k) for k in ("town", "cells", "lies")}
+        # One plain sentence with the player in it (staged run 2026-11-22 full3,
+        # skills T9: {"lies": "west"} was told as walls "to the east").
+        place["from_town"] = town_bearing_line(away)
     # Inside a venue: what it is and who keeps it. Around it: the doors here, so
     # a shop already on record is walked back into rather than reinvented.
     if current.get("inside_venue"):

@@ -1349,6 +1349,9 @@ def draw_names(
 _VENUE_CLOSED_WORDS = frozenset({
     "the", "a", "an", "of", "at", "in", "on", "to", "by", "and", "or", "for", "from", "with", "near",
     "over", "under", "upon", "into", "this", "that", "its", "his", "her", "their", "our", "my", "your",
+    # The engine's "Outside <town>" place: its proper word is the town's
+    # (staged run 2026-11-22 full3, skills T12: "The Plough at Outside").
+    "outside", "beyond", "past", "behind", "below", "above", "beside", "along", "across", "around", "off",
 })
 
 

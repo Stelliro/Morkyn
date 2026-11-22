@@ -1066,7 +1066,7 @@ def outside_distance(conn, place: dict[str, Any] | None, chart: dict[str, Any] |
     name = str((place or {}).get("name") or "")
     if not name.startswith(where_ended.OUTSIDE_PREFIX):
         return None
-    town_name = name[len(where_ended.OUTSIDE_PREFIX):].strip()
+    town_name = re.sub(r",\s*(?:north|south|east|west) side$", "", name[len(where_ended.OUTSIDE_PREFIX):].strip(), flags=re.I)
     chart = chart if chart is not None else world_chart(conn)
     if chart is None or not town_name:
         return None
@@ -1136,8 +1136,13 @@ def _location_in_city(conn, city: dict[str, Any], *, stood_here: bool = False) -
     return False
 
 
-def outside_code(conn, city: dict[str, Any]) -> str:
-    """The code of the engine's "Outside <town>" place (where_ended.outside_place), made once."""
+def outside_code(conn, city: dict[str, Any], side: str = "") -> str:
+    """The code of the engine's "Outside <town>" place (where_ended.outside_place), made once.
+
+    ``side``: the side of the town the player came out by (north, south, east,
+    west). One row serves every side, so the people on it are the people of the
+    side it was last used from (outside_side_swap).
+    """
     from app import where_ended
 
     settle = settlement_row(conn, city, create=True)
@@ -1147,7 +1152,89 @@ def outside_code(conn, city: dict[str, Any]) -> str:
     name = str((row["name"] if row else "") or city.get("name") or "").strip()
     if not name:
         return ""
-    return where_ended.outside_place(conn, {"name": where_ended.OUTSIDE_PREFIX + name, "top_id": settle}, "")
+    code = where_ended.outside_place(conn, {"name": where_ended.OUTSIDE_PREFIX + name, "top_id": settle}, "")
+    if code and side:
+        outside_side_swap(conn, code, side, name)
+    return code
+
+
+OUTSIDE_SIDES_KEY = "outside_sides"
+
+
+def cardinal(dx: int, dy: int) -> str:
+    """The main compass way of a step: the larger axis wins, east-west on a tie."""
+    if not dx and not dy:
+        return ""
+    if abs(int(dx)) >= abs(int(dy)):
+        return "east" if dx > 0 else "west"
+    return "south" if dy > 0 else "north"
+
+
+def outside_side_swap(conn, code: str, side: str, town_name: str) -> dict[str, Any] | None:
+    """The people on "Outside <town>" belong to the side of town they were left on.
+
+    staged run 2026-11-22 full3, map T18: out by the west road, the one
+    "Outside Stookworth" row still held Bandit 1 and Rolf, left on the east
+    road. The smallest change that keeps one row: when the player comes out by
+    a different side, the people on the row move to "Outside <town>, <old> side"
+    (made once per side), and the people of the new side, if any were left
+    there before, come back onto the row. Nobody is dropped.
+    """
+    from app import where_ended
+
+    side = str(side or "").strip().lower()
+    if side not in {"north", "south", "east", "west"}:
+        return None
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (OUTSIDE_SIDES_KEY,)).fetchone()
+    try:
+        sides = json.loads(row[0]) if row is not None else {}
+    except (TypeError, ValueError):
+        sides = {}
+    if not isinstance(sides, dict):
+        sides = {}
+    was = str(sides.get(code) or "")
+    report: dict[str, Any] | None = None
+    if was and was != side:
+        main = conn.execute("SELECT id FROM locations WHERE code = ?", (code,)).fetchone()
+        if main is not None:
+            main_id = int(main["id"])
+
+            def side_row(which: str, create: bool) -> int:
+                name = f"{where_ended.OUTSIDE_PREFIX}{town_name}, {which} side"
+                found = conn.execute("SELECT id FROM locations WHERE LOWER(name) = LOWER(?)", (name,)).fetchone()
+                if found is not None:
+                    return int(found["id"])
+                if not create:
+                    return 0
+                from app.world import _next_code
+
+                cur = conn.execute(
+                    "INSERT INTO locations (code, name, summary, visit_count, parent_id) VALUES (?, ?, ?, 1, 0)",
+                    (_next_code(conn, "locations", "L"), name, f"Open ground on the {which} side of {town_name}."),
+                )
+                return int(cur.lastrowid)
+
+            left = [int(r["id"]) for r in conn.execute("SELECT id FROM npcs WHERE location_id = ?", (main_id,))]
+            back_from = side_row(side, False)
+            back = [int(r["id"]) for r in conn.execute(
+                "SELECT id FROM npcs WHERE location_id = ?", (back_from,))] if back_from else []
+            if left:
+                old_id = side_row(was, True)
+                conn.execute(f"UPDATE npcs SET location_id = ? WHERE id IN ({','.join('?' * len(left))})",
+                             (old_id, *left))
+            if back:
+                conn.execute(f"UPDATE npcs SET location_id = ? WHERE id IN ({','.join('?' * len(back))})",
+                             (main_id, *back))
+            if left or back:
+                report = {"was": was, "side": side, "left": len(left), "back": len(back)}
+                turn_ledger.note("place", "outside_side_changed", town=town_name, was=was, side=side,
+                                 kept_on_old_side=len(left), back_from_new_side=len(back))
+    sides[code] = side
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (OUTSIDE_SIDES_KEY, json.dumps(sides, ensure_ascii=True, separators=(",", ":"))),
+    )
+    return report
 
 
 def mark_inside(conn, plot_ref: str) -> None:
@@ -1180,7 +1267,8 @@ def sync_after_world_move(conn, chart: dict[str, Any] | None, came_from: tuple[i
                 # The location follows the marker out (staged run 2026-11-18,
                 # map cmd_02/cmd_03: steps out by the map left the save in town).
                 city = city_by_id(chart, str(pos.get("city_id") or ""))
-                code = outside_code(conn, city) if city is not None and _location_in_city(conn, city, stood_here=True) else ""
+                side = cardinal(here[0] - int(came_from[0]), here[1] - int(came_from[1]))
+                code = outside_code(conn, city, side) if city is not None and _location_in_city(conn, city, stood_here=True) else ""
                 if code:
                     conn.execute(
                         "UPDATE player SET current_location_id = (SELECT id FROM locations WHERE code = ?) WHERE id = 1",
@@ -1191,6 +1279,96 @@ def sync_after_world_move(conn, chart: dict[str, Any] | None, came_from: tuple[i
         return {"status": "outside"}
     placed = enter_town(conn, chart, tuple(came_from), move_location=move_location, turn=turn)
     return {"status": "entered" if placed else "skipped", "position": placed}
+
+
+START_SPOT_KEY = "start_place_spot"
+
+
+def remember_start_spot(conn, place_id: int, pos: dict[str, Any]) -> None:
+    """Where in the town the opening stood the player at its start place (a place with no plot of its own)."""
+    if not place_id or not pos:
+        return
+    spot = {k: pos.get(k) for k in ("map_id", "city_id", "cx", "cy", "fx", "fy", "plot")}
+    spot["place_id"] = int(place_id)
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (START_SPOT_KEY, json.dumps(spot, ensure_ascii=True, separators=(",", ":"))),
+    )
+
+
+def _start_spot(conn) -> dict[str, Any] | None:
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (START_SPOT_KEY,)).fetchone()
+    if row is None:
+        return None
+    try:
+        spot = json.loads(row[0])
+    except (TypeError, ValueError):
+        return None
+    return spot if isinstance(spot, dict) else None
+
+
+def follow_place(conn, *, turn: int = 0) -> dict[str, Any] | None:
+    """town_position follows the turn's place inside a town (staged run 2026-11-22 full3, map T16/T17/T20).
+
+    "#L1" from inside Gage's Shop moved the place to the chapel porch and left
+    the position on the shop's plot, inside it. Run once, after every move of
+    the turn. When the place is a building with a plot, the player stands at
+    that plot's door and inside it; a part of a building keeps the building;
+    the opening's start place (no plot) is the spot the opening stood the
+    player on; any other place with no plot of its own is not inside anything.
+    Returns a report when it changed something.
+    """
+    pos = get_position(conn)
+    if not pos:
+        return None
+    chart = world_chart(conn)
+    city = city_by_id(chart, str(pos.get("city_id") or "")) if chart is not None else None
+    here = _current_location(conn)
+    if city is None or here is None or not _location_in_city(conn, city):
+        return None
+    inside = str(pos.get("inside") or "")
+    plot = str(here.get("plot_id") or "")
+    if plot:
+        if inside == plot:
+            return None
+        if str(pos.get("plot") or "") != plot:
+            arrive_at_plot(conn, plot, turn=turn)
+        now = get_position(conn) or {}
+        if str(now.get("plot") or "") != plot:
+            turn_ledger.note("town", "position_not_at_place", place=str(here.get("name") or ""), plot=plot)
+            return None
+        write_position(conn, dict(now, inside=plot))
+        turn_ledger.note("town", "position_follows_place", place=str(here.get("name") or ""), plot=plot, inside=True)
+        return {"plot": plot, "inside": plot}
+    # A room of a building is in that building.
+    seen: set[int] = set()
+    parent = int(here.get("parent_id") or 0)
+    while parent and parent not in seen and inside:
+        seen.add(parent)
+        row = conn.execute("SELECT parent_id, plot_id FROM locations WHERE id = ?", (parent,)).fetchone()
+        if row is None:
+            break
+        if str(row["plot_id"] or "") == inside:
+            return None
+        parent = int(row["parent_id"] or 0)
+    spot = _start_spot(conn)
+    if (spot and int(spot.get("place_id") or 0) == int(here.get("id") or 0)
+            and str(spot.get("city_id") or "") == str(pos.get("city_id") or "")):
+        new_pos = dict(pos, cx=int(spot["cx"]), cy=int(spot["cy"]), fx=spot.get("fx"), fy=spot.get("fy"),
+                       plot=str(spot.get("plot") or ""), inside="")
+        if new_pos == pos:
+            return None
+        if (int(spot["cx"]), int(spot["cy"])) != (int(pos.get("cx", -1)), int(pos.get("cy", -1))):
+            _set_marker(conn, chart, int(spot["cx"]), int(spot["cy"]))
+        write_position(conn, new_pos)
+        turn_ledger.note("town", "position_follows_place", place=str(here.get("name") or ""), plot=new_pos["plot"],
+                         spot="start")
+        return {"plot": new_pos["plot"], "inside": ""}
+    if inside:
+        write_position(conn, dict(pos, inside=""))
+        turn_ledger.note("town", "position_follows_place", place=str(here.get("name") or ""), left=inside)
+        return {"plot": str(pos.get("plot") or ""), "inside": ""}
+    return None
 
 
 def reconcile_marker(conn) -> bool:
@@ -2889,8 +3067,11 @@ def apply_town_turn(conn, town_turn: dict[str, Any] | None, result: dict[str, An
                            road_tiles=sorted(roads), plot_ns=sorted(read), turn=turn)
         settlement_row(conn, city, create=True)
         if int(turn or 0) <= 1:
-            # The opening stands the player in this town: the start place is in it.
-            file_untied_here(conn, city)
+            # The opening stands the player in this town: the start place is in it,
+            # at the spot the opening stood them on (follow_place).
+            filed = file_untied_here(conn, city)
+            if filed:
+                remember_start_spot(conn, filed, pos)
         report["placed"] = {k: pos.get(k) for k in ("cx", "cy", "fx", "fy", "plot")}
     elif str((get_position(conn) or {}).get("inside") or "") != str(pos.get("inside") or ""):
         write_position(conn, pos)  # the building row it named is gone (a rewind, a load)
@@ -2960,7 +3141,8 @@ def apply_town_turn(conn, town_turn: dict[str, Any] | None, result: dict[str, An
         # and the marker agree (staged run 2026-11-18, factions T11-T18: the
         # cell was forest and the save stayed in the town). story_walk_skips
         # sees "left" and keeps the story walk from heading back in (#71).
-        out_code = outside_code(conn, city) if _location_in_city(conn, city, stood_here=True) or pos.get("inside") else ""
+        side = {"N": "north", "S": "south", "E": "east", "W": "west"}.get(str(target.get("edge") or ""), "")
+        out_code = outside_code(conn, city, side) if _location_in_city(conn, city, stood_here=True) or pos.get("inside") else ""
         if out_code:
             player_patch["move_to_location_code"] = out_code
             report["outside"] = out_code
