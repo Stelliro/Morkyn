@@ -200,9 +200,13 @@ def _names_pay(text: str) -> bool:
     """The line pays the player or names a sum of coin."""
     if qp._PAYS_THE_PLAYER_RE.search(text):
         return True
-    from app import prose_state
+    from app import currency, prose_state
 
-    return bool(prose_state.coin_mentions(text))
+    if prose_state.coin_mentions(text):
+        return True
+    # The coin grammar reads what the prose readers skip: "a copper each way" (staged full3, magic T4).
+    found = currency.parse_amount(text, currency.current_set())
+    return bool(found and int(found["units"]) > 0)
 
 
 _SUGGESTION_RE = re.compile(
@@ -979,6 +983,12 @@ def find_progress_candidates(
             w for w in qp._stems(step) if len(w) >= 4 and w not in qp._GENERIC_JOB_STEMS}
         if not words:
             continue
+        handed = _hand_in_paid(quest, words, text, player_input)
+        if handed:
+            out.append({"quest": quest, "sentence": handed[:400], "step": step, "title": title, "hand_in": True})
+            if len(out) >= PROGRESS_CAP:
+                break
+            continue
         for sentence in qp._SENTENCE_SPLIT.split(text):
             flat = re.sub(r"\s+", " ", sentence).strip()
             # A question inside its closing quote is still one: 'Who wants
@@ -1026,6 +1036,67 @@ def find_progress_candidates(
     return out
 
 
+# The player reports the work done and asks for the pay: "The shift is done; I'll take the two silver you promised."
+_REPORTS_DONE_RE = re.compile(
+    r"\b(?:done|finished|complete|completed|over)\b|\bi['’]ll\s+take\s+(?:the|my|what)\b|\bpay\s+me\b|"
+    r"\b(?:owed|promised)\b|\bhand(?:ing)?\s+(?:it\s+)?in\b",
+    re.I,
+)
+# Someone hands coin over: "She hands them over", "counts out two silver", "presses a purse into your hand".
+_HANDS_OVER_RE = re.compile(
+    r"\b(?:hands?|handed|gives?|gave|pays?|paid|counts?\s+out|counted\s+out|press(?:es|ed)|drops?|dropped|"
+    r"toss(?:es|ed)|slides?|slid|pass(?:es|ed))\b",
+    re.I,
+)
+_COIN_WORD_RE = re.compile(r"\b(?:coins?|purse|pouch|payment|wages?|pay)\b", re.I)
+
+
+def _hand_in_paid(quest: dict[str, Any], words: set[str], narration: str, player_input: str) -> str:
+    """The sentence where coin is handed over for this job, when the player's line just reported it done; else "".
+
+    staged full3, factions T16: "@A, I kept the watch on the road as you asked
+    ... The shift is done; I'll take the two silver you promised." and Sibyl
+    "returns with two silver coins in her palm. She hands them over". The whole
+    line was speech, the prose named no word of "Road Watch" next to a result
+    word, and the job stayed open until it was handed in again the next turn.
+    The line names the job (its code, or two words of its title or step, in
+    the speech too), says it is done, and the prose shows coin handed over.
+    """
+    own = qp._player_own_line(str(player_input or ""))
+    if not own.strip() or qp._PLAYER_NOT_DONE_RE.search(own) or not _REPORTS_DONE_RE.search(own):
+        return ""
+    code = str(quest.get("code") or "").strip()
+    named = bool(code and re.search(rf"@{re.escape(code)}\b", own, re.I))
+    if not named:
+        stems = qp._stems(own) | set(re.findall(r"[a-z]{4,}", own.lower()))
+        named = len({w for w in words if w in stems}) >= 2
+    if not named:
+        return ""
+    unspoken = re.sub(r"\"[^\"]*\"|“[^”]*”", " ", str(narration or ""))
+    sentences = [re.sub(r"\s+", " ", s).strip() for s in qp._SENTENCE_SPLIT.split(unspoken)]
+    try:
+        from app import currency
+
+        cset = currency.current_set()
+    except Exception:
+        currency, cset = None, None
+    for i, sentence in enumerate(sentences):
+        if not sentence or not _HANDS_OVER_RE.search(sentence):
+            continue
+        # The coin may be named one sentence before: "returns with two silver coins in her palm. She hands them over".
+        near = f"{sentences[i - 1] if i else ''} {sentence}"
+        coin = bool(_COIN_WORD_RE.search(near))
+        if not coin and currency is not None:
+            try:
+                coin = int((currency.parse_amount(near, cset) or {}).get("units") or 0) > 0
+            except Exception:
+                coin = False
+        # Coin the player hands someone is not the pay.
+        if coin and not re.match(r"\s*you\b", sentence, re.I):
+            return sentence
+    return ""
+
+
 def _act_names_the_job(player_input: str, words: set[str], narration: str) -> str:
     """The prose's last sentence about "you", when the player's act now shares two words with the job; else ""."""
     try:
@@ -1053,6 +1124,16 @@ _NOT_WORK_VERBS = frozenset({
     "notice", "feel", "have", "are", "were", "can", "could", "will", "would", "must", "might", "know", "think",
     "wonder", "hope", "want", "plan", "decide", "intend", "try", "need", "don", "do",
 })
+
+
+def _deed_in_passage(deed: str, passage: str) -> bool:
+    """The deed's verb is one the passage holds ("Cleared the shed" over "you clear the last of the shed")."""
+    words = re.findall(r"[a-z]{3,}", str(deed or "").lower())
+    if not words:
+        return False
+    verb = qp._stem(words[0])
+    probe = verb[:5] if len(verb) >= 5 else verb
+    return any(qp._stem(w).startswith(probe) for w in re.findall(r"[a-z]{3,}", str(passage or "").lower()))
 
 
 def _you_work_in(sentence: str) -> bool:
@@ -1153,6 +1234,19 @@ def run_progress_pass(
         "candidates": [{"title": c["title"], "sentence": c["sentence"][:240]} for c in candidates],
         "checks": [],
     }
+    handed = [c for c in candidates if c.get("hand_in")]
+    candidates = [c for c in candidates if not c.get("hand_in")]
+    for candidate in handed:
+        # The player said the job is done and its pay is handed over: that is
+        # the hand-in, settled by the engine without the finished? ask.
+        from app import turn_ledger
+
+        quest = candidate["quest"]
+        ref = str(quest.get("code") or (f"Q{quest['id']}" if quest.get("id") else candidate["title"]))
+        report["checks"].append({"title": candidate["title"], "finished": True, "why": "hand_in_paid"})
+        report["updates"].append({"quest": ref, "action": "complete", "evidence": candidate["sentence"][:300],
+                                  "_checked": {"why": "reported done and paid"}})
+        turn_ledger.note("quest", "hand_in_paid", quest=ref, sentence=candidate["sentence"][:200])
     if not candidates or ask is None:
         return report
     for candidate in candidates:
@@ -1199,6 +1293,18 @@ def run_progress_pass(
                     report["checks"][-1]["deed_refused"] = problem
                     turn_ledger.note("quest", "deed_not_a_task_phrase", title=candidate["title"], why=problem,
                                      answer=answer, sentence=candidate["sentence"][:200])
+                    continue
+                if not candidate.get("from_act") and not _deed_in_passage(
+                        deed, _paragraph_of(narration, candidate["sentence"])):
+                    # The deed is the work the found passage shows. "Meditated"
+                    # came from the player's line while the passage only had
+                    # Eadric telling of a message to carry, and it was filed as
+                    # a done step on the message job (staged full3, magic T15).
+                    from app import turn_ledger
+
+                    report["checks"][-1]["deed_refused"] = "not_in_passage"
+                    turn_ledger.note("quest", "deed_not_in_passage", title=candidate["title"], deed=deed,
+                                     sentence=candidate["sentence"][:200])
                     continue
                 report["worked"].append({
                     "quest": str(quest.get("code") or (f"Q{quest['id']}" if quest.get("id") else candidate["title"])),

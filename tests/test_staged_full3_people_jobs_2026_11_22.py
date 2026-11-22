@@ -216,5 +216,139 @@ class FadedCodeIsKept(unittest.TestCase):
         self.assertEqual(got, ["Ulric Wainwright"])
 
 
+MAGIC_T5_OFFER = ("If you can carry a message to the River Guild and back, I'll pay you a copper each way. "
+                  "They're just across the square, in that tall house with the banners.")
+MAGIC_T7_LINE = '"Then I\'ll take one loaf," I say to @A, and I pay her the price she named and take the loaf of bread.'
+MAGIC_T7_PROSE = (
+    "Alditha wipes her hands on her apron and leans towards you, lowering her voice. \"If you can carry a note to "
+    "the head of the local chapter of the Toll Wardens across the square here, and bring back their answer, I'll "
+    "pay you two coppers for it.\"\n\n\"Then I'll take one loaf,\" you say, pointing to the round loaves.\n\n"
+    "\"Two coppers for the bread,\" she says. \"And two more when you return with their answer.\""
+)
+MAGIC_T15_LINE = "I sit down on a bench out of the way and meditate for an hour to recover my mana."
+MAGIC_T15_PROSE = (
+    "You sit down on a bench out of the way and begin to meditate. At last, after about an hour, you feel fully "
+    "restored.\n\nEadric [[F]] nods back. \"Care for a bit of work?\"\n\nYou consider it for a moment as he goes on: "
+    "\"We've got a message that needs delivering to the guild's outpost downriver. Not too far.\""
+)
+FACTIONS_T16_LINE = ('"@A, I kept the watch on the road as you asked and saw off the trouble at the gate. The shift '
+                     'is done; I\'ll take the two silver you promised."')
+FACTIONS_T16_PROSE = (
+    "“@A, I kept the watch on the road as you asked and saw off the trouble at the gate. The shift is done; I'll "
+    "take the two silver you promised,” you say. You stand down from the Barracks gate, your shift over. The guard "
+    "Sibyl [[A]] regards you with a mixture of weariness and curiosity. \"Two silver,\" she says. \"I'll get it for "
+    "you.\"\n\nThis night's patrol was uneventful but long. Sibyl [[A]] returns with two silver coins in her palm. "
+    "She hands them over as you thank her and start walking back out of the barracks gates towards town."
+)
+
+
+def _giver(conn, name: str, role: str) -> dict:
+    shell = world.create_shell_npc(conn, _here(conn), presence="event_worthy", role=role)
+    conn.execute("UPDATE npcs SET name = ? WHERE code = ?", (name, shell["code"]))
+    return dict(conn.execute("SELECT * FROM npcs WHERE code = ?", (shell["code"],)).fetchone())
+
+
+def _job(conn, title: str, giver: dict, **kw) -> dict:
+    from app import quests
+
+    qid = quests.create_quest(conn, title=title, steps=[{"title": title, "description": title}],
+                              giver_npc_id=int(giver["id"]), **kw)
+    return dict(conn.execute("SELECT * FROM quests WHERE id = ?", (qid,)).fetchone())
+
+
+class PayIsTheStatedSum(unittest.TestCase):
+    """magic T4/T6: "a copper each way" was filed as the die's 9 gold 43 silver; "two coppers for it" became 1 gold."""
+
+    def test_offer_line_sum_in_base_units(self):
+        from app import currency, quest_parser as qp
+
+        _start()
+        self.assertEqual(qp.offered_pay_units(MAGIC_T5_OFFER), [2])
+        self.assertEqual(qp.stated_pay_units(MAGIC_T5_OFFER), 2)
+        self.assertEqual(int(currency.parse_amount("a silver coin", currency.current_set())["units"]), 100)
+        self.assertIsNone(currency.parse_amount("a gold ring", currency.current_set()))
+
+    def test_the_card_keeps_a_named_sum(self):
+        from app import quest_offers as qo
+
+        _start()
+        self.assertTrue(qo._names_pay("a copper each way"))
+
+    def test_agreed_price_writes_the_exact_sum(self):
+        from app import quest_parser as qp
+
+        _start()
+        with connect().closing() as conn:
+            alditha = _giver(conn, "Alditha Moorcroft", "baker")
+            job = _job(conn, "Carry a note to the Toll Wardens", alditha, reward_gold=9)
+            change = qp.settle_agreed_price(conn, narration=MAGIC_T7_PROSE, player_input=MAGIC_T7_LINE,
+                                            touched_codes={str(job["code"])})
+            row = conn.execute("SELECT reward_gold, reward_units FROM quests WHERE id = ?", (job["id"],)).fetchone()
+        self.assertIsNotNone(change)
+        self.assertEqual(int(row[1]), 2)  # exact; reward_gold is only the whole-gold mirror
+
+
+class MeditatingIsNoStep(unittest.TestCase):
+    """magic T15: meditating was written as a done step "Meditated" on the message job."""
+
+    def test_deed_not_in_the_passage_is_refused(self):
+        from app import quest_offers as qo
+
+        _start()
+        active = [{"code": "Q1", "title": "Message to River Guild", "status": "active",
+                   "current_objective": "carry the message to the River Guild"}]
+        replies = iter([{"finished": "no", "why": "told about it"}, {"work": "Meditated"}])
+        report = qo.run_progress_pass(MAGIC_T15_PROSE, MAGIC_T15_LINE, active=active,
+                                      ask=lambda *a, **k: next(replies))
+        self.assertEqual(report["worked"], [], report)
+
+    def test_a_deed_the_passage_shows_is_kept(self):
+        from app import quest_offers as qo
+
+        self.assertTrue(qo._deed_in_passage("Delivered the message", "You deliver the message to the clerk."))
+        self.assertFalse(qo._deed_in_passage("Meditated", "We've got a message that needs delivering."))
+
+
+class PaidForReportedWorkIsTheHandIn(unittest.TestCase):
+    """factions T16: Sibyl handed over the two silver for the road watch just reported done; the job stayed open."""
+
+    def test_hand_in_completes_without_an_ask(self):
+        from app import quest_offers as qo
+
+        _start()
+        active = [{"code": "Q1", "title": "Road Watch", "status": "active", "current_objective": "Road Watch"}]
+
+        def no_ask(*a, **k):
+            raise AssertionError("no ask for a hand-in")
+
+        report = qo.run_progress_pass(FACTIONS_T16_PROSE, FACTIONS_T16_LINE, active=active, ask=no_ask)
+        self.assertEqual([u["action"] for u in report["updates"]], ["complete"], report)
+        self.assertIn("hands them over", report["updates"][0]["evidence"])
+
+    def test_the_job_is_finished_and_paid(self):
+        from app import quest_parser as qp
+
+        _start()
+        with connect().closing() as conn:
+            sibyl = _giver(conn, "Sibyl", "guard")
+            job = _job(conn, "Road Watch", sibyl, reward_units=200)
+            before = int(conn.execute("SELECT purse_units FROM player WHERE id = 1").fetchone()[0])
+            changes = {"updates": [{"quest": str(job["code"]), "action": "complete",
+                                    "evidence": "She hands them over as you thank her and start walking back out "
+                                                "of the barracks gates towards town."}]}
+            qp.apply_quest_changes(conn, changes, narration=FACTIONS_T16_PROSE, player_input=FACTIONS_T16_LINE, turn=16)
+            status = conn.execute("SELECT status FROM quests WHERE id = ?", (job["id"],)).fetchone()[0]
+            after = int(conn.execute("SELECT purse_units FROM player WHERE id = 1").fetchone()[0])
+        self.assertEqual(status, "completed")
+        self.assertEqual(after - before, 200)
+
+    def test_no_report_no_hand_in(self):
+        from app import quest_offers as qo
+
+        active = [{"code": "Q1", "title": "Road Watch", "status": "active", "current_objective": "Road Watch"}]
+        found = qo.find_progress_candidates(FACTIONS_T16_PROSE, "I ask @A about the road watch.", active=active)
+        self.assertFalse(any(c.get("hand_in") for c in found), found)
+
+
 if __name__ == "__main__":
     unittest.main()

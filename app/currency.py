@@ -771,6 +771,8 @@ def _amount_value(text: str) -> Decimal | None:
     key = " ".join(text.strip().lower().split())
     if key in _NUMBER_WORDS:
         return Decimal(_NUMBER_WORDS[key])
+    if key in {"a", "an"}:
+        return Decimal(1)  # only the article form reaches here: "a copper"
     compound = _number(key) if not any(ch.isdigit() for ch in key) else None
     if compound is not None:
         return Decimal(compound)
@@ -781,7 +783,8 @@ def _amount_value(text: str) -> Decimal | None:
         return None
 
 
-def _compiled(cset: dict[str, Any]) -> tuple[re.Pattern[str], re.Pattern[str], re.Pattern[str] | None]:
+def _compiled(cset: dict[str, Any]) -> tuple[re.Pattern[str], re.Pattern[str], re.Pattern[str] | None,
+                                             re.Pattern[str] | None]:
     words = coin_pattern(cset)
     # "seven more caps", "ten extra caps" are the plain sum (clerk-stage2 F-R: T11's payment built nothing);
     # "another five caps" already reads from "five".
@@ -793,7 +796,21 @@ def _compiled(cset: dict[str, Any]) -> tuple[re.Pattern[str], re.Pattern[str], r
             r"(?<!\w)" + re.escape(str(cset["symbol"])) + r"\s?(?P<d>\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,7}(?:\.\d{1,2})?)(?!\d)",
             re.I,
         )
-    return first, more, symbol
+    # "a copper each way", "a silver for the bread": one coin, named by its article (staged full3,
+    # magic T4: the baker's "a copper each way" read as no sum and the job was sized by the die). Only a
+    # denomination (never "a coin"), and only where the word ends the phrase: "a gold ring", "a silver
+    # and pearl brooch" are things, not money.
+    denom_words = [w for w in coin_words(cset) if denomination(cset, w) is not None]
+    article = None
+    if denom_words:
+        alternation = "|".join(re.escape(w).replace(r"\ ", r"\s+") for w in denom_words)
+        article = re.compile(
+            _START_RE + r"(?P<n>an?)\s+(?P<w>(?:" + alternation + r"))\b"
+            r"(?=\s*(?:[.,;:!?)\"”’]|$)|\s+(?:coins?|pieces?|each|apiece|a|an|per|for|to|now|up\s*front|upfront|"
+            r"then|when|if|back|later|more|on|at|in|from|every|it|this|that|the)\b)",
+            re.I,
+        )
+    return first, more, symbol, article
 
 
 def _clause_units(cset: dict[str, Any], amount_text: str, word: str) -> tuple[int, dict[str, Any]] | None:
@@ -811,7 +828,7 @@ def _clause_units(cset: dict[str, Any], amount_text: str, word: str) -> tuple[in
 
 
 def _parse_at(text: str, cset: dict[str, Any], start: int, compiled) -> dict[str, Any] | None:
-    first, more, symbol = compiled
+    first, more, symbol, article = compiled
     candidates = []
     m = first.search(text, start)
     if m:
@@ -820,6 +837,10 @@ def _parse_at(text: str, cset: dict[str, Any], start: int, compiled) -> dict[str
         s = symbol.search(text, start)
         if s:
             candidates.append(("symbol", s))
+    if article is not None:
+        a = article.search(text, start)
+        if a:
+            candidates.append(("words", a))
     if not candidates:
         return None
     kind, m = min(candidates, key=lambda c: c[1].start())

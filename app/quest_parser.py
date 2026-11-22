@@ -1812,13 +1812,23 @@ def validate_quest_changes(
         # The story names pay in the world's coins: the job keeps it exact in units and reads it as whole
         # gold for the engine's scale (waste100 T19: "200 caps" was filed as 200 gold, paid 2,000 caps).
         pay_units = story_pay_units(reward.get("gold"), reward.get("text"))
+        if not pay_units:
+            # The offer's own line states the sum the card left out: "I'll pay you a copper each way"
+            # was filed with the die's 94300 (staged full3, magic T4). One sum offered, that is the pay.
+            offered = offered_pay_units(str(raw.get("offer_line") or ""))
+            if len(offered) == 1:
+                pay_units = offered[0]
+                from app import turn_ledger
+
+                turn_ledger.note("quest", "pay_from_offer_line", title=title, units=pay_units)
         cset = currency.current_set()
         gold = max(0, min(REWARD_GOLD_CAP, currency.whole_legacy(currency.legacy_value(pay_units, cset))))
         if gold == REWARD_GOLD_CAP:
             pay_units = currency.from_legacy_gold(gold, cset)
         if deal_gold is not None:
+            deal_units, _how = agreed_job_units(narration, player_input)
             gold = max(0, min(REWARD_GOLD_CAP, int(deal_gold)))
-            pay_units = 0
+            pay_units = int(deal_units or 0) if gold < REWARD_GOLD_CAP else 0
         xp = max(0, min(REWARD_XP_CAP, _int(reward.get("xp"), 0)))
         items = [re.sub(r"\s+", " ", str(i)).strip()[:80] for i in (reward.get("items") or []) if str(i or "").strip()]
         # Karma only as the story states it, like gold (playtest #85b).
@@ -3047,8 +3057,10 @@ def _pay_you_re() -> re.Pattern[str]:
         from app.prose_state import _AMOUNT, _coin_re
 
         # Any coin of the world, a custom one too: "I'll pay you 50 caps" (waste100 T19).
+        # "I'll pay you a copper each way" (staged full3, magic T4): one coin by its article.
         _PAY_YOU_RE = _coin_re(lambda C: re.compile(
             r"\b(?:pay|give)\s+you\s+(?:(?:a|an)\s+)?" + _AMOUNT + r"\s+" + C
+            + r"|\b(?:pay|give)\s+you\s+(?:a|an)\s+" + C
             + r"|\b" + _AMOUNT.replace("?P<n>", "?P<n2>") + r"\s+" + C + r"\s+(?:for\s+(?:the|this|that|it|your)|a\s+day|when)",
             re.I,
         ))
@@ -3108,27 +3120,76 @@ def story_pay_units(number: Any, text: Any = "") -> int:
     The promise's own words come first ("200 caps", "forty silver"), read in the world's coins; else the
     model's bare number, counted in the world's display coin. The engine does the math either way."""
     cset = currency.current_set()
-    found = currency.parse_amount(str(text or ""), cset)
-    if found and found["units"] > 0:
-        return int(found["units"])
+    stated = stated_pay_units(str(text or ""))
+    if stated > 0:
+        return stated
     count = _int(number, 0)
     if count <= 0:
         return 0
     return count * int(currency._display(cset)["value"])
 
 
+_EACH_WAY_RE = re.compile(r"^\s*(?:each\s+way|both\s+ways|there\s+and\s+(?:one\s+)?back)\b", re.I)
+
+
+def offered_pay_units(span: str) -> list[int]:
+    """Every distinct sum a line offers the player, exact in base units, in order.
+
+    "I'll pay you a copper each way" is two copper (a leg there and a leg
+    back); "three gold for the haul" is three gold. Read by the coin grammar,
+    never rounded to whole gold (staged full3, magic T4-T6: "a copper each
+    way" was filed as the die's 94300 and then agreed as 1 gold).
+    """
+    cset = currency.current_set()
+    out: list[int] = []
+    text = str(span or "")
+    for found in _pay_you_re().finditer(text):
+        got = currency.parse_amount(text[found.start():found.end()], cset)
+        units = int(got["units"]) if got else 0
+        if units and _EACH_WAY_RE.match(text[found.end():]):
+            units *= 2
+        if units and units not in out:
+            out.append(units)
+    return out
+
+
+def stated_pay_units(text: str) -> int:
+    """The one sum a pay phrase states ("a copper each way", "forty silver"), exact in base units; 0 for none."""
+    cset = currency.current_set()
+    got = currency.parse_amount(str(text or ""), cset)
+    if not got or int(got["units"]) <= 0:
+        return 0
+    units = int(got["units"])
+    if _EACH_WAY_RE.match(str(text)[got["span"][1]:]):
+        units *= 2
+    return units
+
+
 def agreed_job_price(narration: str, player_input: str = "") -> tuple[int | None, str]:
     """The pay the scene settles for a job: (gold, how) or (None, "").
+
+    The whole-gold reading of agreed_job_units, for the callers that compare in gold.
+    """
+    units, how = agreed_job_units(narration, player_input)
+    if not units:
+        return None, ""
+    return currency.whole_legacy(currency.legacy_value(units, currency.current_set())), how
+
+
+def agreed_job_units(narration: str, player_input: str = "") -> tuple[int | None, str]:
+    """The pay the scene settles for a job: (units, how) or (None, "").
 
     The player's own terms ("Two gold for the whole pile") count when the prose
     answers with agreement and nowhere refuses. Else the one sum the other
     side's speech offers ("I'll pay you five gold", "three gold for the haul").
+    Exact in base units: "two coppers" is 2, not 1 gold.
     """
     from app import prose_state
 
     text = str(narration or "")
     own = str(player_input or "")
-    asked = [currency.whole_legacy(a) for a in prose_state.stated_coin_amounts(own)["priced"] if a > 0]
+    cset = currency.current_set()
+    asked = [currency.from_legacy_gold(a, cset) for a in prose_state.stated_coin_amounts(own)["priced"] if a > 0]
     if len(set(asked)) == 1:
         if prose_state._REFUSE_RE.search(text):
             return None, ""
@@ -3145,12 +3206,8 @@ def agreed_job_price(narration: str, player_input: str = "") -> tuple[int | None
         span = match.group(1) or match.group(2) or ""
         if _echoes(span, own):
             continue
-        for found in _pay_you_re().finditer(span):
-            from app.prose_state import _match_value
-
-            # The sum in the engine's scale, whatever coin the world counts in.
-            value = currency.whole_legacy(_match_value(found))
-            if value and value not in offered:
+        for value in offered_pay_units(span):
+            if value not in offered:
                 offered.append(value)
     if len(offered) == 1:
         return offered[0], "giver_terms"
@@ -3209,8 +3266,10 @@ def settle_agreed_price(conn, *, narration: str, player_input: str = "", turn: i
     """
     from app import turn_ledger
 
-    amount, how = agreed_job_price(narration, player_input)
-    if not amount or amount > REWARD_GOLD_CAP:
+    units, how = agreed_job_units(narration, player_input)
+    cset = currency.current_set()
+    amount = currency.whole_legacy(currency.legacy_value(units, cset)) if units else 0
+    if not units or amount > REWARD_GOLD_CAP:
         return None
     jobs = _open_jobs(conn)
     touched = [q for q in jobs if str(q.get("code") or "") in (touched_codes or set())]
@@ -3225,17 +3284,19 @@ def settle_agreed_price(conn, *, narration: str, player_input: str = "", turn: i
     if advance_paid(job):
         # The pay was handed over up front; the terms do not owe it twice.
         return None
-    if int(job.get("reward_gold") or 0) == amount:
+    held_units = int(job.get("reward_units") or 0) or currency.from_legacy_gold(int(job.get("reward_gold") or 0), cset)
+    if held_units == units:
         return None
     # A day rate is recorded as the day's pay and said so: the job pays it
     # once the work is done; the rate stays readable for the next day's deal.
     daily = _per_day(player_input, amount) or _per_day(narration, amount)
-    promised = f"{currency.legacy_text(amount)} a day" if daily else currency.legacy_text(amount)
+    said = currency.format_amount(units, cset, "long")
+    promised = f"{said} a day" if daily else said
     description = re.sub(r"\s*Promised:.*$", "", str(job.get("description") or "")).strip()
     description = f"{description} Promised: {promised}".strip()
-    # The agreed sum is read in whole gold: the exact pay filed with the offer no longer holds.
-    conn.execute("UPDATE quests SET reward_gold = ?, reward_units = 0, description = ? WHERE id = ?",
-                 (amount, description[:800], int(job["id"])))
+    # The agreed sum, exact: "two coppers" is 2 copper, never rounded up to 1 gold (staged full3, magic T6).
+    conn.execute("UPDATE quests SET reward_gold = ?, reward_units = ?, description = ? WHERE id = ?",
+                 (amount, int(units), description[:800], int(job["id"])))
     from app.quests import mark_pay_owed
 
     mark_pay_owed(conn, int(job["id"]))
