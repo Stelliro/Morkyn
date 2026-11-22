@@ -759,8 +759,10 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
     last_held: dict[str, Any] | None = None
     # The sentences that end in "?": the clause split drops the mark, so a clause is a question by the sentence
     # it sits in ('"... and what does it pay?" I ask': staged-full7 2026-11-23, persist T5 read "pay" and bought
-    # the job's letters). A question commits to nothing.
-    questions = [(q.start(), q.end()) for q in re.finditer(r"[^.!?\n]*\?", text)]
+    # the job's letters). A question with no sum of the player's commits to nothing; one that states a sum ("Will you
+    # take 5 silver for it?") is a bid and is read as one (round 6's rule: asks a price AND states no sum, no buy).
+    questions = [(q.start(), q.end()) for q in re.finditer(r"[^.!?\n]*\?", text)
+                 if not amounts_in(q.group(0), cset)]
     for start, clause in _clauses(text):
         if _QUESTION_RE.search(clause) or any(a <= start < b for a, b in questions):
             previous = clause

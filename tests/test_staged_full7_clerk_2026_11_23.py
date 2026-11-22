@@ -153,6 +153,20 @@ class QQuestionsAndGiveMe(unittest.TestCase):
         out, _report = _requests(PERSIST_T5_LINE, [], Answers("Yes"), open_offers=offers)
         self.assertFalse([r for r in out if r["act"] in ("buy", "pay")], out)
 
+    def test_a_question_that_states_a_sum_is_a_bid_on_the_open_offer(self):
+        offers = [{"id": 3, "code": "T3", "kind": "buy", "status": "offered", "item_name": "coil of rope", "quantity": 1,
+                   "unit_price": 1000, "total_price": 1000, "asking_price": 1000, "seller_npc_id": 1, "seller_code": "A",
+                   "seller_name": "Wulfstan Trask"}]
+        for line, bid in (('"Will you take 5 silver for the coil of rope, @A?" I ask.', 500),
+                          ('"Would 2 copper do for the coil of rope, @A?"', 2)):
+            _out, report = _requests(line, [], Answers("Yes"), open_offers=offers)
+            self.assertEqual((report.get("answer") or {}).get("action"), "haggle", line)
+            self.assertEqual((report.get("answer") or {}).get("bid"), bid, line)
+
+    def test_a_question_with_a_sum_still_reads_the_pay_in_it(self):
+        out, _report = _requests('"I pay @A $300 for the coil of rope, is that fair?"', [], Answers("Yes"))
+        self.assertEqual([(r["act"], r["amount"]) for r in out], [("buy", 300)])
+
     def test_a_plain_pay_still_is(self):
         out, _report = _requests("I pay @A $300 for the coil of rope.", [], Answers("Yes"))
         self.assertEqual([(r["act"], r["amount"]) for r in out], [("buy", 300)])
