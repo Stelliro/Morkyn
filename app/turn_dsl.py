@@ -1948,6 +1948,22 @@ def _role_is_note(role: str) -> bool:
     return bool(text) and (bool(_NOTE_ROLE_RE.search(text)) or len(text.split()) > 6)
 
 
+def _trim_stray_brackets(text: str) -> str:
+    """A value without the op's own brackets around it: a bare "(" goes, "(lamplighter" and "Shop)" lose
+    the bracket with no partner in the value; "Old Tom (the ferryman)" and "[[L1]]" are kept whole."""
+    text = str(text or "").strip()
+    pairs = {"(": ")", "[": "]", "{": "}"}
+    changed = True
+    while text and changed:
+        changed = False
+        first, last = text[0], text[-1]
+        if first in pairs and pairs[first] not in text[1:]:
+            text, changed = text[1:].strip(), True
+        elif last in pairs.values() and next(o for o, c in pairs.items() if c == last) not in text[:-1]:
+            text, changed = text[:-1].strip(), True
+    return text
+
+
 def _classify_npc_args(args: list[str]) -> dict[str, str]:
     """
     Read NPC_NEW's bare arguments by what they are, not where they sit.
@@ -1966,7 +1982,13 @@ def _classify_npc_args(args: list[str]) -> dict[str, str]:
     # as its own argument ("neutral attitude" is the attitude).
     expanded: list[str] = []
     for raw in args:
-        text = str(raw or "")
+        # Brackets are the op's own punctuation, never part of a value: NPC_NEW
+        # Humphrey Tapley ("B", "lamplighter", "Gage's Shop") stored the role
+        # "( lamplighter Gage's Shop )" (staged full6, map T5). A bare bracket
+        # goes; one at a value's edge is trimmed.
+        text = _trim_stray_brackets(str(raw or ""))
+        if not text.strip():
+            continue
         head, comma, rest = text.partition(",")
         head_words = head.split()
         if comma and 1 <= len(head_words) <= 4 and all(re.fullmatch(r"[A-Z][\w'’-]*", w) for w in head_words):

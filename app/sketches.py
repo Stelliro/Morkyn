@@ -483,7 +483,11 @@ def _ref_columns(conn) -> list[tuple[str, str, bool]]:
     except Exception:
         return out
     for table in tables:
-        if table == "npcs" or table.startswith("sqlite_"):
+        # faded_people.npc_id is the record's own old id, not a live link: moved
+        # onto the merge's survivor, the record looked revived and was deleted,
+        # and the code the player was shown belonged to no one (staged full6,
+        # fighting T3: Theobald @C).
+        if table in {"npcs", "faded_people"} or table.startswith("sqlite_"):
             continue
         try:
             fks = {(str(f["from"])) for f in conn.execute(f"PRAGMA foreign_key_list({table})").fetchall()
@@ -590,6 +594,20 @@ def merge_into(conn, src: Any, dst: Any, turn: int, report: dict[str, Any] | Non
     )
     conn.execute("DELETE FROM npcs WHERE id = ?", (src_id,))
     src_name = str(src["name"] or "").strip()
+    # The name the player was shown survives the merge: a named person folded
+    # into a row still only "Merchant 1" gives that row their name (the label
+    # becomes an alias, as when a scene names a numbered figure). Theobald,
+    # named in the prose, became "Merchant 1" and then "Aubrey Draper" (staged
+    # full6, fighting T3-T4).
+    try:
+        from app import unnamed
+
+        if src_name and unnamed.still_numbered(dst) and not unnamed.still_numbered(src) and not _numbered_kind(src):
+            unnamed.give_name(conn, conn.execute("SELECT * FROM npcs WHERE id = ?", (dst_id,)).fetchone(), src_name)
+            turn_ledger.note("npc", "merge_kept_shown_name", name=src_name, label=str(dst["name"] or ""), code=dst_code)
+            dst = conn.execute("SELECT * FROM npcs WHERE id = ?", (dst_id,)).fetchone()
+    except Exception as exc:
+        turn_ledger.note("npc", "merge_name_unkept", name=src_name, error=f"{type(exc).__name__}: {exc}"[:160])
     if src_name and dst_code and src_name.lower() != str(dst["name"] or "").strip().lower():
         try:
             conn.execute("INSERT OR IGNORE INTO aliases (alias, entity_type, entity_code) VALUES (?, 'npc', ?)",
@@ -600,6 +618,64 @@ def merge_into(conn, src: Any, dst: Any, turn: int, report: dict[str, Any] | Non
         report["merged"].append({"from": src_name, "into": str(dst["name"] or "")})
         if src_code and dst_code:
             report["renames"][src_code] = dst_code
+
+
+def code_now(conn, code: str) -> str:
+    """The living code a shown code stands for: itself while a row holds it, else the row a merge folded it
+    into (followed through later merges), else ""."""
+    code = str(code or "").strip().upper()
+    seen: set[str] = set()
+    while code and code not in seen:
+        seen.add(code)
+        try:
+            if conn.execute("SELECT 1 FROM npcs WHERE UPPER(code) = ?", (code,)).fetchone() is not None:
+                return code
+            nxt = ""
+            for (record,) in conn.execute("SELECT record FROM faded_people ORDER BY id DESC").fetchall():
+                try:
+                    data = json.loads(record or "{}")
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(data, dict) and str(data.get("code") or "").strip().upper() == code \
+                        and str(data.get("_merged_into") or "").strip():
+                    nxt = str(data["_merged_into"]).strip().upper()
+                    break
+        except Exception:
+            return ""
+        code = nxt
+    return ""
+
+
+def merged_codes_in_line(conn, player_line: str) -> tuple[str, dict[str, str]]:
+    """The player's line with each typed @code that a merge folded into another row written as that row's code.
+
+    "I punch Theobald @C" after C was merged into A reached no one: C had no
+    row and no record to resolve through (staged full6, fighting T8-T9). Both
+    codes the player was shown mean the one person. Returns (line, {old: new}).
+    """
+    line = str(player_line or "")
+    renames: dict[str, str] = {}
+
+    def swap(match: re.Match[str]) -> str:
+        code = match.group(1).upper()
+        if code in renames:
+            return "@" + renames[code]
+        try:
+            held = conn.execute("SELECT 1 FROM npcs WHERE UPPER(code) = ?", (code,)).fetchone() is not None
+        except Exception:
+            held = True
+        if held:
+            return match.group(0)
+        now = code_now(conn, code)
+        if now and now != code:
+            renames[code] = now
+            return "@" + now
+        return match.group(0)
+
+    out = re.sub(r"@([A-Za-z]{1,3})(?![A-Za-z0-9_])", swap, line)
+    if renames:
+        turn_ledger.note("npc", "merged_code_typed", renames=renames)
+    return out, renames
 
 
 def _drop_clock(conn, npc_id: int) -> None:
@@ -661,12 +737,20 @@ def _faded(conn) -> list[dict[str, Any]]:
     except Exception:
         return out
     for entry in rows:
-        if conn.execute("SELECT 1 FROM npcs WHERE id = ?", (int(entry["npc_id"]),)).fetchone() is not None:
-            conn.execute("DELETE FROM faded_people WHERE id = ?", (int(entry["id"]),))
-            continue
         try:
             record = json.loads(entry["record"] or "{}")
         except Exception:
+            continue
+        # Back in the world only when a row has their id and their code: a new
+        # person can take a freed id (max id + 1), and that is not them.
+        live = conn.execute("SELECT code FROM npcs WHERE id = ?", (int(entry["npc_id"]),)).fetchone()
+        if live is not None and (
+            not isinstance(record, dict)
+            or str(live["code"] or "").strip().upper() == str(record.get("code") or "").strip().upper()
+        ):
+            if isinstance(record, dict) and record.get("_merged_into"):
+                continue  # a merge's record is kept: its code still points at the survivor (code_now)
+            conn.execute("DELETE FROM faded_people WHERE id = ?", (int(entry["id"]),))
             continue
         # A merged person's record is kept for audit and undo, not offered back.
         if isinstance(record, dict) and record.get("name") and not record.get("_merged_into"):
@@ -721,7 +805,25 @@ def revive_named_by_player(conn, player_line: str, turn: int = 0) -> list[str]:
     if not line.strip():
         return []
     revived: list[str] = []
-    for faded in _faded(conn):
+    faded_all = _faded(conn)
+    # A one-word name brings them back only where they were met, and only when
+    # no one living or faded shares it: "Are you Edwina?" to the fuller at the
+    # market rolled against the guard beside her, as Edwina had faded there
+    # (staged full6, relationships T9). Stell (2026-10-22): a faded person
+    # mentioned again by the same name comes back as themselves.
+    try:
+        here = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+        near_here = _places_near(conn, int((here[0] if here else 0) or 0))
+        living_firsts = {str(r[0] or "").split()[0].lower() for r in conn.execute(
+            "SELECT name FROM npcs WHERE COALESCE(died_turn, 0) = 0").fetchall() if str(r[0] or "").split()}
+    except Exception:
+        near_here, living_firsts = set(), set()
+    faded_firsts: dict[str, int] = {}
+    for other in faded_all:
+        first = (str(other.get("name") or "").split() or [""])[0].lower()
+        if first:
+            faded_firsts[first] = faded_firsts.get(first, 0) + 1
+    for faded in faded_all:
         entry = conn.execute("SELECT * FROM faded_people WHERE id = ?", (int(faded["_faded_id"]),)).fetchone()
         if entry is None:
             continue
@@ -737,6 +839,12 @@ def revive_named_by_player(conn, player_line: str, turn: int = 0) -> list[str]:
             code_free and " " in name
             and re.search(r"(?<![\w'])" + re.escape(name) + r"(?![\w'])", line, re.I) is not None
         )
+        first = (name.split() or [""])[0]
+        if not (by_code or by_name) and code_free and len(first) >= 3 and first.lower() not in TITLE_WORDS \
+                and int(record.get("location_id") or 0) in near_here and faded_firsts.get(first.lower()) == 1 \
+                and first.lower() not in living_firsts \
+                and re.search(r"(?<![\w'])" + re.escape(first) + r"(?![\w'])", line) is not None:
+            by_name = True
         if not (by_code or by_name):
             continue
         cols = [str(c["name"]) for c in conn.execute("PRAGMA table_info(npcs)").fetchall()]

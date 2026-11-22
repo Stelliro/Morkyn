@@ -22,7 +22,7 @@ not.
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Callable
 
 # Word classes, not phrasings: the words that thank, befriend or offer help.
 _GRATITUDE_RE = re.compile(r"\b(?:thank(?:s|ed|ing)?|grateful|gratitude|appreciate[sd]?)\b", re.I)
@@ -49,9 +49,60 @@ KINDS = {
     "gift": ("gift_npc", 60),
     "help": ("small_help_npc", 60),
     "word": ("kind_word_npc", 30),
+    # The mirror of a kind word: it stops lowering at -30 (the cap read downwards).
+    "rude": ("rude_word_npc", -30),
 }
-_RANK = {"gift": 3, "help": 2, "word": 1}
-_TRUST = {"gift": 2, "help": 2, "word": 1}
+_RANK = {"gift": 3, "help": 2, "word": 1, "rude": 1}
+_TRUST = {"gift": 2, "help": 2, "word": 1, "rude": -1}
+
+# What the player's words are like is one small ask, not a word list: "I admire
+# what you have built", an insult and "Forgive me ... sorry" all moved nothing
+# by the word classes above (staged full6, relationships T9-T12). With no model
+# (tests, a fallback turn) the word classes stand.
+PHASE = "kind_words"
+Ask = Callable[[str, str], str]
+_ASK_OVERRIDE: list[Ask | None] = [None]
+_TONE_SYSTEM = "Answer with one word: kind, rude or plain."
+
+
+def set_ask(ask: Ask | None) -> Ask | None:
+    """Use ``ask`` (system, user) -> reply for the tone question (None: the turn's model). Returns the previous."""
+    previous = _ASK_OVERRIDE[0]
+    _ASK_OVERRIDE[0] = ask
+    return previous
+
+
+def _model_ask(result: dict[str, Any]) -> Ask | None:
+    """The turn's own model, recorded on the turn's usage and trace; None for a turn no model wrote."""
+    if _ASK_OVERRIDE[0] is not None:
+        return _ASK_OVERRIDE[0]
+    trace = result.get("_model_trace")
+    usage = result.get("_model_usage")
+    if not isinstance(trace, list) or not any(isinstance(e, dict) and e.get("event") == "request" for e in trace):
+        return None
+    if not isinstance(usage, list):
+        usage = []
+        result["_model_usage"] = usage
+
+    def ask(system: str, user: str) -> str:
+        from app.llm import _chat_text
+
+        return _chat_text(system, user, timeout=45, usage=usage, phase=PHASE, max_tokens=4, trace=trace,
+                          temperature=0.0)
+
+    return ask
+
+
+def speech_of(player_input: str) -> str:
+    """The player's own quoted words, joined."""
+    return " ".join(m.group(0).strip("\"“”").strip() for m in _QUOTE_RE.finditer(str(player_input or ""))).strip()
+
+
+def tone(ask: Ask, speech: str, name: str) -> str:
+    """'kind', 'rude', 'plain', or '' when the answer is none of them."""
+    reply = ask(_TONE_SYSTEM, f'Someone says this to {name or "a person"}: "{speech}"\nIs it kind, rude or plain?')
+    word = (re.findall(r"[a-z]+", str(reply or "").lower()) or [""])[0]
+    return word if word in {"kind", "rude", "plain"} else ""
 
 
 def read(player_input: str, addressed: list[str], gifts: list[str] | None = None) -> dict[str, str]:
@@ -115,6 +166,26 @@ def record(conn, result: dict[str, Any], player_input: str, resolution: dict[str
     clerk = result.get("clerk_applied") if isinstance(result.get("clerk_applied"), dict) else {}
     addressed = list((resolution or {}).get("addressed") or []) if isinstance(resolution, dict) else []
     acts = read(player_input, addressed, list(clerk.get("gifts") or []))
+    targets = [str(c or "").strip().upper() for c in addressed if str(c or "").strip()]
+    speech = speech_of(player_input)
+    ask = _model_ask(result) if len(targets) == 1 and speech and acts.get(targets[0]) not in {"gift", "help"} \
+        and not _social_rolled(result)[0] and relationships_on else None
+    if ask is not None:
+        code = targets[0]
+        try:
+            row = conn.execute("SELECT name FROM npcs WHERE code = ?", (code,)).fetchone()
+            said = tone(ask, speech[:400], str(row["name"] or "") if row else "")
+        except Exception as exc:
+            said = ""
+            turn_ledger.note("npc", "kind_words_ask_failed", error=f"{type(exc).__name__}: {exc}"[:160])
+        turn_ledger.note("npc", "kind_words_read", code=code, tone=said or "unclear",
+                         word_classes=acts.get(code, ""))
+        if said == "kind":
+            acts[code] = "word"
+        elif said == "rude":
+            acts[code] = "rude"
+        elif said == "plain":
+            acts.pop(code, None)
     if not acts:
         return []
     if not relationships_on:
@@ -129,7 +200,7 @@ def record(conn, result: dict[str, Any], player_input: str, resolution: dict[str
         if code in struck or (result.get("_attack_attempted") and kind != "gift"):
             turn_ledger.note("npc", "kind_act_not_written", code=code, kind=kind, why="attack_this_turn")
             continue
-        if kind == "word" and social:
+        if kind in {"word", "rude"} and social:
             turn_ledger.note("npc", "kind_act_not_written", code=code, kind=kind, why="social_check_decided")
             continue
         if kind == "help" and failed:
@@ -142,7 +213,7 @@ def record(conn, result: dict[str, Any], player_input: str, resolution: dict[str
             continue
         event, cap = KINDS[kind]
         before = get_or_create_relationship(conn, int(row["id"]))
-        if int(before.get("affinity") or 0) >= cap:
+        if (int(before.get("affinity") or 0) <= cap) if cap < 0 else (int(before.get("affinity") or 0) >= cap):
             turn_ledger.note("npc", "kind_act_capped", code=code, kind=kind, affinity=int(before.get("affinity") or 0),
                              cap=cap)
             continue

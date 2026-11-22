@@ -1901,6 +1901,23 @@ def file_figures(conn, result: dict[str, Any], narration: str, location_id: int 
             # prose shows one of its kind here: that is them, here now, not a second "Cutpurse 1"
             # (full5 skills T13). The state follows the prose; nothing is minted.
             follower = _focus_row_elsewhere(conn, int(location_id), kind, focus)
+            # Only the prose from the player's leaving on shows who is with them
+            # at the new place (world.after_player_leaves, the rule the cast and
+            # the people met obey): "You say goodbye to Egbert [[A]]. The guard
+            # nods ... You walk south ... step inside" walked the guard into the
+            # shop, where he answered as its keeper (staged full6, map T3-T4).
+            if follower is not None:
+                try:
+                    from app.world import after_player_leaves
+
+                    after = mentions(after_player_leaves(narration), result.get("_figure_objects") or (),
+                                     _roster_names(conn))
+                    if not any(m["kind"] == kind for m in after):
+                        turn_ledger.note("npc", "focus_figure_left_behind", kind=kind,
+                                         code=str(follower["code"] or ""), name=str(follower["name"] or ""))
+                        follower = None
+                except Exception as exc:
+                    turn_ledger.note("npc", "focus_follow_read_failed", error=f"{type(exc).__name__}: {exc}"[:160])
             if follower is not None:
                 conn.execute("UPDATE npcs SET location_id = ? WHERE id = ?", (int(location_id), int(follower["id"])))
                 turn_ledger.note("npc", "focus_figure_followed_here", kind=kind, code=str(follower["code"] or ""),

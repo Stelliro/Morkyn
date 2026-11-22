@@ -2316,6 +2316,36 @@ def _names_unknown_person(src: str, pool: list[dict[str, Any]], ctx: dict[str, A
     return False
 
 
+def _topic_only_codes(line: str, pool: list[dict[str, Any]]) -> set[str]:
+    """Codes of people the line names only as a topic of the player's own quoted words (never said to)."""
+    try:
+        from app.conversation import _inside, _mentions, _quote_ranges, own_text
+    except Exception:
+        return set()
+    rows = []
+    for npc in pool:
+        code = str(npc.get("code") or "").strip().upper()
+        name = str(npc.get("name") or "").strip()
+        if code and name:
+            rows.append({"code": code, "name": name, "aliases": [], "role": str(npc.get("role") or ""),
+                         "pronouns": str(npc.get("pronouns") or "").lower()})
+    if not rows:
+        return set()
+    try:
+        found = _mentions(own_text(line), rows)
+    except Exception:
+        return set()
+    uses: dict[str, set[str]] = {}
+    quoted_topic: set[str] = set()
+    for m in found:
+        uses.setdefault(m["code"], set()).add(str(m.get("use") or ""))
+    quotes = _quote_ranges(own_text(line))
+    for m in found:
+        if m.get("use") == "topic" and _inside(m["start"], quotes) is not None:
+            quoted_topic.add(m["code"])
+    return {code for code, kinds in uses.items() if kinds == {"topic"} and code in quoted_topic}
+
+
 def _check_with_opposition(skill: str, text: str, context: dict[str, Any] | None, cased: str = "") -> dict[str, Any]:
     """One inferred check for ``skill``: the opposing NPC or foe the line names, and the tool."""
     opposition: dict[str, Any] = {}
@@ -2439,7 +2469,34 @@ def _check_with_opposition(skill: str, text: str, context: dict[str, Any] | None
         # opponent to a search or a craft ("kick back up to Bennet's boat"
         # rolled perception vs Bennet, 8B run 145 T24).
         contested = skill in _CONTESTED_SKILLS
-        for npc in ([] if (stranger_called or not contested) else pool[:12]):
+        # Who the check is against, in one order: a typed @code always wins,
+        # then the person the line names, then the person the engine decided the
+        # line is said to (conversation.resolve). "I say to Merchant 1 @A" rolled
+        # against Merchant 2 by the shared word "merchant" (staged full6, items T3).
+        tag_conv = ctx.get("conversation_turn") if isinstance(ctx.get("conversation_turn"), dict) else {}
+        if contested and str(tag_conv.get("rule") or "") == "tag":
+            tagged_codes = [str(c).upper() for c in tag_conv.get("addressed") or [] if c]
+            by_code_tag = {str(n.get("code") or "").upper(): n for n in pool if n.get("code")}
+            if tagged_codes and tagged_codes[0] in by_code_tag:
+                matched_npc = by_code_tag[tagged_codes[0]]
+                opposition = {
+                    "name": matched_npc.get("name"),
+                    "rank": matched_npc.get("rank"),
+                    "stats": matched_npc.get("stat_profile") or {},
+                    "defense": matched_npc.get("defense"),
+                    "attitude": matched_npc.get("attitude"),
+                    "presence": matched_npc.get("presence"),
+                    "power_rank": matched_npc.get("power_rank"),
+                }
+        # A name inside the player's quoted words that is not said to anyone is
+        # a topic, not the other side: '"Are you Edwina? Millicent speaks well of
+        # this market's folk."' rolled against Millicent (staged full6,
+        # relationships T9). conversation._mentions already tells address from
+        # topic for the talk target; the check reads the same.
+        topic_only = _topic_only_codes(src, pool)
+        for npc in ([] if (stranger_called or not contested or matched_npc) else pool[:12]):
+            if str(npc.get("code") or "").upper() in topic_only:
+                continue
             if left_at and _line_names_npc(named_text, npc) and not _line_names_npc(named_text[left_at.end():], npc):
                 continue
             if _line_names_npc(named_text, npc):

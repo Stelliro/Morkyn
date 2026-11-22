@@ -22428,6 +22428,82 @@ _GROUP_NAME_RE = re.compile(
 )
 
 
+def _figures_of_people_here(conn, text: str, unspoken: str, figures: list[str]) -> set[str]:
+    """The figure phrases that stand for someone already at the player's place.
+
+    By the engine's records, not a reading of the words: (1) a figure in
+    apposition to the name of someone here ("the market guard, Millicent
+    Sowerby" / "Millicent Sowerby, the market guard"); (2) a "the" figure whose
+    head noun is the job only one person here holds ("the guard"); (3) the one figure
+    of a scene whose sentence names no one here, when the person the player is
+    talking to (the conversation's target) is here, the prose never names them
+    outside speech, and the figure's sex does not contradict theirs: the one
+    who answers is the one the player addressed.
+    """
+    try:
+        prow = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+        here_id = int(prow[0] or 0) if prow else 0
+        rows = conn.execute(
+            "SELECT code, name, role, pronouns FROM npcs WHERE location_id = ? AND COALESCE(died_turn, 0) = 0",
+            (here_id,),
+        ).fetchall() if here_id else []
+    except Exception:
+        return set()
+    if not rows or not figures:
+        return set()
+    flat = re.sub(r"\s+", " ", text)
+    out: set[str] = set()
+
+    def forms(row: Any) -> list[str]:
+        name = str(row["name"] or "").strip()
+        first = (name.split() or [""])[0]
+        return [name] + ([first] if first != name and len(first) >= 3 else [])
+
+    heads: dict[str, list[Any]] = {}
+    for row in rows:
+        words = [w for w in re.findall(r"[a-z]+", str(row["role"] or "").lower()) if len(w) >= 4]
+        if words:
+            heads.setdefault(words[-1], []).append(row)
+    for hint in figures:
+        for row in rows:
+            for form in forms(row):
+                f, h = re.escape(form), re.escape(hint)
+                if re.search(rf"{h}\s*,\s*{f}(?![\w'])|(?<![\w']){f}\s*,\s*{h}", flat, re.I):
+                    out.add(hint)
+        head = (hint.lower().split() or [""])[-1]
+        # "the guard" refers back to the one guard here; "a guard" may be another.
+        if hint.lower().startswith("the ") and len(heads.get(head) or []) == 1:
+            out.add(hint)
+    rest = [h for h in figures if h not in out]
+    if len(rest) != 1:
+        return out
+    hint = rest[0]
+    sentence = _hint_sentence(text, hint)
+    if any(re.search(rf"(?<![\w']){re.escape(form)}(?![\w'])", venues.strip_speech(sentence)) for row in rows
+           for form in forms(row)):
+        return out
+    try:
+        from app import conversation
+
+        state = conversation.load_state(_settings(conn))
+    except Exception:
+        state = {}
+    target = [str(c).upper() for c in (state.get("target") or []) if c] if isinstance(state, dict) else []
+    by_code = {str(row["code"] or "").upper(): row for row in rows}
+    if len(target) != 1 or target[0] not in by_code:
+        return out
+    row = by_code[target[0]]
+    if any(re.search(rf"(?<![\w']){re.escape(form)}(?![\w'])", unspoken) for form in forms(row)):
+        return out  # shown by name as themselves: the figure is someone else
+    noun = (hint.split() or [""])[-1]
+    sex = "she" if _HINT_FEMALE_RE.fullmatch(noun) else "he" if _HINT_MALE_RE.fullmatch(noun) else ""
+    theirs = (str(row["pronouns"] or "").split("/") or [""])[0].strip().lower()
+    if sex and theirs in {"he", "she"} and sex != theirs:
+        return out
+    out.add(hint)
+    return out
+
+
 def _npcs_shown_in_prose(conn, npcs: list[dict[str, Any]], narration: str) -> list[dict[str, Any]]:
     """Keep a new person only if the prose shows them.
 
@@ -22628,6 +22704,16 @@ def _npcs_shown_in_prose(conn, npcs: list[dict[str, Any]], narration: str) -> li
     figures = [h for h in _figure_hints(unspoken, known_names)
                if h.split()[0].lower() in {"a", "an", "the"} and _figure_alias(h) not in taken
                and not _is_someone_heres_job(h) and not _figure_gone(unspoken, h)]
+    # A figure that is someone already here is no one new: an op name the prose
+    # never says does not take it (staged full6: "the market guard, Millicent
+    # Sowerby" was bound to NPC_NEW "Dunstan Pollard", redrawn "Edwina", at
+    # relationships T3; the woman at the counter the player had just addressed
+    # as @A was bound to "Aldric, Guild Master" at factions T11). With no figure
+    # left the unshown person is not filed (the note says so).
+    known_figures = _figures_of_people_here(conn, text, unspoken, figures)
+    if known_figures:
+        turn_ledger.note("npc", "figure_is_someone_here", figures=sorted(known_figures))
+        figures = [h for h in figures if h not in known_figures]
     free = list(figures)
     keep_ids = {id(npc) for npc in npcs if npc not in unshown}
     bound: dict[int, str] = {}
@@ -22729,6 +22815,9 @@ def _npcs_shown_in_prose(conn, npcs: list[dict[str, Any]], narration: str) -> li
     out: list[dict[str, Any]] = []
     for npc in npcs:
         if id(npc) not in keep_ids:
+            if npc in unshown:
+                turn_ledger.note("npc", "unshown_person_not_filed", name=str(npc.get("name") or ""),
+                                 role=str(npc.get("role") or ""))
             continue
         hint = bound.get(id(npc))
         if hint:
@@ -23390,6 +23479,51 @@ def _introduced_person_first(
     return None
 
 
+def _known_elsewhere_named(conn, narration: str, location_id: int) -> list[Any]:
+    """Living people on record at another place whom the prose names in full, outside speech and as present,
+    after the player's leaving (after_player_leaves): the rows a figure the scene shows may turn out to be.
+    A scene with no leaving brings no one: "a woman named Dr. Ames waves at you from the doorway of the
+    clinic" is someone seen at another place, not someone met on the way."""
+    after = after_player_leaves(narration)
+    if after == re.sub(r"\s+", " ", str(narration or "")):
+        return []
+    text = re.sub(r"\s*\[\[[A-Z0-9]+\]\]", "", after)
+    unspoken = _unspoken(text)
+    if not unspoken.strip():
+        return []
+    try:
+        rows = conn.execute(
+            "SELECT * FROM npcs WHERE COALESCE(location_id, 0) != ? AND COALESCE(died_turn, 0) = 0 "
+            "AND COALESCE(sketch_turn, 0) = 0", (int(location_id),)
+        ).fetchall()
+    except Exception:
+        return []
+    out = []
+    for row in rows:
+        name = str(row["name"] or "").strip()
+        if " " not in name:
+            continue  # a full name only: a lone first name is too easily someone else's
+        if _named_as_present(unspoken, rf"(?<![\w']){re.escape(name)}(?![\w'])"):
+            out.append(row)
+    return out
+
+
+def _bring_known_figure_here(conn, row: Any, location_id: int, hint: str) -> None:
+    """The figure the prose shows is this known person: their row is here now (nothing is minted)."""
+    was = int(conn.execute("SELECT location_id FROM npcs WHERE id = ?", (int(row["id"]),)).fetchone()[0] or 0)
+    if was == int(location_id):
+        return
+    try:
+        from app.interpreter import keep_for_rewind
+
+        keep_for_rewind(conn, _turn_value(conn), "npcs", int(row["id"]))
+    except Exception:
+        pass
+    conn.execute("UPDATE npcs SET location_id = ? WHERE id = ?", (int(location_id), int(row["id"])))
+    turn_ledger.note("npc", "figure_is_known_person_here_now", hint=hint, code=str(row["code"] or ""),
+                     name=str(row["name"] or ""), was=was, now=int(location_id))
+
+
 def _ensure_npcs_from_narration(
     conn,
     result: dict[str, Any],
@@ -23467,10 +23601,26 @@ def _ensure_npcs_from_narration(
         kept_hints: list[str] = []
         flat = re.sub(r"\s+", " ", re.sub(r"\s*\[\[[A-Z0-9]+\]\]", "", text)).strip()
         flat_sentences = _TITLED_SENTENCE_SPLIT_RE.split(flat)
+        # People on record at another place whom the prose names as present once
+        # the player is on their way: "a figure steps into view ... It's Humphrey
+        # Tapley [[B]]" filed a new "Figure 1" and left Humphrey in his shop
+        # (staged full6, map T6). A figure the scene then names as one of them
+        # is that person, and they are here now.
+        elsewhere_named = _known_elsewhere_named(conn, text, int(location_id))
         for h in hints:
             at = _sentence_index(text, h)
             if at >= 0 and at in seen_at:
                 continue
+            if elsewhere_named and at >= 0:
+                vague = h.lower().split()[-1] in _VAGUE_FIGURES
+                ahead = " ".join(flat_sentences[at:] if vague else flat_sentences[at:at + 3])
+                hint_at = ahead.find(h) if h in ahead else 0
+                who = [row for row in elsewhere_named
+                       if re.search(rf"(?<![\w']){re.escape(str(row['name']))}(?![\w'])", ahead[hint_at:])]
+                if len(who) == 1:
+                    _bring_known_figure_here(conn, who[0], int(location_id), h)
+                    seen_at.add(at)
+                    continue
             near = " ".join(flat_sentences[at:at + 2]) if at >= 0 else ""
             # A vague shape and the turn's one listed person named later in the
             # scene are the same (8B run 72, T9: "A figure, crouched low" then
@@ -32334,6 +32484,20 @@ def play_turn(
                 context = get_state(include_hidden=True)
         except Exception as exc:
             turn_ledger.note("npc", "faded_revive_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+        # A code the player was shown that a merge folded into another row means
+        # that row: everything below reads the line with the living code (staged
+        # full6, fighting T8-T9: "I punch Theobald @C" ran no attack).
+        try:
+            from app.sketches import merged_codes_in_line
+
+            with connect().closing() as c_merged:
+                typed, merged_renames = merged_codes_in_line(c_merged, player_input)
+            if merged_renames:
+                if journal_input is None:
+                    journal_input = player_input
+                player_input = typed
+        except Exception as exc:
+            turn_ledger.note("npc", "merged_code_read_failed", error=f"{type(exc).__name__}: {exc}"[:200])
     used_fallback = False
     fallback_reason = ""
     ability_use_pack: dict[str, Any] | None = None

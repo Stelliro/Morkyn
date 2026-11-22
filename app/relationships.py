@@ -203,4 +203,7 @@ RELATIONSHIP_EVENTS = {
     "kind_word_npc": {"affinity_delta": +3, "fear_delta": 0, "respect_delta": +1},
     "small_help_npc": {"affinity_delta": +6, "fear_delta": 0, "respect_delta": +3},
     "gift_npc": {"affinity_delta": +5, "fear_delta": 0, "respect_delta": +2},
+    # The mirror of a kind word: a rude one with no check (staged full6,
+    # relationships T10: an insult to Edwina wrote nothing).
+    "rude_word_npc": {"affinity_delta": -3, "fear_delta": 0, "respect_delta": -1},
 }
