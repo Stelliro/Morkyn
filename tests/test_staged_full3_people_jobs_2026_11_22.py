@@ -393,5 +393,51 @@ class SlotRestoresIntoANewDataDir(unittest.TestCase):
         self.assertEqual(after, before)
 
 
+FIGHT_T44_LINE = 'I keep my hands open and say to Agnes Joliffe @M, "I was wrong to strike you. I am sorry."'
+FIGHT_T44_PROSE = (
+    "“I was wrong to strike you. I am sorry,” you say. Agnes Joliffe [[M]] looks at you for a long moment. "
+    "Then, with an irritated huff, the merchant nods. \"Apology accepted,\" Agnes says shortly, still wary. \"But "
+    "that doesn't fix my goods.\"\n\n\"I'll pay you for them,\" Maren says. \"What are they worth?\""
+)
+FIGHT_T49_LINE = "I pick up a loaf from the baker's stall and put it in my pack without paying."
+
+
+class PlayerNameTagIsTheirVoice(unittest.TestCase):
+    """fighting T44: '"I'll pay you for them," Maren says' gave the player words; T49 the narrator paid for them."""
+
+    def test_name_tag_reads_as_you(self):
+        from app.narration_pipeline import player_name_tags_to_you
+
+        text, changed = player_name_tags_to_you(FIGHT_T44_PROSE, ["Maren Ostrel", "Maren"])
+        self.assertIn('"I\'ll pay you for them," you say.', text)
+        self.assertEqual(len(changed), 1)
+        self.assertIn('Agnes says shortly', text)
+
+    def test_the_invented_line_goes(self):
+        from app import llm
+
+        ctx = {"player": {"name": "Maren Ostrel"}, "current_location": {"npcs": [{"name": "Agnes Joliffe"}]}}
+        out = llm._drop_player_overreach({"narration": FIGHT_T44_PROSE}, FIGHT_T44_LINE, "t", [], context=ctx)
+        self.assertNotIn("I'll pay you for them", out["narration"])
+        self.assertIn("Apology accepted", out["narration"])
+
+    def test_a_name_someone_here_shares_is_left(self):
+        from app import llm
+
+        ctx = {"player": {"name": "Maren Ostrel"}, "current_location": {"npcs": [{"name": "Maren Hale"}]}}
+        self.assertEqual(llm._player_tag_names(ctx), ["Maren Ostrel"])
+
+    def test_without_paying_is_no_payment(self):
+        from app import llm
+
+        prose = ("The baker glances up as you approach her stall.\n\nYou hold up a silver coin instead, the only "
+                 "thing of value you have on you right now.\n\nYou tuck the bread into your pack, feeling it "
+                 "nestle next to your water skins and rations.")
+        _kept, gone = llm.drop_invented_player_acts_text(prose, FIGHT_T49_LINE)
+        self.assertTrue(any("silver coin" in g for g in gone), gone)
+        _kept, gone = llm.drop_invented_player_acts_text(prose, "I pay her a silver coin for the loaf.")
+        self.assertFalse(any("silver coin" in g for g in gone), gone)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2592,6 +2592,47 @@ def narrator_voice_to_second_person(text: str, player_input: str) -> tuple[str, 
     return "".join(paragraphs), changed
 
 
+_NAME_TAG_VERBS = {
+    "says": "say", "asks": "ask", "replies": "reply", "adds": "add", "offers": "offer", "answers": "answer",
+    "continues": "continue", "mutters": "mutter", "calls": "call", "insists": "insist", "promises": "promise",
+    "said": "said", "asked": "asked", "replied": "replied", "added": "added", "offered": "offered",
+    "answered": "answered", "continued": "continued", "muttered": "muttered", "called": "called",
+    "insisted": "insisted", "promised": "promised",
+}
+
+
+def player_name_tags_to_you(text: str, names: list[str]) -> tuple[str, list[str]]:
+    """A line tagged with the player's own name is tagged "you", so the speech drop can judge it.
+
+    staged full3, fighting T44: '"I'll pay you for them," Maren says. "What
+    are they worth?"' for a player named Maren who only apologised. The
+    narrator's third person hid the line from the "you say" reading, and the
+    player offered to pay in words they never typed. Only a speech tag right
+    after a closing quote, or a name opening a sentence that goes straight
+    into a quote; the caller leaves out a name someone in the scene shares.
+    """
+    names = sorted({n.strip() for n in names if len(str(n or "").strip()) >= 3}, key=len, reverse=True)
+    if not names:
+        return str(text or ""), []
+    alt = "|".join(re.escape(n) for n in names)
+    verbs = "|".join(_NAME_TAG_VERBS)
+    changed: list[str] = []
+    after = re.compile(rf"([\"”])(\s*,?\s*)(?:{alt})(?:\s*\[\[[A-Z][A-Z0-9]*\]\])?\s+({verbs})\b")
+    before = re.compile(rf"(^|(?<=[.!?]\s)|(?<=[.!?][\"”]\s)|(?<=\n))(?:{alt})(?:\s*\[\[[A-Z][A-Z0-9]*\]\])?\s+({verbs})\b(?=\s*[,:]?\s*[\"“])")
+
+    def _after(match: re.Match[str]) -> str:
+        changed.append(match.group(0))
+        return f"{match.group(1)}{match.group(2)}you {_NAME_TAG_VERBS[match.group(3)]}"
+
+    def _before(match: re.Match[str]) -> str:
+        changed.append(match.group(0))
+        return f"{match.group(1)}You {_NAME_TAG_VERBS[match.group(2)]}"
+
+    out = after.sub(_after, str(text or ""))
+    out = before.sub(_before, out)
+    return out, changed
+
+
 def _retold_quote(sentence: str, quotes: list[str], body: str) -> bool:
     """An unquoted "you" sentence that retells a typed line the prose already has the player say.
 

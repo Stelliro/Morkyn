@@ -14049,6 +14049,12 @@ _COIN_CLAUSE_RE = re.compile(
     r"\b(?:coins?|gold|silver|copper|money|payment|purse|credits?|crowns?|scrip|cash)\b", re.I
 )
 _INPUT_SPEND_RE = re.compile(r"\b(?:pay\w*|paid|buy\w*|bought|purchas\w*)\b", re.I)
+# A pay the line says it does not make: "without paying", "I don't pay", "instead of paying".
+_NO_PAY_RE = re.compile(
+    r"\b(?:without|not|never|no|instead\s+of|rather\s+than|refus\w*\s+to|don['’]t|won['’]t|didn['’]t)\s+"
+    r"(?:\w+\s+)?(?:pay\w*|paid|buy\w*|bought|purchas\w*)\b",
+    re.I,
+)
 # Movement the player did not state (playtest #76, T4: "as you make your way
 # to the general store" after "Use your lantern to peer into the shadows").
 _PLAYER_FOLLOW_RE = re.compile(
@@ -14568,8 +14574,13 @@ def _player_clause_family(rest: str, clause: str, own: str, player_input: str) -
     # and hand them over" is the payment the player offered, and the draft was
     # told to show it (trade_offer). Cutting it left "he takes the coins" with
     # no coins given.
+    # "without paying" is no spend: the narrator then had the player hold up a
+    # silver coin and pay for the loaf they took (staged full3, fighting T49).
+    paying = _NO_PAY_RE.sub(" ", own)
+    if _COIN_CLAUSE_RE.search(clause) and paying != own and not _INPUT_PAY_RE.search(paying):
+        return "payment"
     if _COIN_CLAUSE_RE.search(clause) and (
-        _INPUT_SPEND_RE.search(own) or (_INPUT_PAY_RE.search(own) and _COIN_CLAUSE_RE.search(own))
+        _INPUT_SPEND_RE.search(paying) or (_INPUT_PAY_RE.search(paying) and _COIN_CLAUSE_RE.search(paying))
     ):
         return ""
     m = _PLAYER_MANIPULATE_RE.match(rest)
@@ -16487,6 +16498,7 @@ def _drop_player_overreach(
     """
     turn = _drop_script_lines(turn, player_input, context, phase, trace)
     turn = _narrator_voice_to_second_person(turn, player_input, phase, trace)
+    turn = _player_name_tags_to_you(turn, player_input, context, phase, trace)
     turn = _end_silent_scene_before_player(turn, player_input, trace)
     cut_before = turn.get("_scene_cut") if isinstance(turn, dict) else None
     turn = _cut_scene_at_invented_request(turn, player_input, earlier=_earlier_lines(context))
@@ -16575,6 +16587,59 @@ def _narrator_voice_to_second_person(
         from app import turn_ledger
 
         turn_ledger.note("player_words", "narrator_voice_to_second_person", phase=phase, sentences=[s[:160] for s in changed[:6]])
+    return turn
+
+
+def _player_tag_names(context: dict[str, Any] | None) -> list[str]:
+    """The player's full and first name, less any name someone in the scene also goes by."""
+    ctx = context if isinstance(context, dict) else {}
+    player = ctx.get("player") if isinstance(ctx.get("player"), dict) else {}
+    full = str(player.get("name") or "").strip()
+    if not full:
+        return []
+    others: set[str] = set()
+    current = ctx.get("current_location") if isinstance(ctx.get("current_location"), dict) else {}
+    for loc in [current, *(ctx.get("locations") or [])]:
+        for npc in (loc.get("npcs") if isinstance(loc, dict) else None) or []:
+            name = str((npc or {}).get("name") or "").strip().lower() if isinstance(npc, dict) else ""
+            if name:
+                others.update({name, name.split()[0]})
+    names = [full, full.split()[0]]
+    return [n for n in names if n.lower() not in others]
+
+
+def _player_name_tags_to_you(
+    turn: dict[str, Any], player_input: str, context: dict[str, Any] | None, phase: str,
+    trace: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """A line tagged with the player's name reads as "you say", so the speech drop after it judges it."""
+    from app.narration_pipeline import player_name_tags_to_you
+
+    if not isinstance(turn, dict) or str(player_input or "").startswith("__"):
+        return turn
+    names = _player_tag_names(context)
+    if not names:
+        return turn
+    segments = turn.get("narration_segments")
+    changed: list[str] = []
+    if isinstance(segments, list) and segments and all(isinstance(seg, dict) for seg in segments):
+        new_segments = []
+        for seg in segments:
+            text, done = player_name_tags_to_you(str(seg.get("text") or ""), names)
+            changed.extend(done)
+            new_segments.append({**seg, "text": text})
+        if changed:
+            turn["narration_segments"] = new_segments
+            turn["narration"] = "\n\n".join(s["text"] for s in new_segments if str(s["text"]).strip())
+    else:
+        text, changed = player_name_tags_to_you(str(turn.get("narration") or ""), names)
+        if changed:
+            turn["narration"] = text
+    if changed:
+        _append_trace(trace, {"phase": phase, "event": "player_name_tag_to_you", "tags": [s[:120] for s in changed[:6]]})
+        from app import turn_ledger
+
+        turn_ledger.note("player_words", "player_name_tag_to_you", phase=phase, tags=[s[:120] for s in changed[:6]])
     return turn
 
 
