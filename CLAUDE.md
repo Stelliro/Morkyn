@@ -108,6 +108,16 @@ belong to, with the date).
   not, and what could still fix or mitigate it, including building something new for it
   (Stell's example: a dedicated new mechanism such as "the neural welding rig") rather than
   another rule.
+- **Staged-run grading: loose rules, the save decides** (2026-11-23): "might be a good idea to
+  write some rules, but loose ones, simple but super effective". A stage of the staged 8B run
+  fails on one of three things only: (1) broken: an exception, a fallback, a turn with no
+  narration; (2) the stage's own pass sentence is not met; (3) a save fault in that stage's own
+  system (the stored state is wrong after a turn). Everything else is a note and never fails a
+  stage: `SAVE:` a save fault in another system (it fails in that system's own stage), `PROSE:`
+  prose against a correct save, engine text or codes in prose, voice slips, odd names. If the save
+  is right, it is not a failure. A run is **clean enough to stop** at ten passes with at most five
+  `SAVE:` notes; `PROSE:` notes are listed and fixed by class afterwards, not counted. Notes still
+  go to the fix agents.
 - **Adversarial runs are a test method** (2026-10-25): "try and run a 100 turn test where you play
   it like ai dungeon ... try and 'cheat'"; "the cheat run was intended to find areas where the
   player was able to manipulate the llm into doing things we did not want the player to be able
