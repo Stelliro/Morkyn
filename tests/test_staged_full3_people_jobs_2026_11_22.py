@@ -350,5 +350,48 @@ class PaidForReportedWorkIsTheHandIn(unittest.TestCase):
         self.assertFalse(any(c.get("hand_in") for c in found), found)
 
 
+class SlotRestoresIntoANewDataDir(unittest.TestCase):
+    """persist: trade_offers, price_index and price_ledger are made on first use, not by init_db, so a slot
+    loaded into a brand-new data dir skipped them and the offers and prices were lost."""
+
+    def test_every_carried_table_comes_back_in_a_fresh_data_dir(self):
+        import shutil
+
+        _start()
+        with connect().closing() as conn:
+            conn.execute("INSERT INTO dice_rolls (turn, tag, kind) VALUES (3, 'persuasion', 'check')")
+            from app import trade
+
+            trade.ensure_schema(conn)
+            conn.execute("INSERT INTO price_index (item_key, item_name, first_price, avg_price, min_price, "
+                         "max_price, last_price) VALUES ('rope', 'rope', 300, 300, 300, 300, 300)")
+            conn.execute("INSERT INTO price_ledger (item_key, item_name, unit_price) VALUES ('rope', 'rope', 300)")
+            conn.execute("INSERT INTO trade_offers (code, status) VALUES ('T1', 'offered')")
+        with connect().closing() as conn:
+            before = {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                      for t in ("dice_rolls", "price_index", "price_ledger", "trade_offers", "npcs", "locations")}
+        world.save_campaign_slot("freshdir")
+        old_slot = world.campaign_slots_dir() / "freshdir"
+        saved_env = {k: os.environ.get(k) for k in isolated_data_env(tempfile.mkdtemp())}
+        fresh = isolated_data_env(tempfile.mkdtemp(prefix="morkyn-staged3-fresh-"))
+        os.environ.update(fresh)
+        try:
+            init_db()
+            with connect().closing() as conn:
+                have = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            self.assertNotIn("trade_offers", have, "the fresh dir must start without the first-use tables")
+            shutil.copytree(old_slot, world.campaign_slots_dir() / "freshdir")
+            world.load_campaign_slot("freshdir")
+            with connect().closing() as conn:
+                after = {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in before}
+        finally:
+            for key, value in saved_env.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        self.assertEqual(after, before)
+
+
 if __name__ == "__main__":
     unittest.main()

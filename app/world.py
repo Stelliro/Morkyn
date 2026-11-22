@@ -6776,6 +6776,16 @@ def _restore_world(data: dict[str, Any]) -> None:
 
     with connect().closing() as conn:
         conn.execute("PRAGMA foreign_keys = OFF")
+        # Tables made on first use (the Clerk's trade_offers, price_index,
+        # price_ledger) are not made by init_db: on a brand-new data dir the
+        # guard below skipped them and the slot's offers and prices were lost
+        # (staged full3, persist). Every carried table exists before the rows go in.
+        try:
+            from app import trade
+
+            trade.ensure_schema(conn)
+        except Exception as exc:
+            turn_ledger.note("save", "restore_schema_failed", error=f"{exc.__class__.__name__}: {exc}"[:200])
         try:
             for table in RESTORE_ORDER:
                 if not _replace_table(table):
