@@ -5556,7 +5556,7 @@ def _apply_scene_cast(conn, cast: Any, narration: str = "") -> None:
     except Exception:
         pass  # the scene merge below must still run
     try:
-        _cast_off_minor_faces(conn, cast)
+        _cast_off_minor_faces(conn, cast, narration)
     except Exception:
         pass
 
@@ -5601,7 +5601,7 @@ def _npc_code_for_name(conn, name: str) -> str:
     return str(rows[0]["code"] or "").upper()
 
 
-def _cast_off_minor_faces(conn, cast: dict[str, Any]) -> list[str]:
+def _cast_off_minor_faces(conn, cast: dict[str, Any], narration: str = "") -> list[str]:
     """CAST off takes a minor face out of the place (Saltmarrow #73, T26-T28).
 
     The GM cast Reinald, a stranger the engine had seeded at the fish market,
@@ -5636,6 +5636,19 @@ def _cast_off_minor_faces(conn, cast: dict[str, Any]) -> list[str]:
             continue
         if int(row["workplace_id"] or 0) == here_id:
             continue
+        # CAST off takes someone out of the scene; it moves them out of the
+        # place only when the story shows them gone (place_guard.allow_person;
+        # staged run 2026-11-23 full8, factions T13, persist T4).
+        from app import place_guard
+
+        name = str(row["name"] or "")
+        gone_shown = bool(narration) and any(
+            _figure_gone(narration, mark) for mark in (f"[[{code}]]", name) if mark.strip("[]")
+        )
+        # (No parent: the face becomes a nameless shell, out of the place's list, so the same gate.)
+        if not place_guard.allow_person(conn, int(row["id"]), parent or -1, "world._cast_off_minor_faces",
+                                        cause="story_shows_gone" if gone_shown else ""):
+            continue
         if parent:
             conn.execute("UPDATE npcs SET location_id = ? WHERE id = ?", (parent, int(row["id"])))
         else:
@@ -5661,6 +5674,35 @@ def after_player_leaves(narration: str) -> str:
             together = re.search(r"\b(?:follow\w*|with|alongside|beside|together|lead\w*|led|behind\s+you|at\s+your\s+side)\b",
                                  _unspoken(sentence), re.I)
             return " ".join(sentences[index if together else index + 1:])
+    return text
+
+
+def _walk_left_unmade(conn, movement_report: Any, player_input: str) -> bool:
+    """A travel turn the engine could not resolve, and the map will not walk either: the player is where the turn began.
+
+    The map walks an unresolved travel turn only by a heading in the player's
+    own words (tile_world.plan_story_walk), never inside a town on its grid.
+    """
+    if not isinstance(movement_report, dict) or str(movement_report.get("status") or "") != "unresolved":
+        return False
+    try:
+        from app.tile_world import continues_on, direction_in_text, own_words
+        from app.town_moves import story_walk_skips
+
+        if story_walk_skips(conn, movement_report, movement_report.get("town")):
+            return True
+        return not (direction_in_text(own_words(player_input)) or continues_on(player_input))
+    except Exception:
+        return False
+
+
+def prose_before_player_leaves(narration: str) -> str:
+    """The prose up to the sentence the player leaves in (the whole prose with no leaving); after_player_leaves' other half."""
+    text = re.sub(r"\s+", " ", str(narration or "")).strip()
+    sentences = re.split(r"(?<=[.!?])[\"”']?\s+", text)
+    for index, sentence in enumerate(sentences):
+        if _PLAYER_DEPARTS_RE.search(_unspoken(sentence)) and not _PERFECT_TENSE_RE.search(sentence):
+            return " ".join(sentences[:index])
     return text
 
 
@@ -7493,7 +7535,17 @@ def _place_write_gate(fn):
         player_input = kwargs.get("player_input", args[1] if len(args) > 1 else "")
         input_kind = kwargs.get("input_kind", args[4] if len(args) > 4 else "player")
         gated = str(input_kind or "player") == "player" and not str(player_input or "").lstrip().startswith("__")
-        with place_guard.turn_gate(gated):
+        start = 0
+        if gated:
+            # Where the player stood when the turn began: the people there stay
+            # there unless something shows them coming along (place_guard.allow_person).
+            try:
+                with connect().closing() as conn:
+                    row = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+                    start = int((row[0] if row else 0) or 0)
+            except Exception:
+                start = 0
+        with place_guard.turn_gate(gated, start=start):
             return fn(*args, **kwargs)
 
     return wrapper
@@ -24042,6 +24094,10 @@ def _bring_known_figure_here(conn, row: Any, location_id: int, hint: str) -> Non
     was = int(conn.execute("SELECT location_id FROM npcs WHERE id = ?", (int(row["id"]),)).fetchone()[0] or 0)
     if was == int(location_id):
         return
+    from app import place_guard
+
+    if not place_guard.allow_person(conn, int(row["id"]), int(location_id), "world._bring_known_figure_here"):
+        return
     try:
         from app.interpreter import keep_for_rewind
 
@@ -26249,8 +26305,42 @@ def _remember_walk_heading(conn, report: dict[str, Any]) -> None:
         _set_setting(conn, LAST_WALK_HEADING_KEY, heading)
 
 
+def _line_ties_town_walk(conn, player_input: str, movement_report: Any, dest: dict[str, Any] | None) -> bool:
+    """The player's own line is the cause of a walk toward the place the turn settled on.
+
+    A rule that read the line itself (a place it named, the way out, a follow)
+    is tied; any other rule (a [[code]] in an arrival sentence, a place the
+    draft filed) is tied only when the line names the place or the town it is
+    in. "I attack @C ... with everything I have left" read as travel on "left"
+    and the prose's "if you want to reach Stookworth [[L2]]" walked the marker
+    four tiles toward the town (staged run 2026-11-23 full8, magic T14; skills
+    T9 the same on "entering Stookworth [[L2]] city gates").
+    """
+    rule = str((movement_report or {}).get("rule") or "") if isinstance(movement_report, dict) else ""
+    if rule in _TIED_BY_RULE or rule in _LINE_TYPED_RULES:
+        return True
+    if not dest:
+        return False
+    line = _player_line(player_input)
+    names = [(str(dest.get("name") or ""), str(dest.get("code") or ""))]
+    try:
+        parent = int(dest.get("parent_id") or 0)
+        seen = 0
+        while parent and seen < 4:
+            row = _location_brief(conn, parent)
+            if not row:
+                break
+            names.append((row["name"], row["code"]))
+            parent = int(row.get("parent_id") or 0)
+            seen += 1
+    except Exception:
+        pass
+    return any(_place_named_in(line, name, code) for name, code in names if name)
+
+
 def _into_town_of_place(conn, chart: dict[str, Any], dest_id: int, start: tuple[int, int], *,
-                        typed: bool = True, origin: dict[str, Any] | None = None) -> dict[str, Any] | None:
+                        typed: bool = True, origin: dict[str, Any] | None = None,
+                        line_tied: bool = True) -> dict[str, Any] | None:
     """The marker follows a place change into a town (staged run 2026-11-22, map T13/T19, factions T17).
 
     When the turn's place is a town or a place in one, the marker goes onto
@@ -26282,6 +26372,14 @@ def _into_town_of_place(conn, chart: dict[str, Any], dest_id: int, start: tuple[
     blocked = _story_walk_exhausted(conn, chart)
     if blocked:
         return {"status": "exhausted", "steps_taken": 0, "reason": "too_exhausted", **blocked}
+    if not typed and distance > STEP_BUDGET and not line_tied:
+        # No cause on record for a walk toward this town: the line neither
+        # names it nor was read by a rule that ties it. The place goes back and
+        # the marker stays (the caller's own heading rules still read the line).
+        _undo_place_change(conn, origin, "town_not_in_line")
+        turn_ledger.note("movement", "walk_toward_town_untied", town=str(city.get("name") or ""), cells=distance)
+        return {"status": "untied", "steps_taken": 0, "reason": "town_not_in_line", "distance": distance,
+                "place_undone": "town_not_in_line"}
     if not typed and distance > STEP_BUDGET:
         report = walk_toward(chart, best[0], best[1], budget=STEP_BUDGET, save=False)
         if int(report.get("steps_taken") or 0):
@@ -26292,6 +26390,8 @@ def _into_town_of_place(conn, chart: dict[str, Any], dest_id: int, start: tuple[
                          steps=int(report.get("steps_taken") or 0))
         report["status"] = "walked" if int(report.get("steps_taken") or 0) else "blocked"
         report["reason"] = "toward_town"
+        report["place_undone"] = "town_not_reached"
+        report["toward"] = str(city.get("name") or "")
         report["distance"] = distance
         return report
     _set_marker(conn, chart, best[0], best[1])
@@ -26381,12 +26481,21 @@ def _apply_story_map_walk(
         # A typed code goes straight there (Stell, 2026-11-18); any other walk
         # toward a town arrives only when the turn's steps reach it.
         typed = str((movement_report or {}).get("rule") or "") == "player_code"
-        arrived = _into_town_of_place(conn, chart, int(dest["id"]), start, typed=typed, origin=origin)
+        arrived = _into_town_of_place(conn, chart, int(dest["id"]), start, typed=typed, origin=origin,
+                                      line_tied=_line_ties_town_walk(conn, player_input, movement_report, dest))
         if arrived is not None:
             if arrived.get("status") == "exhausted":
                 turn_ledger.note("movement", "story_walk_too_exhausted", reasons=arrived.get("reasons"))
                 _undo_place_change(conn, origin, "too_exhausted")
-            if arrived.get("status") != "far":
+                arrived["place_undone"] = "too_exhausted"
+            if arrived.get("status") == "untied":
+                # The place change came from the prose, the town is not reached
+                # and the line never points at it: the place went back, and the
+                # marker walks only by the line's own heading below (staged run
+                # 2026-11-23 full8, skills T9, magic T14).
+                dest = origin
+                moved_place = False
+            elif arrived.get("status") != "far":
                 return arrived
     walk_args = dict(
         player_input=player_input,
@@ -26413,9 +26522,12 @@ def _apply_story_map_walk(
         blocked = _story_walk_exhausted(conn, chart)
         if blocked:
             turn_ledger.note("movement", "story_walk_too_exhausted", reasons=blocked.get("reasons"))
+            undone = ""
             if moved_place and not _is_door(origin, dest):
                 _undo_place_change(conn, origin, "too_exhausted")
-            return {"status": "exhausted", "steps_taken": 0, "reason": "too_exhausted", **blocked}
+                undone = "too_exhausted"
+            return {"status": "exhausted", "steps_taken": 0, "reason": "too_exhausted", "place_undone": undone,
+                    **blocked}
     report = apply_story_map_walk(chart, save=False, **walk_args)
     if report.get("status") in {"walked", "blocked"}:
         _save_map_payload(chart, conn=conn)
@@ -30056,10 +30168,24 @@ def apply_turn(
                 and str(venues._field(seed_venue, "kind", "") or "")
                 and not int(venues._field(seed_venue, "keeper_npc_id", 0) or 0)
             )
+            # A walk the engine did not make (travel unresolved) leaves the
+            # player where the turn began, so the people the prose meets after
+            # the player leaves are on a road the save is not on: they are not
+            # filed here; the scene that meets them again files them where the
+            # player is then (staged run 2026-11-23 full8, factions T13).
+            seed_text = narration
+            if _walk_left_unmade(conn, movement_report, player_input):
+                seed_text = prose_before_player_leaves(narration)
+                if seed_text != re.sub(r"\s+", " ", str(narration or "")).strip():
+                    turn_ledger.note("npc", "met_after_unmade_walk_not_filed",
+                                     why="the walk was not made; people met after the player leaves are not here",
+                                     kept_chars=len(seed_text))
+                else:
+                    seed_text = narration
             seeded = _ensure_npcs_from_narration(
                 conn,
                 result,
-                narration,
+                seed_text,
                 loc_id_seed,
                 companions=seed_companions,
                 keeper_role=venues.keeper_role_for_kind(str(venues._field(seed_venue, "kind", "") or "")) if keeperless else "",
@@ -30073,7 +30199,7 @@ def apply_turn(
             try:
                 from app import unnamed
 
-                numbered_now = unnamed.file_figures(conn, result, narration, loc_id_seed, int(max_npc_before or 0),
+                numbered_now = unnamed.file_figures(conn, result, seed_text, loc_id_seed, int(max_npc_before or 0),
                                                     turn=turn, focus=turn_focus)
                 if numbered_now:
                     seeded = list(seeded or []) + numbered_now
@@ -30467,6 +30593,35 @@ def apply_turn(
                 )
             conn.execute(
                 "INSERT INTO journal (turn, kind, content) VALUES (?, ?, ?)", (turn, "system", where_line[:1400])
+            )
+        elif movement_report.get("status") in {"repaired", "model"} and str(
+            (map_report or {}).get("place_undone") or ""
+        ):
+            # The place change was taken back after the walk (too tired, the
+            # town not reached, the line never pointed there): the journal says
+            # the move was not made, not that the server made it (staged run
+            # 2026-11-23 full8, skills T19).
+            undone_why = {
+                "too_exhausted": "too exhausted to walk",
+                "town_not_reached": "the walk did not reach it this turn",
+                "town_not_in_line": "the player's line did not go there",
+            }.get(str(map_report.get("place_undone")), str(map_report.get("place_undone")))
+            here_row = conn.execute(
+                "SELECT COALESCE(l.name, '') FROM player p LEFT JOIN locations l ON l.id = p.current_location_id "
+                "WHERE p.id = 1"
+            ).fetchone()
+            conn.execute(
+                "INSERT INTO journal (turn, kind, content) VALUES (?, ?, ?)",
+                (
+                    turn,
+                    "system",
+                    (
+                        f"Move to {movement_report.get('destination') or '?'} ({movement_report.get('rule') or 'model'}) "
+                        f"not made: {undone_why}; the player stayed in {(here_row[0] if here_row else '') or 'the same place'}."
+                        + (f" The map token walked {int(map_report.get('steps_taken') or 0)} tiles toward "
+                           f"{map_report.get('toward')}." if int(map_report.get("steps_taken") or 0) and map_report.get("toward") else "")
+                    )[:1400],
+                ),
             )
         elif movement_report.get("status") == "repaired":
             conn.execute(
