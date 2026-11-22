@@ -269,6 +269,20 @@ class TheFightIsOnTheTaggedPerson(unittest.TestCase):
 
 
 class TheAskNamesThePerson(unittest.TestCase):
+    # These lines are attacks by grammar since full2 (attack_intent.own_blow_at: no ask is made). The ask's
+    # own naming is still what an unclear line gets, so the grammar is held off here to test it.
+    def setUp(self):
+        patcher = mock.patch.object(A, "own_blow_at", return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_the_lines_are_attacks_by_grammar_with_no_ask(self):
+        mock.patch.stopall()
+        for line in (FIGHT_T11, FIGHT_T12):
+            check, report = A.decide(line, _gate_t11(), None, _no_ask)
+            self.assertEqual(check["attack"]["code"], "B", line)
+            self.assertEqual(report["from"], "grammar")
+
     def _ask_that_needs_the_name(self, prompts: list[str]):
         """The recorded 8B behaviour: no to a line that shows "@B" while the question names someone."""
         def ask(phase, prompt, max_tokens):

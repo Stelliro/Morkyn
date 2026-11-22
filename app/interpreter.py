@@ -1385,6 +1385,48 @@ def _show_untargeted_attack(
     return text
 
 
+def show_spent_attack(
+    text: str,
+    turn_result: dict[str, Any] | None,
+    match: Matcher,
+    report: dict[str, Any],
+    records: dict[str, Any] | None = None,
+) -> str:
+    """The engine's line for an attack the body was too spent to make, where the draft shows blows landing.
+
+    full2 fighting T29: the spend refused the blow at zero energy and the
+    draft still had the tackle and "you land two solid blows". The attack
+    line's pattern: no roll was made, so the blow is a miss on the target; a
+    passage that shows it landing (attack_line.read: contradicted) gets the
+    engine's line after it, and the draft's words stay. A draft that shows no
+    blow, or shows the player failing, gets nothing. Noted in the ledger.
+    """
+    spent = (turn_result or {}).get("_spent_attack") if isinstance(turn_result, dict) else None
+    if not isinstance(spent, dict) or not str(spent.get("code") or "").strip():
+        return text
+    from app import attack_line
+
+    code = str(spent.get("code") or "").strip().upper()
+    row = next((p for p in (records or {}).get("people") or []
+                if isinstance(p, dict) and str(p.get("code") or "").strip().upper() == code), None)
+    if row is None:
+        row = {"code": code, "name": str(spent.get("name") or "")}
+    seen = attack_line.read(text, row, attack_line.MISS, match, records, 1, "")
+    # A passage that shows the blow landing (contradicted), or the player's attack passage with no
+    # outcome the reader can tie to the target ("you land two solid blows" on "C"): no blow was made.
+    shows_blow = seen.get("state") == "contradicted" or (seen.get("state") == "unshown" and seen.get("where") == "attack")
+    if not shows_blow or seen.get("after") is None:
+        _note("spent_attack_no_line", code=code, state=str(seen.get("state") or ""))
+        return text
+    name = called(row, prose=True)
+    beat = f"You are too spent to land a blow on {name} [[{code}]]." if name else f"You are too spent to land a blow on [[{code}]]."
+    text = attack_line.insert_after(text, seen["after"], beat)
+    _note("spent_attack_line_added", code=code, beat=beat, kept=[str(s)[:200] for s in seen.get("sentences") or []])
+    report.setdefault("attack_beats", []).append({"code": code, "outcome": "blocked", "beat": beat,
+                                                  "state": "contradicted", "aimed": True, "action": "inserted"})
+    return text
+
+
 # The name the first version had (#129: only a target the prose never names).
 show_unnamed_attacks = show_attacks
 
@@ -1420,6 +1462,7 @@ def run(text: str, records: dict[str, Any], ask: Ask, turn_result: dict[str, Any
         # The other way round: every rolled attack has the engine's result line
         # where the prose leaves it out or says otherwise (no ask: engine reads).
         text = show_attacks(text, turn_result, match, report, records, events)
+        text = show_spent_attack(text, turn_result, match, report, records)
         # The same for what the clerk settled or refused before the draft (docs/Clerk.md stage 3,
         # app/clerk_line.py): the engine's line where the prose leaves it out or says otherwise.
         if isinstance(records.get("clerk"), dict):
@@ -1683,6 +1726,17 @@ def apply_events(conn, turn: int, events: list[dict[str, Any]], turn_result: dic
             keep_for_rewind(conn, turn, table, int(row["id"]))
             if kind == KIND_DIED:
                 set_dead(conn, row, int(turn))
+                # A death the player's own blow this turn caused is the player's kill:
+                # witnesses and family hold it against them (health 0 alone does not).
+                combat = (turn_result or {}).get("_deterministic_combat") if isinstance(turn_result, dict) else None
+                applied = (combat or {}).get("applied") if isinstance(combat, dict) else None
+                if isinstance(applied, dict) and str(applied.get("code") or "").upper() == code.upper():
+                    try:
+                        from app.world import witnesses_of_player_kill
+
+                        witnesses_of_player_kill(conn, int(row["id"]), str(row["name"] or ""), int(turn))
+                    except Exception:
+                        pass
                 # The body lies where the prose leaves it (place_bodies): a row the
                 # roster kept at another place than the player's moves here only
                 # when the scene has the body with the player.

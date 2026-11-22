@@ -1926,6 +1926,9 @@ _OTHER_SUBJECT_CLAUSE_RE = re.compile(
     r"\b(?:while|whilst|as|until|when|and)\s+(?P<subj>(?:the\s+)?[a-z][\w'’-]*)\s+(?P<verb>[a-z]+s)\b[^.!?,;]*",
     re.I,
 )
+_CODED_SUBJECT_SENTENCE_RE = re.compile(
+    r"(?:(?<=^)|(?<=[.!?]\s)|(?<=[.!?]\s\s))\s*(?:@|\[\[)[A-Za-z]{1,2}\d*(?:\]\])?\s+[a-z]+s\b[^.!?]*[.!?]?",
+)
 _FIRST_PERSON_RE = re.compile(r"\b(?:i|we|i'll|i'm|i’ll|i’m)\b|\bhelp\s+(?:me|us)\b", re.I)
 _ASKED_OF_YOU_RE = re.compile(r"\b(?:can|could|would|will)\s+you\b[^.!?]*", re.I)
 _FOR_ME_CLAUSE_RE = re.compile(r"[^.!?,;]*\bfor\s+(?:me|us)\b[^.!?,;]*", re.I)
@@ -1963,6 +1966,10 @@ def _strip_others_acts(line: str, names: set[str]) -> str:
         return m.group(0)
 
     out = _OTHER_SUBJECT_CLAUSE_RE.sub(clause, line)
+    # A sentence whose subject is a person tagged by code is that person's act
+    # (full2 map T11: "@E blocks the track and reaches for my purse." rolled
+    # survival for the player). The player's own clauses never start with a code.
+    out = _CODED_SUBJECT_SENTENCE_RE.sub(" ", out)
     out = _ASKED_OF_YOU_RE.sub(" ", out)
     out = _FOR_ME_CLAUSE_RE.sub(lambda m: m.group(0) if _FIRST_PERSON_RE.search(m.group(0)) else " ", out)
     if names:
@@ -2679,12 +2686,26 @@ _PROSE_HURT_RE = re.compile(
 
 
 def prose_shows_hurt(narration: str, injury: dict[str, Any] | None) -> bool:
-    """True when the prose shows any hurt at all, or names the hurt limb (7B run 30, T10)."""
-    text = str(narration or "")
-    if _PROSE_HURT_RE.search(text):
-        return True
+    """True when the prose shows the player hurt at all, or names the hurt limb (7B run 30, T10).
+
+    The hurt is the player's: a narrated sentence (speech taken out) with a hurt
+    word or the limb in it that is about "you". full2 map T11: "He staggers back,
+    clutching his face and falling to one knee" (the foe) kept a -3 ribs and a
+    -6 leg on the player with nothing shown, 20 -> 9.
+    """
+    text = re.sub(r"[\"“][^\"“”]*[\"”]", " ", str(narration or ""))
     limb = str((injury or {}).get("limb") or "").strip()
-    return bool(limb) and bool(re.search(rf"\b{re.escape(limb)}\b", text, re.I))
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        if not _SECOND_PERSON_RE.search(sentence):
+            continue
+        if _PROSE_HURT_RE.search(sentence):
+            return True
+        if limb and re.search(rf"\b{re.escape(limb)}\b", sentence, re.I):
+            return True
+    return False
+
+
+_SECOND_PERSON_RE = re.compile(r"\b(?:you|your|yours|yourself)\b", re.I)
 
 
 def apply_check_to_turn(turn: dict[str, Any], check: dict[str, Any]) -> dict[str, Any]:

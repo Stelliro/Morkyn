@@ -1755,6 +1755,8 @@ _YOUR_WEAPON_RE = re.compile(
     re.I,
 )
 _WEAPON_STEMS = {"knives": "knife", "daggers": "dagger", "swords": "sword", "blades": "blade", "lanterns": "lantern"}
+# The edged things a "blade" can be (a small sorting family, not a catalogue of items).
+_EDGED_HELD_RE = r"\b(?:knife|knives|dagger|sword|axe|hatchet|machete|sabre|saber|cutlass|rapier|dirk|razor|sickle|scythe|cleaver|glaive|halberd)\b"
 _LIGHT_WORDS = ("lantern", "lamp", "torch")
 
 
@@ -1888,7 +1890,7 @@ def repair_unowned_weapon(text: str, owned: list[str], player_input: str = "") -
         w = _WITH_A_TOOL_RE.search(sentence) if re.match(r"\W*you\b", sentence, re.I) else None
         if w and not re.search(rf"\b{_WEAPON_STEMS.get(w.group('w').lower(), w.group('w').lower())}", have) and not (
             w.group("w").lower() in _LIGHT_WORDS and any(re.search(rf"\b{x}", have) for x in _LIGHT_WORDS)
-        ):
+        ) and not (w.group("w").lower() == "blade" and re.search(_EDGED_HELD_RE, have)):
             new = (sentence[: w.start()] + sentence[w.end():]).replace(" ,", ",")
             out = out[:start] + new + out[end:]
             fixes.append({"why": "unowned_tool_phrase", "weapon": w.group("w").lower(), "text": sentence[:160]})
@@ -1899,6 +1901,10 @@ def repair_unowned_weapon(text: str, owned: list[str], player_input: str = "") -
         word = m.group("w").lower()
         stem = _WEAPON_STEMS.get(word, word)
         if re.search(rf"\b{stem}", have):
+            continue
+        # "your blade" is the edged thing the player holds by any name: a belt knife's blade
+        # (full2 magic T12: the knife sentences were cut as an unowned blade).
+        if stem == "blade" and re.search(_EDGED_HELD_RE, have):
             continue
         # One light by any name: "your lamp" for the lantern the player carries.
         if word in _LIGHT_WORDS and any(re.search(rf"\b{w}", have) for w in _LIGHT_WORDS):

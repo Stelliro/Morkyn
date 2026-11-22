@@ -367,11 +367,19 @@ class AttackOnTheGhoul(unittest.TestCase):
                 return "Yes" if "kill the ghoul?" in prompt else "No"
             return "No"
 
+        # The line is an attack by grammar (2026-11-22): no ask is needed.
         check, report = attack_intent.decide("i shoot the ghoul", context, None, ask)
         self.assertIsNotNone(check, report)
         self.assertEqual(check["attack"]["code"], ghoul["code"])
         self.assertEqual(check["opposition"]["attitude"], "hostile")
-        self.assertTrue(prompts[0].startswith("The ghoul is here."), prompts[0])
+        # With grammar off, the ask still names the ghoul by its kind.
+        from unittest import mock
+
+        with mock.patch.object(attack_intent, "own_blow_at", return_value=False):
+            check, report = attack_intent.decide("i shoot the ghoul", context, None, ask)
+        self.assertIsNotNone(check, report)
+        self.assertEqual(check["attack"]["code"], ghoul["code"])
+        self.assertTrue(prompts and prompts[0].startswith("The ghoul is here."), prompts)
 
     def test_a_named_person_is_still_asked_by_name(self):
         from app.unnamed import ask_label

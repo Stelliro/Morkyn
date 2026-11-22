@@ -2719,14 +2719,46 @@ def _equipped_items_by_slot(inventory: list[dict[str, Any]]) -> dict[str, list[d
     return equipped
 
 
+_READIED_RE_TEMPLATE = (
+    r"\b(?:with|draw\w*|drew|wield\w*|ready\w*|brandish\w*|rais\w*|swing\w*|swung|hold\w*|held|grip\w*|unsheath\w*)"
+    r"\s+(?:(?:my|the|a|an|this|that|our)\s+)?(?:[\w'’-]+\s+){{0,2}}?{head}s?\b"
+)
+
+
+def _held_inventory(state: dict[str, Any]) -> list[dict[str, Any]]:
+    """What the player holds: the turn's inventory, else the save's rows (the prompt's copy can be trimmed to nothing).
+
+    full2 magic T12: the turn plan sent no inventory rows, so "I draw my belt knife ... attack @E with
+    the knife" resolved as unarmed for 1 damage while the Clerk had the belt knife I4 held.
+    """
+    inventory = [i for i in state.get("inventory") or [] if isinstance(i, dict)]
+    if inventory:
+        return inventory
+    try:
+        with connect().closing() as conn:
+            return rows_to_dicts(conn.execute("SELECT * FROM inventory WHERE quantity > 0 ORDER BY id").fetchall())
+    except Exception:
+        return []
+
+
 def _selected_attack_weapon(state: dict[str, Any], player_input: str, refs: dict[str, list[str]]) -> dict[str, Any] | None:
-    inventory = state.get("inventory") or []
+    inventory = _held_inventory(state)
     tokens = _tokens(player_input)
     if tokens & UNARMED_ATTACK_KEYWORDS:
         return None
     referenced_items = {code.upper() for code in refs.get("items", [])}
     for item in inventory:
         if str(item.get("code") or "").upper() in referenced_items:
+            return item
+    # A held thing the line readies or strikes with by its own head noun: "draw my belt knife",
+    # "attack @E with the knife" (full2 magic T12: resolved "unarmed" with the knife held).
+    line = _player_line(player_input)
+    for item in inventory:
+        words = re.findall(r"[a-z]+", str(item.get("name") or "").lower())
+        if not words:
+            continue
+        head = words[-1]
+        if len(head) >= 3 and re.search(_READIED_RE_TEMPLATE.format(head=re.escape(head)), line, re.I):
             return item
     equipped = _equipped_items_by_slot(inventory)
     for slot in ("MAIN", "OFF"):
@@ -7559,7 +7591,16 @@ def _turn_intent(player_input: str) -> tuple[str, list[str]]:
     # A blow is a narrated act, never a word inside the player's quotes:
     # '"Strike it, Mabel, and write the crab as my proof"' (a ledger entry)
     # resolved deterministic combat, unarmed vs Mabel (8B run 150, T21-T22).
-    combat_tokens = _intent_tokens(_THING_STRIKES_RE.sub(" ", _MOTION_NOT_COMBAT_RE.sub(" ", venues.strip_speech(player_input))))
+    # Only what the player does now fights (app/act_clauses): "... and stop fighting"
+    # opened a fight with no target (full2 factions T16).
+    combat_line = venues.strip_speech(player_input)
+    try:
+        from app.act_clauses import acts_now
+
+        combat_line = acts_now(combat_line)
+    except Exception:
+        pass
+    combat_tokens = _intent_tokens(_THING_STRIKES_RE.sub(" ", _MOTION_NOT_COMBAT_RE.sub(" ", combat_line)))
     scores: list[tuple[str, int]] = []
     lowered = str(player_input or "").lower()
     for intent, keywords in TURN_INTENT_KEYWORDS.items():
@@ -23627,7 +23668,11 @@ def _apply_deterministic_combat(conn, combat: dict[str, Any], turn: int) -> None
             reason=f"Player attacked {row['name']}",
             **RELATIONSHIP_EVENTS["attacked_npc"],
         )
-        if next_health <= 0:
+        if next_health <= 0 < current_health:
+            # Health 0 is down, not dead (the combat rules say so). Witnesses saw a
+            # beating; "Player killed X" and the family's revenge wait for the death
+            # on record (witnesses_of_player_kill, from the interpreter's DIED event).
+            # full2 carry-over: a knocked-out person (health 0, dead=0) was filed as killed.
             nearby_rows = conn.execute(
                 "SELECT id FROM npcs WHERE location_id = (SELECT location_id FROM npcs WHERE id = ?) AND id != ? LIMIT 6",
                 (npc_id, npc_id),
@@ -23636,23 +23681,48 @@ def _apply_deterministic_combat(conn, combat: dict[str, Any], turn: int) -> None
                 try:
                     update_relationship(
                         conn, int(nearby_row["id"]),
-                        reason=f"Player killed {row['name']} nearby",
-                        **RELATIONSHIP_EVENTS["killed_npc_friend"],
+                        reason=f"Player beat {row['name']} down nearby",
+                        **RELATIONSHIP_EVENTS["attacked_npc"],
                     )
                 except Exception:
                     pass
+    except Exception:
+        pass
 
-            # --- Family-tie resentment cascade ---
-            # Check npc_family_ties for relatives of the killed NPC.
-            # Surviving relatives get RESENTMENT feeling + REVENGE agenda seeded.
+
+def witnesses_of_player_kill(conn, npc_id: int, name: str, turn: int) -> None:
+    """The people at a dead person's place hold the player's kill against them, and the family's revenge is seeded.
+
+    Called when a death the player's blow caused is on record (dead = 1), not
+    when the blow only took health to 0.
+    """
+    if not _play_system_enabled(conn, "relationships_enabled", True):
+        return
+    try:
+        from app.relationships import update_relationship, RELATIONSHIP_EVENTS
+
+        nearby_rows = conn.execute(
+            "SELECT id FROM npcs WHERE location_id = (SELECT location_id FROM npcs WHERE id = ?) AND id != ? "
+            "AND COALESCE(died_turn, 0) = 0 LIMIT 6",
+            (npc_id, npc_id),
+        ).fetchall()
+        for nearby_row in nearby_rows:
             try:
-                from app.npc_psychology import on_npc_killed, init_psychology_tables
-
-                init_psychology_tables(conn)
-                on_npc_killed(conn, npc_id, turn)
+                update_relationship(
+                    conn, int(nearby_row["id"]),
+                    reason=f"Player killed {name} nearby",
+                    **RELATIONSHIP_EVENTS["killed_npc_friend"],
+                )
             except Exception:
                 pass
-            # ----------------------------------------
+        # Family-tie resentment cascade: surviving relatives get RESENTMENT and a REVENGE agenda.
+        try:
+            from app.npc_psychology import on_npc_killed, init_psychology_tables
+
+            init_psychology_tables(conn)
+            on_npc_killed(conn, npc_id, turn)
+        except Exception:
+            pass
     except Exception:
         pass
 
@@ -28372,6 +28442,7 @@ def apply_turn(
                     narration=narration,
                     combat=result.get("_deterministic_combat") or {},
                     moved=left_the_place,
+                    attempted=bool(result.get("_attack_attempted")),
                 )
             except Exception:
                 pass
@@ -29559,6 +29630,17 @@ def _action_cost_kind(player_line: str, context: dict[str, Any], ability: dict[s
     # neither recovered anything).
     if words in {"rest", "wait", "sleep", "meditate"} and intent != "combat":
         return words
+    # The player's own blow at someone is a fight, whatever words carry it: "throw a hard right
+    # hook at Elsabet @A", "drive my knee into their ribs" and "hit @C again" were charged as
+    # general work and landed at 0 energy while "punch" lines were blocked (full2 fighting).
+    # The same grammar the attack reader uses (attack_intent.own_blow_objects).
+    try:
+        from app.attack_intent import own_blow_at_someone
+
+        if own_blow_at_someone(line):
+            return "combat"
+    except Exception:
+        pass
     kind = _INTENT_COST_KIND.get(intent, "general")
     conv = context.get("conversation_turn") if isinstance(context.get("conversation_turn"), dict) else {}
     # Said in this line, by the same gate _planned_intent uses: a listener
@@ -30769,12 +30851,96 @@ def _combat_off_unmade_blow(mechanics_context: Any, report: dict[str, Any] | Non
         )
         if told_no and not rolled_on and not report.get("target"):
             why = "asked_no_attack"
+    elif isinstance(report, dict) and "attack_roll" in report and not report.get("target") \
+            and not report.get("attack_roll") and not _encounter_active():
+        # No fight is on and the attack reader found no blow of the player's: the keyword reader's
+        # fight block opens none (full2 magic T2: "cast Ember Spark ... to light a dry twig, and
+        # show @A" scored "cast", and Beatrix became a foe in combat positioning).
+        from app.attack_intent import ATTACK_SKILLS
+
+        checks = mechanics_context.get("resolved_checks") if isinstance(mechanics_context.get("resolved_checks"), list) else []
+        rolled = any(
+            isinstance(c, dict) and c.get("natural") is not None
+            and str(((c.get("skill") or {}) if isinstance(c.get("skill"), dict) else {}).get("code") or c.get("skill_code") or "")
+            in ATTACK_SKILLS
+            for c in checks
+        )
+        if not rolled:
+            why = "no_attack_found"
     if not why:
         return None
     out = dict(mechanics_context)
     out["combat"] = {"status": "not_combat", "action_kind": "not_combat"}
     turn_ledger.note("check", "combat_off_unmade_blow", why=why, code=code, was=status)
     return out
+
+
+def _own_blow_in_line(player_input: str) -> bool:
+    """The player's own line strikes someone by grammar (attack_intent.own_blow_at_someone)."""
+    try:
+        from app.attack_intent import own_blow_at_someone
+
+        return own_blow_at_someone(_player_line(player_input))
+    except Exception:
+        return False
+
+
+def _encounter_active() -> bool:
+    """Whether a fight is on (the encounter board)."""
+    try:
+        from app.encounter_board import load_encounter
+
+        with connect().closing() as conn:
+            board = load_encounter(conn)
+        return bool(isinstance(board, dict) and board.get("active"))
+    except Exception:
+        return False
+
+
+def _attack_spend_gate(pack: Any, report: dict[str, Any] | None, options: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The action spend refused for a found attack the body cannot make, or None (one decision for every blow).
+
+    The spend's kind is read from the line's words before the attack reader runs, and only a fight,
+    hard work, training or a journey is refused at zero energy: "throw a hard right hook at @C",
+    "drive my knee into their ribs" and "hit @C again" were charged as general work and resolved
+    blows at 0 energy, while "punch" lines were blocked (full2 fighting). Here every attack the reader
+    found is held to the fight's rule on the resources the turn started with: at zero energy, or
+    short of a fight's energy, it is blocked like any fight. Noted ``attack_blocked_for_energy``.
+    The numbers are not changed.
+    """
+    if not isinstance(pack, dict) or pack.get("blocked") or pack.get("skipped"):
+        return None
+    if str(pack.get("kind") or "") == "combat" or not (report or {}).get("target"):
+        return None
+    from app.player_resources import action_resource_delta, can_afford_energy, collapse_state, resource_settings
+
+    cfg = resource_settings(options)
+    if not cfg.get("action_energy_enabled"):
+        return None
+    before = pack.get("before") if isinstance(pack.get("before"), dict) else {}
+    if not before:
+        return None
+    col = collapse_state(before)
+    reasons: list[str] = []
+    if cfg.get("zero_energy_blocks_physical") and col.get("blocks_physical"):
+        reasons = ["zero_energy", "needs_rest"]
+    else:
+        delta = action_resource_delta(
+            kind="combat", minutes=6,
+            fatigue=int(before.get("fatigue") or 0), max_fatigue=int(before.get("max_fatigue") or 20),
+            drain_scale=float(cfg.get("drain_scale") or 1.0),
+            collapse_mult=float(col.get("action_cost_mult") or 1.0) if cfg.get("collapse_at_full_fatigue") else 1.0,
+        )
+        afford = can_afford_energy(before, int(delta.get("energy") or 0), hard_block=True)
+        if not afford.get("ok"):
+            reasons = list(afford.get("reasons") or ["insufficient_energy"])
+    if not reasons:
+        return None
+    target = (report or {}).get("target") or {}
+    turn_ledger.note("resources", "attack_blocked_for_energy", code=str(target.get("code") or ""),
+                     charged_as=str(pack.get("kind") or ""), reasons=reasons,
+                     energy=int(before.get("energy") or 0))
+    return {**pack, "ok": False, "blocked": True, "reasons": reasons, "kind": "combat", "attack_gate": True}
 
 
 def _attack_creature_minter(context: dict[str, Any], trace: list[dict[str, Any]], usage: list[dict[str, Any]],
@@ -31432,6 +31598,28 @@ def play_turn(
                     if isinstance(item, dict) and item.get("act") and not item.get("difficulty"):
                         # The mark is the job's: an easy job is an easy roll.
                         item["difficulty"] = QUEST_CHECK_DIFFICULTY.get(str(quest_match.get("difficulty") or ""), None)
+            # A found attack is held to the fight's energy rule whatever the line was charged as
+            # (one decision for every blow; _attack_spend_gate).
+            try:
+                gated = _attack_spend_gate(action_spend_pack, turn_attack_report, opts if isinstance(opts, dict) else {})
+            except Exception as exc:
+                turn_ledger.note("resources", "attack_spend_gate_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+                gated = None
+            if gated is not None:
+                action_spend_pack = gated
+                mechanics_context = dict(context.get("mechanics_context") or {})
+                spend_view = dict(mechanics_context.get("action_spend") or {})
+                spend_view.update({"ok": False, "blocked": True, "kind": "combat", "reasons": gated["reasons"]})
+                mechanics_context["action_spend"] = spend_view
+                context["mechanics_context"] = mechanics_context
+                model_input = (
+                    model_input
+                    + "\n\n__action_blocked__: reasons="
+                    + ",".join(gated["reasons"])
+                    + ". Player is too exhausted for this physical action. "
+                    "Narrate failure or forced rest — do not complete the full physical feat. "
+                    "Suggest wait/meditate/sleep."
+                )
             # An act the body cannot do this turn is not attempted, so it rolls
             # nothing (Saltmarrow #119, T34: blocked at zero energy, the climb
             # still rolled a natural 1 and left a lasting injury). What the
@@ -31974,6 +32162,17 @@ def play_turn(
         result["_model_trace"] = pre_trace + list(result.get("_model_trace") or [])
 
     result["_deterministic_combat"] = mechanics_context.get("combat") or {}
+    # The player tried to strike this turn (found, rolled, or struck by grammar), made or not: the fight
+    # is not quiet (encounter_board.merge_encounter; full2 fighting, blocked blows closed the fight).
+    attack_target_found = (turn_attack_report or {}).get("target") if isinstance(turn_attack_report, dict) else None
+    result["_attack_attempted"] = bool(
+        attack_target_found or (turn_attack_report or {}).get("attack_roll")
+        or (input_kind == "player" and _own_blow_in_line(player_input))
+    )
+    if isinstance(attack_target_found, dict) and (action_spend_pack or {}).get("blocked"):
+        # Too spent to strike: interpreter.show_spent_attack holds the prose to it.
+        result["_spent_attack"] = {"code": str(attack_target_found.get("code") or ""),
+                                   "name": str(attack_target_found.get("name") or "")}
     # "$69420" in the draft is base units; every reader below and the player
     # read it as the world's coins (m1).
     try:

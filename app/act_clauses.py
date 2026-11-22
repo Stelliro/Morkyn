@@ -117,6 +117,15 @@ _GERUND_COMPLEMENT_RE = re.compile(
     re.I,
 )
 
+# An act the player stops is no act now: "I sheathe my knife ... stop fighting"
+# rolled an attack and charged a fight (full2 factions T16). The verb of ceasing
+# and the gerund it takes go; the rest of the clause (the sheathing) stays.
+_CEASE_RE = re.compile(
+    r"\b(?:stop|stops|stopped|stopping|cease|ceases|ceased|quit|quits|break\s+off|breaks\s+off|"
+    r"give\s+up|gives\s+up|leave\s+off|no\s+more)\s+(?:all\s+(?:the\s+)?|the\s+|this\s+|our\s+|my\s+)?[\w'’-]+ing\b",
+    re.I,
+)
+
 NOW = "now"
 SOFT_FUTURE = "soft_future"
 
@@ -306,6 +315,8 @@ def acts_now(
     for m in _MENTAL_RE.finditer(masked_out):
         spans.append((m.start(), m.end()))
     for m in _GERUND_COMPLEMENT_RE.finditer(masked_out):
+        spans.append((m.start(), m.end()))
+    for m in _CEASE_RE.finditer(masked_out):
         spans.append((m.start(), m.end()))
     spans.extend(_negated_spans(masked_out))
     chars = list(out)

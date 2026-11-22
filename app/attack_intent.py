@@ -454,6 +454,146 @@ def others_act_on_player(line: str) -> bool:
     return False
 
 
+# ---------------------------------------------------------------------------
+# The player's own blow, by grammar (full2 fighting T10/T11/T39)
+# ---------------------------------------------------------------------------
+#
+# "I punch Elsabet @A in the stomach" was asked about and the ask said "No.":
+# a plain attack line went unmade. A clause whose subject is the player ("I",
+# "we", or a clause that goes on from one with no subject of its own) and whose
+# verb is a strike, with the person as the verb's object, is an attack by its
+# grammar; no ask is needed. Two forms: a strike verb ("punch @A", "kick @D in
+# the knee", "hit him again") and a strike noun the player sends at someone
+# ("throw a hard right hook at Elsabet", "drive my knee into their ribs"). The
+# word lists are the strike verbs and the strike nouns (a small sorting family,
+# not a catalogue); a line that fits neither is left to the asks.
+_STRIKE_VERBS = (
+    r"(?:hit|hits|hitting|strike|strikes|striking|struck|punch|punches|punched|punching|kick|kicks|kicked|kicking|"
+    r"stab|stabs|stabbed|stabbing|slash|slashes|slashed|slashing|smash|smashes|smashed|smashing|bash|bashes|bashed|"
+    r"bashing|slap|slaps|slapped|slapping|headbutt|headbutts|headbutted|headbutting|elbow|elbows|elbowed|elbowing|"
+    r"knee|knees|kneed|kneeing|shoot|shoots|shot|shooting|attack|attacks|attacked|attacking|tackle|tackles|tackled|"
+    r"tackling|club|clubs|clubbed|clubbing|swing|swings|swung|swinging|lunge|lunges|lunged|lunging|thrust|thrusts|"
+    r"thrusting|cut|cuts|cutting|batter|batters|battered|battering)"
+)
+_STRIKE_NOUNS = r"(?:punch|hook|jab|uppercut|kick|blow|strike|fist|fists|elbow|knee|headbutt|slap|cross|haymaker|swing|cut)"
+_SEND_VERBS = r"(?:throw|throws|threw|throwing|land|lands|landed|landing|deliver|delivers|delivered|delivering|drive|drives|drove|driving|slam|slams|slammed|slamming|aim|aims|aimed|aiming|plant|plants|planted|planting|bring|brings|brought|bringing|ram|rams|rammed|ramming|sink|sinks|sank|sinking)"
+_BLOW_PREP = r"(?:at|into|on|onto|to|against|across|in|upon|toward|towards)"
+_ADVERB = r"(?:[a-z]+ly|again|once|twice|hard|fast|then|now|back|just|also|quickly)"
+_OWN_STRIKE_RE = re.compile(
+    rf"^(?:{_ADVERB}\s+){{0,2}}(?:{_STRIKE_VERBS})\b(?:\s+(?:out|wildly|hard))?(?:\s+{_BLOW_PREP})?\s+(?P<obj>.+)$",
+    re.I,
+)
+_OWN_SEND_RE = re.compile(
+    rf"^(?:{_ADVERB}\s+){{0,2}}{_SEND_VERBS}\s+(?:(?:a|an|another|my|our|one|the|his|her)\s+)?(?:[\w'’-]+\s+){{0,3}}?"
+    rf"{_STRIKE_NOUNS}\s+(?:{_ADVERB}\s+)?{_BLOW_PREP}\s+(?P<obj>.+)$",
+    re.I,
+)
+# A strike verb that says no blow: "strike a deal", "hit the road", "cut the rope".
+# A fight roll the trigger tables read that the player's own attack takes the place of: one roll decides
+# an attack (#129). "defense" too: full2 skills T15 rolled it from the bandit's "blocks the road".
+_REPLACED_BY_ATTACK = frozenset({"melee", "ranged", "defense", "tactics", "weapon_art"})
+_NOT_A_BLOW_HEAD = frozenset({"a", "an", "the", "some", "my", "our", "it", "this", "that", "up", "out", "off", "down"})
+_PERSON_POSSESSIVES = frozenset({"his", "her", "their", "him", "them"})
+
+
+def _own_clauses(line: str) -> list[str]:
+    """The clauses of the player's own narration done now, each with its subject taken off ("punch @A in the stomach").
+
+    Speech, plans, denials and stopped acts are out first (app/act_clauses).
+    A clause with "I" / "we" as its subject is the player's; a clause with no
+    subject of its own goes on from the one before ("I grab @B and drive my
+    knee into their ribs"); a clause opening on anyone else is not the player's.
+    """
+    from app.interpreter import plain
+
+    text = re.sub(r"\"[^\"]*\"|“[^”]*”", " ", str(line or ""))
+    try:
+        from app.act_clauses import acts_now
+
+        text = acts_now(text)
+    except Exception:
+        pass
+    text = plain(text)
+    out: list[str] = []
+    for sentence in re.split(r"[.;!?\n]", text):
+        owner = None
+        for raw in _LINE_CLAUSE_RE.split(sentence):
+            clause = " ".join(str(raw or "").split())
+            if not clause:
+                continue
+            words = clause.split()
+            first = words[0].lower().strip("\"'")
+            if first in {"i", "we"}:
+                owner = True
+                out.append(" ".join(words[1:]))
+            elif first in {"he", "she", "they", "it", "you", "the", "a", "an", "his", "her", "their"} or \
+                    first.startswith("@") or words[0][:1].isupper():
+                owner = False
+            elif owner:
+                out.append(clause)
+    return out
+
+
+def _object_is(obj: str, person: dict[str, Any], people: list[dict[str, Any]] | None, line: str) -> bool:
+    """The blow's object (the words after its verb) opens on this person: code, name, or a pronoun that can only be them."""
+    words = obj.split()
+    if not words:
+        return False
+    head = re.sub(r"['’]s$", "", words[0].lower().strip(".,;:!?\"'"))
+    code = str(person.get("code") or "").strip().upper()
+    if code and re.match(rf"^@{re.escape(code)}(?![\w])", words[0], re.I):
+        return True
+    if head not in _NOT_A_BLOW_HEAD and line_names_person(" ".join(words[:2]), person):
+        return True
+    if head in {"the", "that", "this"}:
+        # "punch the bandit": the kind or job of the one person here it is a word for.
+        nouns = object_nouns(" ".join(words[:5]))
+        noun = nouns[0] if nouns else ""
+        if not noun:
+            return False
+        if noun in _words_for(person) or noun in _kinds_of(person) or noun in _role_words(person)[1]:
+            others = [p for p in people or [] if isinstance(p, dict)
+                      and str(p.get("code") or "").upper() != code
+                      and (noun in _kinds_of(p) or noun in _role_words(p)[1])]
+            return not others
+        return False
+    if head in _PERSON_POSSESSIVES:
+        living = [p for p in people or [] if isinstance(p, dict)]
+        named = [p for p in living if line_names_person(line, p)]
+        if named:
+            return len(named) == 1 and str(named[0].get("code") or "").upper() == code
+        return len(living) == 1 and str(living[0].get("code") or "").upper() == code
+    return False
+
+
+def own_blow_objects(line: str) -> list[str]:
+    """The object of each blow the player's own clauses make now, by grammar (strike verb or strike noun sent at)."""
+    found: list[str] = []
+    for clause in _own_clauses(line):
+        m = _OWN_SEND_RE.match(clause) or _OWN_STRIKE_RE.match(clause)
+        if m:
+            found.append(m.group("obj").strip())
+    return found
+
+
+def own_blow_at_someone(line: str) -> bool:
+    """The player's own clause strikes someone by grammar: the blow's object opens on a code, a person pronoun or a
+    name ("throw a hard right hook at Elsabet @A", "drive my knee into their ribs"). The spend reads it (a fight)."""
+    for obj in own_blow_objects(line):
+        first = obj.split()[0] if obj.split() else ""
+        low = first.lower().strip(".,;:!?\"'")
+        if first.startswith("@") or low in _PERSON_POSSESSIVES or (first[:1].isupper() and low not in {"i"}):
+            return True
+    return False
+
+
+def own_blow_at(line: str, person: dict[str, Any], people: list[dict[str, Any]] | None = None) -> bool:
+    """The player's own clause strikes this person by grammar: "I punch Elsabet @A in the stomach" (full2 fighting T10)."""
+    if not isinstance(person, dict):
+        return False
+    return any(_object_is(obj, person, people, line) for obj in own_blow_objects(line))
+
+
 def _meant_in(text: str, person: dict[str, Any]) -> bool:
     """The text names the person (code, name word) or a word for them, or has an object pronoun."""
     if line_names_person(text, person):
@@ -1222,7 +1362,7 @@ def present_creature(line: str, people: list[dict[str, Any]] | None, prose: str)
     someone ("the man", "the shape") is not this: the figure hints own those.
     """
     text = str(line or "")
-    if not text.strip() or not str(prose or "").strip():
+    if not text.strip():
         return ""
     here = [p for p in people or [] if isinstance(p, dict)]
     focus = " ".join(attack_clauses(text)) or text
@@ -1233,10 +1373,19 @@ def present_creature(line: str, people: list[dict[str, Any]] | None, prose: str)
 
         person_like = _person_words() | _vague_words()
         names = {w for p in here for w in re.findall(r"[a-z]+", str(p.get("name") or "").lower())}
-        present = present_kinds(prose, names=names)
+        # The player's own line shows it too: "A bandit steps out of the trees ... I slash at the
+        # bandit" (full2 factions T16) bound the blow to Margery, the one person carried in the scene.
+        present = present_kinds(str(prose or ""), text, names=names)
     except Exception:
         return ""
-    for noun in object_nouns(focus):
+    # The words of the player's own blow's object too: "punch the bandit hard in the jaw" reads its
+    # noun phrase as "hard" (full2 skills T14).
+    from app.unnamed import singular
+
+    candidates = list(object_nouns(focus))
+    for obj in own_blow_objects(text):
+        candidates += [singular(w) for w in re.findall(r"[a-z][a-z'-]+", obj.lower())[:4]]
+    for noun in candidates:
         if not noun or _is_fixture(noun) or noun in person_like or generic_body(noun) == "person":
             continue
         if any(plausible_word(p, noun) or noun in _words_for(p) for p in here):
@@ -1909,22 +2058,26 @@ def decide(
             # The blow names a creature the last prose shows here that no one present is (fantasy100
             # T76, "the direwolf" found crouched on a ledge, closing on no one): filed and aimed at,
             # before the trigger's person or the asks take the blow.
-            noun = present_creature(line, people, prose) if minter is not None and not kind_figures(line, people) else ""
+            noun = present_creature(line, people, prose) if not kind_figures(line, people) else ""
             if noun:
-                minted = minter(noun)
+                minted = minter(noun) if minter is not None else None
+                report["unknown_noun"] = noun
+                if ref.get("code") and (not isinstance(minted, dict)
+                                        or str(ref.get("code")).upper() != str(minted.get("code")).upper()):
+                    # A kind word that is no one present is never someone else (full2 factions T16).
+                    report["not_the_lines"] = {"code": str(ref.get("code")), "name": _clean(ref.get("name"))}
+                    inferred["npc_ref"] = None
+                    inferred["opposition"] = None
+                    inferred["not_at"] = [str(ref.get("code")).upper()]
                 if isinstance(minted, dict) and minted.get("code"):
-                    report["unknown_noun"] = noun
-                    if ref.get("code") and str(ref.get("code")).upper() != str(minted.get("code")).upper():
-                        report["not_the_lines"] = {"code": str(ref.get("code")), "name": _clean(ref.get("name"))}
-                        inferred["npc_ref"] = None
-                        inferred["opposition"] = None
-                        inferred["not_at"] = [str(ref.get("code")).upper()]
                     check = attack_check(minted, inferred, context)
                     check["replaces_inferred"] = True
                     report["target"] = check["attack"]
                     report["skill"] = check["skill_code"]
                     report["from"] = "minted"
                     return check, report
+                # Not filed (no model, or the asks said no): the roll stands with no target.
+                return None, report
             if ref.get("code"):
                 person = next(
                     (p for p in people if str(p.get("code") or "").upper() == str(ref.get("code")).upper()), None
@@ -2001,12 +2154,41 @@ def decide(
             report["skill"] = check["skill_code"]
             report["from"] = "kind"
             return check, report
+        # The player's own blow by grammar (full2 skills T15: "I punch the bandit hard in the jaw" rolled
+        # defense from the bandit's "blocks", so no attack roll stood behind it): a blow all the same.
+        own_blow = bool(own_blow_objects(line))
+        if own_blow and not report["attack_roll"]:
+            noun = present_creature(line, here, prose) if not figures else ""
+            if noun:
+                minted = minter(noun) if minter is not None else None
+                report["unknown_noun"] = noun
+                if isinstance(minted, dict) and minted.get("code"):
+                    check = attack_check(minted, inferred, context)
+                    report["target"] = check["attack"]
+                    report["skill"] = check["skill_code"]
+                    report["from"] = "minted"
+                    report["own_blow"] = True
+                    if inferred and inferred.get("skill_code") in _REPLACED_BY_ATTACK:
+                        check["replaces_inferred"] = True
+                    return check, report
+                return None, report
+        # A person the player's own clause strikes by grammar is the target, with no ask
+        # (full2 fighting T10/T11: "I punch Elsabet @A in the stomach" asked, and the ask said "No.").
+        struck = [p for p in people if own_blow_at(line, p, here)]
+        if len(struck) == 1 and not claimed:
+            check = attack_check(struck[0], inferred, context)
+            report["target"] = check["attack"]
+            report["skill"] = check["skill_code"]
+            report["from"] = "grammar"
+            if inferred and inferred.get("skill_code") in _REPLACED_BY_ATTACK:
+                check["replaces_inferred"] = True
+            return check, report
         if here and not people:
             # Everyone present is cleared of the blow: say what it named (attack_target_unknown_noun).
             noun = unknown_creature(line, here, shown) or unknown_body(line, here, prose)
             if noun:
                 report["unknown_noun"] = noun
-        elif not here and report["attack_roll"]:
+        elif not here and (report["attack_roll"] or own_blow):
             # No one here at all: a creature the last prose (or the line) shows attacking is minted
             # and aimed at, as with someone present; else the blow names a thing the engine has no
             # row for, and the roll stands with no target (stage1 T12-T13: nothing was noted).

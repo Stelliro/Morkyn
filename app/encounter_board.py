@@ -419,10 +419,12 @@ def merge_encounter(board: dict[str, Any] | None, packet: dict[str, Any]) -> dic
             current["scale_note"] = ""
         # A turn with no blow either way: the player made no attack, no one stepped in, the
         # player's health did not fall. Two in a row end the fight (a yield, a truce, talk).
+        # A blow the player tried and could not make (too spent, or the reader said no) is no
+        # quiet turn (full2 fighting: blocked blows closed the fight they were part of).
         ally = _find(current["allies"], "player", str(player.get("name") or ""))
         health_now = ally.get("health") if isinstance(ally, dict) and ally.get("health_known") else None
         hurt = health_before is not None and health_now is not None and int(health_now) < int(health_before)
-        if fighting or joined_now or hurt:
+        if fighting or joined_now or hurt or bool(packet.get("attempted")):
             current["quiet_turns"] = 0
         else:
             current["quiet_turns"] = int(current.get("quiet_turns") or 0) + 1
@@ -475,8 +477,13 @@ def record_encounter_turn(
     narration: str,
     combat: dict[str, Any] | None,
     moved: bool,
+    attempted: bool = False,
 ) -> dict[str, Any]:
-    """Read the sheet, fold this turn in, and store the board."""
+    """Read the sheet, fold this turn in, and store the board.
+
+    ``attempted``: the player tried to strike this turn, whether or not the blow was made (an
+    attack refused for energy, an ask that said no): the turn is not a quiet one.
+    """
     player_row = conn.execute("SELECT name, health, max_health FROM player WHERE id = 1").fetchone()
     player = dict(player_row) if player_row is not None else {}
     present = [
@@ -562,6 +569,7 @@ def record_encounter_turn(
             "turn": turn,
             "combat": combat,
             "moved": moved,
+            "attempted": bool(attempted),
             "player": player,
             "party": party,
             "present": present,
