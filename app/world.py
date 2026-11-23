@@ -33118,6 +33118,18 @@ def _clerk_holdings_here(conn) -> list[str]:
     return out[:8]
 
 
+def _line_is_a_trip(player_input: str) -> bool:
+    """The player's own line goes somewhere: a typed place code, or a line the turn intent reads as travel."""
+    line = _player_line(str(player_input or ""))
+    if _TYPED_PLACE_CODE_RE.search(venues.strip_speech(line) or ""):
+        return True
+    try:
+        return _turn_intent(line)[0] == "travel"
+    except Exception as exc:  # the intent reader is best effort here; a miss keeps the first read's place
+        turn_ledger.note("clerk", "clerk_scene_trip_intent_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+        return False
+
+
 def _clerk_scene_read(conn, result: dict[str, Any], narration: str, player_input: str, input_kind: str,
                       kinds: tuple[str, ...] | None = None, place_id: int = 0, people_after: int = -1) -> dict[str, Any] | None:
     """The clerk's scene reader after the draft (docs/Clerk.md stage 3; app/clerk_scene.py): proposals only.
@@ -33154,6 +33166,13 @@ def _clerk_scene_read(conn, result: dict[str, Any], narration: str, player_input
         )
     cset = _currency.active_set(conn)
     here = int(place_id or 0) or clerk._here(conn)
+    now_here = clerk._here(conn)
+    if place_id and now_here and int(now_here) != int(place_id) and _line_is_a_trip(player_input):
+        # The player's own trip ("I walk to #L3 ...") moved them before the late read: the scene's people are the
+        # ones where they went, so someone left behind does not count as here (staged-full10 2026-11-23, factions
+        # T15: Eadric at L1 "handed" a bag to a player already at L3, and a gift offer was filed from him).
+        turn_ledger.note("clerk", "clerk_scene_read_after_trip", was=int(place_id), now=int(now_here))
+        here = int(now_here)
     place_row = conn.execute("SELECT id, code, name FROM locations WHERE id = ?", (here,)).fetchone() if here else None
     place = dict(place_row) if place_row else {"id": here, "code": "", "name": ""}
     people: list[dict[str, Any]] = []
@@ -33818,6 +33837,16 @@ _LINE_MAKES_RE = re.compile(
     r"braiding|mix|mixing)\b",
     re.I,
 )
+def _line_makes(line: str) -> bool:
+    """Does the player's own line make something? A making word right after a determiner or a possessive is a noun,
+    not the act: "so she can see my craft" makes nothing (staged-full10 2026-11-23, persist T5 kept the draft's
+    "lantern +1"). Grammar on the closed class of determiners, not a word list of things."""
+    for m in _LINE_MAKES_RE.finditer(str(line or "")):
+        before = line[max(0, m.start() - 40):m.start()]
+        if re.search(r"\b(?:my|your|his|her|their|our|its|the|a|an|this|that|whose)\s+(?:own\s+)?$", before, re.I):
+            continue
+        return True
+    return False
 
 
 def _drop_item_moves_no_clerk_act(inv_changes: list[dict[str, Any]], pack: dict[str, Any],
@@ -33839,7 +33868,7 @@ def _drop_item_moves_no_clerk_act(inv_changes: list[dict[str, Any]], pack: dict[
             if name:
                 applied.append(name)
     line = _player_line(player_input)
-    makes = bool(_LINE_MAKES_RE.search(line))
+    makes = _line_makes(line)
     kept: list[dict[str, Any]] = []
     for change in inv_changes:
         if not isinstance(change, dict):

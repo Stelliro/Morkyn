@@ -551,6 +551,35 @@ def coin_find(text: str, sentence: str, cset: dict[str, Any], *, seed: int = 0, 
 # ---------------------------------------------------------------------------
 
 
+# A speaker turning a sum down: "I can't afford to pay that much", "won't pay", or the haggle's decline words.
+_SUM_REFUSED_RE = re.compile(r"\b(?:can['’]?t|cannot|can\s+not|couldn['’]?t|could\s+not|won['’]?t|will\s+not|wouldn['’]?t|"
+                             r"would\s+not|don['’]?t|do\s+not)\s+(?:afford|pay|spend)\b", re.I)
+# A floor or a cap is a price, not a refusal: "can't take less than 3 gold", "won't pay more than two silver".
+_SUM_BOUND_RE = re.compile(r"\b(?:less|more|lower|higher)\s+than\b|\bat\s+(?:least|most)\b", re.I)
+
+
+def _sum_not_offered(sentence: str, units: int, cset: dict[str, Any]) -> str:
+    """Why the sum in this sentence is not the speaker's offer, else "": they refuse it in the same breath ("3 gold? I
+    can't afford to pay that much."). Read by grammar on the sentence's own pieces; a floor or cap ("not less than 3
+    gold") is a price and stands. A sum asked back alone is no refusal ("Six silver for this fine piece? A bargain")."""
+    text = _norm(re.sub(r"[\"“”]", " ", str(sentence or "")))
+    pieces = [p.strip() for p in re.split(r"(?<=[.!?])\s+", text) if p.strip()]
+    for k, piece in enumerate(pieces):
+        if units not in quoted_sums(piece, cset):
+            continue
+        asked_back = piece.endswith("?")
+        near = [piece] + ([pieces[k + 1]] if asked_back and k + 1 < len(pieces) else [])
+        for part in near:
+            if _SUM_BOUND_RE.search(part):
+                continue
+            from app import trade
+
+            if _SUM_REFUSED_RE.search(part) or trade._DECLINE_WORDS_RE.search(part):
+                return "refused in the same breath"
+        return ""
+    return ""
+
+
 def _offer_candidates(every, body, people, inventory_rows, cset, line_items: list[str] | None = None,
                       line_sums: list[int] | None = None, asked: str | None = None) -> list[dict[str, Any]]:
     """A price quoted in the scene. ``line_items`` are the things the player's line or the open offers name:
@@ -579,6 +608,15 @@ def _offer_candidates(every, body, people, inventory_rows, cset, line_items: lis
             from app import turn_ledger
 
             turn_ledger.note("clerk", "clerk_scene_wage_left_to_jobs", sentence=_norm(sent)[:200])
+            continue
+        refused = _sum_not_offered(sent, sums[0], cset)
+        if refused:
+            # "but 3 gold? I can't afford to pay that much.": a sum the speaker asks back or refuses is not their offer
+            # (staged-full10 2026-11-23, items T44 filed a buy offer at 3 gold and set the pelt's price index).
+            from app import turn_ledger
+
+            turn_ledger.note("clerk", "clerk_scene_sum_not_offered", units=int(sums[0]), why=refused,
+                             sentence=_norm(sent)[:200])
             continue
         if _PLAYER_TAGGED_QUOTE_RE.search(sent):
             # The player's own words told back ('"Three silver for the belt knife, then," you say to her'): an offer
@@ -620,6 +658,19 @@ def _offer_candidates(every, body, people, inventory_rows, cset, line_items: lis
             noun = _presented_thing(every, i - 1, body, people, inventory_rows, cset, who)
         if not noun:
             continue
+        if clerk.stand_in_name(noun) or clerk_read.pitch_name(noun):
+            # "Twenty silver for a fine set", "For a strong traveler such as yourself? ... two silver": the quote's noun
+            # stands in for the thing; the thing the player's line asked about, else the line's own, is what is priced
+            # (staged-full10 2026-11-23, items T7, factions T7). With neither, the writer decides (file_proposals).
+            # A sales name with a noun of its own ("the freshest bread") gives way only to the asked thing it names.
+            junk = clerk.stand_in_name(noun)
+            better = next((t for t in (asked, *(line_items or [])) if t and _is_thing(t, cset, people)
+                           and not clerk.stand_in_name(t) and (junk or _same_item(t, noun))), None)
+            if better:
+                from app import turn_ledger
+
+                turn_ledger.note("clerk", "clerk_scene_quote_names_asked", item=noun, to=better, sentence=_norm(sent)[:200])
+                noun = better
         noun, qty, unit = _counted(noun, sent, price, cset, people)
         out.append({"kind": "offer", "by": "price", "offer_kind": "buy", "item": noun, "qty": qty, "unit_price": unit,
                     "owner": {"kind": "npc", **who}, "evidence": _norm(sent), "index": i})
@@ -848,13 +899,18 @@ def _handed_candidates(every, body, people, inventory_rows, cset) -> list[dict[s
                 continue
             obj = m.group("obj")
             noun = clerk_read.noun_after(obj, cset, people)
+            after = sent[m.end():]
             if noun:
-                trimmed = _trim_participle(noun[0], sent[m.end():])
+                # The words right after the noun, not after the regex's object span: "hands you a drawstring bag filled
+                # with coarse white crystals" read "drawstring bag filled" with "coarse" after it, so the participle
+                # stayed in the name (staged-full10 2026-11-23, factions T15).
+                after = _after_noun(sent, m.start("obj"), noun[0], after)
+                trimmed = _trim_participle(noun[0], after)
                 if trimmed != noun[0]:
                     noun = (trimmed, *noun[1:])
             if not noun or not _is_thing(noun[0], cset, people) or _held(noun[0], inventory_rows):
                 continue
-            if _cut_short(noun[0], sent[m.end():]):
+            if _cut_short(noun[0], after):
                 # A fragment, not a thing: "her produce cart past", "a sample of his finest" (staged-full
                 # 2026-11-22, items T1/T8 filed both as holdings).
                 continue
@@ -884,6 +940,15 @@ def _handed_candidates(every, body, people, inventory_rows, cset) -> list[dict[s
 
 _DANGLING_WORDS = {"past", "by", "along", "over", "out", "away", "back", "up", "down", "off", "through", "around",
                    "across", "aside", "toward", "towards", "of", "his", "her", "their", "its", "my", "your", "our"}
+
+
+def _after_noun(sent: str, start: int, noun: str, default: str) -> str:
+    """The text of ``sent`` right after the noun read from ``start`` on (its last word's first match there)."""
+    words = str(noun or "").split()
+    if not words:
+        return default
+    m = re.compile(r"\b" + re.escape(words[-1]) + r"\b", re.I).search(sent, start)
+    return sent[m.end():] if m else default
 
 
 def _trim_participle(noun: str, after: str) -> str:
@@ -1857,6 +1922,27 @@ def _bought_from(conn: sqlite3.Connection, npc_id: int, name: str) -> int | None
     return None
 
 
+def _holding_named_by(conn: sqlite3.Connection, kind: str, owner_id: int, stand_in: str) -> str:
+    """The one thing the holder has on record that a stand-in names by its own content word ("pair" -> "pair of fur
+    mittens"), else "". Describing, sales and function words name nothing; two matches are none."""
+    if not owner_id:
+        return ""
+    words = {w for w in re.findall(r"[a-z][a-z'’-]*", stand_in.lower())
+             if w not in clerk._FUNCTION_TAIL and w not in clerk._BARE_DESCRIBING and w not in clerk_read._PITCH_WORDS}
+    if not words:
+        return ""
+    found = []
+    for h in clerk.holdings_of(conn, kind, owner_id):
+        held = str(h.get("item_name") or "")
+        if clerk.stand_in_name(held) or clerk.is_coin_name(held):
+            continue
+        held_words = set(re.findall(r"[a-z][a-z'’-]*", held.lower()))
+        held_words |= {clerk.singular_form(w) for w in held_words}
+        if words & held_words or {clerk.singular_form(w) for w in words} & held_words:
+            found.append(held)
+    return found[0] if len(found) == 1 else ""
+
+
 def file_proposals(conn: sqlite3.Connection, proposals: list[dict[str, Any]], *, turn: int, cset: dict[str, Any],
                    here_id: int = 0, decided_offers: set[int] | None = None,
                    price_asked: set[int] | None = None) -> list[dict[str, Any]]:
@@ -1876,6 +1962,25 @@ def file_proposals(conn: sqlite3.Connection, proposals: list[dict[str, Any]], *,
         name = str(p.get("item") or "").strip()
         if not name:
             continue
+        if clerk.stand_in_name(name):
+            # The one check at the writer (brief rule 1): a stand-in ("pair", "fine set", "strong traveler such") is
+            # never filed as a thing's name. The holder's one holding it names takes its place; else nothing is filed.
+            better = _holding_named_by(conn, kind, owner_id, name)
+            if not better:
+                # "Six silver for this fine piece?" said of the blanket the same scene hands over: the one thing this
+                # owner shows in the same read names it (staged-full8 items T9 keeps its offer at 6 silver).
+                shown = {str(q.get("item") or "").strip() for q in proposals
+                         if q is not p and (q.get("owner") or {}).get("id") == owner.get("id")
+                         and str((q.get("owner") or {}).get("kind") or "place") == kind
+                         and str(q.get("item") or "").strip() and not clerk.stand_in_name(str(q.get("item")))}
+                better = shown.pop() if len(shown) == 1 else ""
+            turn_ledger.note("clerk", "clerk_scene_stand_in_named" if better else "clerk_scene_stand_in_dropped",
+                             item=name, to=better or "", kind=str(p.get("kind") or ""),
+                             sentence=str(p.get("evidence") or "")[:200],
+                             why="a stand-in is not a thing's name" + ("; the holder's own holding names it" if better else ""))
+            if not better:
+                continue
+            name = better
         if p.get("kind") == "holding":
             if not owner_id:
                 continue

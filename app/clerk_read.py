@@ -371,6 +371,29 @@ _ASKED_THING_RE = re.compile(r"\b(?:a|an|the|that|this|some|those|these|your)\s+
 _ASK_TAIL_WORDS = {"cost", "costs", "be", "is", "go", "run", "sell", "price", "set", "me", "please", "cost?"}
 
 
+# The other side asked to name the price: "What will you give me for it?", "What would you pay?", "Name your price."
+_PRICE_ASKED_OF_THEM_RE = re.compile(r"\bwhat\s+(?:will|would|do|can|could|might)\s+you\s+(?:give|pay|offer)\b|"
+                                     r"^\W*name\s+(?:your|a|the)\s+price\b", re.I)
+
+
+def asks_a_price(line: str) -> bool:
+    """Does the line ask the other side for a price, in a question or a "name your price"? Read by sentence: a
+    price word in a sentence that ends in "?" ("How much for the mittens?", "What will you give me for it?"), or an
+    ask to name it. A price word in a statement ("I sell it at that price", "at the price he named") is no ask."""
+    text = _norm(line)
+    if not text:
+        return False
+    for part in re.split(r"(?<=[.!?])\s+|[\"“”]", text):
+        part = part.strip()
+        if not part:
+            continue
+        if _PRICE_ASKED_OF_THEM_RE.search(part):
+            return True
+        if part.endswith("?") and _PRICE_ASK_RE.search(part):
+            return True
+    return False
+
+
 def asked_price_thing(line: str, cset: dict[str, Any]) -> str | None:
     """The thing a line asks the price of, else None. The sentence with the price word and the one before it are
     read: "for <thing>" first, then the first determiner noun phrase that names a thing."""
@@ -1255,6 +1278,19 @@ def _one_transaction(found: list[dict[str, Any]], report: dict[str, Any]) -> lis
         return found
     kept: list[dict[str, Any]] = []
     for at, form in enumerate(found):
+        if form.get("act") == "take" and form.get("item") and form.get("other") and form.get("by") != "coin" and any(
+                b.get("item") and str(b.get("other") or "").upper() == str(form.get("other") or "").upper()
+                and _same_thing(str(form["item"]["name"]), str(b["item"]["name"])) for b in buys):
+            # "I pay @A 2 silver for one pouch of salt and take the pouch of salt from him": a take of the thing from the
+            # very one it is bought from, before or after the buy, is that buy's hand-over: one transfer, never a second
+            # move. When the buy is refused or left open (stock unknown, a counter), nothing is taken either: a take
+            # from a person's holding is free only when they hold it out as a gift (staged-full10 2026-11-23, factions
+            # T10: the buy was refused and the take applied, so the pouch came free).
+            report.setdefault("dropped", []).append({
+                "act": "take", "phrase": str(form.get("clause") or ""),
+                "why": "one transfer: the thing taken from the seller is the thing bought from them",
+            })
+            continue
         if (form.get("act") == "take" and form.get("item") and not form.get("other") and form.get("by") != "coin"
                 and any(b.get("item") and (_same_thing(str(form["item"]["name"]), str(b["item"]["name"]))
                                            or _mentions(str(b["item"]["name"]).lower(), str(form["item"]["name"]).lower())
@@ -1289,8 +1325,11 @@ def _pay_and_take(found: list[dict[str, Any]], report: dict[str, Any]) -> list[d
     take the billhook" paid twelve gold and the take was refused, so the coin left and nothing came). Only when
     there is exactly one such pay and one such take; otherwise the forms stand as read."""
     pays = [f for f in found if f.get("act") == "pay" and not f.get("item") and f.get("amount") and f.get("other")]
-    takes = [f for f in found if f.get("act") == "take" and f.get("item") and not f.get("other")
-             and f.get("by") != "coin"]
+    # A take from the very one paid ("I pay @A 2 silver and take the pouch from him") is the same purchase as a take
+    # with no owner named (staged-full10 2026-11-23, factions T10).
+    payee = str(pays[0].get("other") or "").upper() if len(pays) == 1 else ""
+    takes = [f for f in found if f.get("act") == "take" and f.get("item") and f.get("by") != "coin"
+             and (not f.get("other") or (payee and str(f.get("other") or "").upper() == payee))]
     if len(pays) != 1 or len(takes) != 1:
         return found
     pay, take = pays[0], takes[0]
@@ -1373,6 +1412,27 @@ def requests_from_line(line: str, *, inventory_rows: list[dict[str, Any]], peopl
     own = candidates(line, inventory_rows=inventory_rows, people_here=people_here, cset=cset, addressed=addressed,
                      holdings_here=holdings_here, npc_holdings=npc_holdings, open_offers=open_offers, report=report)
     shown = plain(shown_line(line, people_here, inventory_rows))
+    if own and not amounts_in(line, cset) and asks_a_price(line):
+        # A line that asks the other side's price and states no sum of its own commits to no sale or purchase: "I
+        # have an otter pelt to sell. What will you give me for it? Name your price." sold the pelt at once at the
+        # ledger's last price (staged-full10 2026-11-23, items T43). The answer is the scene's, filed as an offer.
+        asked_only: list[dict[str, Any]] = []
+        unpriced = [f for f in own if f.get("act") in ("buy", "sell") and not f.get("amount") and not f.get("offer_id")]
+        for f in own:
+            if f in unpriced:
+                report["dropped"].append({"act": f.get("act"), "phrase": str(f.get("clause") or "")[:200],
+                                          "why": "a question about a price is never a sale"})
+                continue
+            if f.get("act") == "take" and f.get("item") and any(
+                    b.get("act") == "buy" and b.get("item") and _same_thing(str(f["item"].get("name") or ""),
+                                                                            str(b["item"].get("name") or ""))
+                    for b in unpriced):
+                # The take of the thing whose price is asked is that unpriced buy's hand-over: nothing moves yet.
+                report["dropped"].append({"act": "take", "phrase": str(f.get("clause") or "")[:200],
+                                          "why": "the take of a thing whose price the line asks"})
+                continue
+            asked_only.append(f)
+        own = asked_only
     rebound: dict[str, Any] | None = None
     if answer is not None and answer.get("action") in ("accept", "haggle") and not amounts_in(line, cset) \
             and asked_price_thing(line, cset):

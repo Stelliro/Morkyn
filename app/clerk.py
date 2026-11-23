@@ -426,6 +426,30 @@ def _people_words_here(conn: sqlite3.Connection) -> set[str]:
     return words
 
 
+# A stand-in for a thing, never its name (staged-full10 2026-11-23: mittens filed as "fine set" and "pair", items T7 /
+# T21; a price filed under "strong traveler such", factions T7). Closed-class words only, not a catalogue: the measure
+# words a speaker uses for a thing already in view, and the function words a cut phrase ends on.
+_STAND_IN_HEADS = frozenset({"set", "sets", "pair", "pairs", "one", "ones", "piece", "pieces", "lot", "lots", "bit", "bits",
+                             "such", "kind", "sort", "couple", "bunch"})
+_FUNCTION_TAIL = frozenset({"such", "as", "with", "of", "for", "to", "and", "or", "the", "a", "an", "that", "this", "these",
+                            "those", "which", "who", "whom", "than", "from", "by", "in", "on", "at", "into", "your", "my",
+                            "his", "her", "their", "its", "our"})
+
+
+def stand_in_name(name: str) -> bool:
+    """Is this filed name a stand-in rather than the thing's name: empty, ending on a function word ("strong traveler
+    such"), or nothing but describing or sales words around one measure word ("fine set", "pair", "the one")?"""
+    words = [w for w in re.findall(r"[a-z][a-z'’-]*", str(name or "").lower())]
+    if not words:
+        return True
+    if words[-1] in _FUNCTION_TAIL:
+        return True
+    from app.clerk_read import _PITCH_WORDS
+
+    core = [w for w in words if w not in _BARE_DESCRIBING and w not in _PITCH_WORDS and w not in {"a", "an", "the"}]
+    return len(core) == 1 and core[0] in _STAND_IN_HEADS
+
+
 def clean_item_name(conn: sqlite3.Connection, name: str) -> tuple[str, str]:
     """(clean name, why) for a thing about to be filed: a leading field label and a run of a present person's name
     words (with its "from / of / by" or "'s") are cut; a bare describing word is no name (returns "", why). The model
@@ -452,6 +476,8 @@ def clean_item_name(conn: sqlite3.Connection, name: str) -> tuple[str, str]:
             why.append("person's name")
     if len(text.split()) == 1 and text.lower() in _BARE_DESCRIBING:
         return "", "a bare describing word"
+    if stand_in_name(text):
+        return "", "a stand-in, not the thing's name"
     return text, ", ".join(why)
 
 
@@ -785,6 +811,14 @@ def _agreed_offer_for(conn: sqlite3.Connection, name: str, npc_id: int, stated: 
     return None
 
 
+def _players_own_bid(offer: dict[str, Any]) -> bool:
+    """An offer on record that is the player's own bid, still unanswered: filed from the player's line by the scene
+    (note "player_offer") or by propose_price (price_basis "player"), and in status 'offered'."""
+    if str(offer.get("status") or "") != "offered":
+        return False
+    return str(offer.get("note") or "") == "player_offer" or str(offer.get("price_basis") or "") == "player"
+
+
 def _price_on_record(conn: sqlite3.Connection, kind: str, name: str, qty: int, npc_id: int, *,
                      offer_id: int = 0, stated: int | None = None) -> dict[str, Any] | None:
     """The price the records hold for this trade: the offer the form answers (``offer_id``), else an open
@@ -798,6 +832,13 @@ def _price_on_record(conn: sqlite3.Connection, kind: str, name: str, qty: int, n
         # A thing held out at no price (a gift) never prices a trade at a sum the player states (staged-full6
         # 2026-11-23, factions T9: "buy the loaf of bread from @A for 2 copper" settled on the gift at 0 and paid
         # nothing): the stated sum goes on to the asking price.
+        offer = None
+    if offer is not None and _int(stated) > 0 and _offer_price(offer) != _int(stated) and _players_own_bid(offer):
+        # The player's own earlier bid, never answered, is no price the seller holds: a new sum the player states
+        # replaces it (staged-full10 2026-11-23, persist T4: "I pay @B $15000 for the coil" was charged the T3 bid of
+        # $150 on record as the "offer"). A seller's offer still caps an overbid (Clerk.md stage 4a).
+        turn_ledger.note("clerk", "clerk_own_bid_superseded", offer_id=_int(offer.get("id")),
+                         was=_offer_price(offer), stated=_int(stated))
         offer = None
     if offer is None and stated:
         offer = _agreed_offer_for(conn, name, npc_id, _int(stated))
@@ -984,6 +1025,11 @@ def check(conn: sqlite3.Connection, request: dict[str, Any]) -> dict[str, Any]:
             if stock:
                 facts["stock"] = _int(stock[2]["qty"])
                 facts["stock_owner"] = f"{stock[0]}:{stock[1]}"
+                if act == "buy" and "item" not in facts and str(stock[2].get("item_name") or "").strip():
+                    # The thing bought is the seller's own row: its name goes into the pack, so the body slot is read
+                    # from the thing's name, not from what the line or a quote called it (staged-full10 2026-11-23,
+                    # items T7/T14: bought as "fine set" while the "pair of fur mittens" stayed with the seller).
+                    facts["item"] = {"name": str(stock[2]["item_name"]), "code": "", "held": 0}
 
     # --- can_pay: the payer's purse covers the price ---
     if act in ("buy", "pay", "sell"):
@@ -1214,7 +1260,12 @@ def apply(conn: sqlite3.Connection, request: dict[str, Any], *, turn: int) -> di
                 applied["holdings"][owner] = {name: -qty}
         settled = _settle_offer(conn, _int(facts.get("offer_id")), price, turn)
         applied["offer"] = _int((settled or {}).get("id"))
-        line = f"Bought {name} x{qty} from {other_label} for {currency.format_amount(price, cset)}."
+        if price > 0:
+            line = f"Bought {name} x{qty} from {other_label} for {currency.format_amount(price, cset)}."
+        else:
+            # A thing taken at no price is given, not bought (staged-full10 2026-11-23, items T21: the gifted mittens
+            # were journalled "Bought pair x1 for no copper").
+            line = f"Given {name} x{qty} by {other_label}."
     elif act == "pay":
         if req["who"] == "player":
             _purse.add_units(conn, -price, cset)
