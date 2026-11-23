@@ -43,6 +43,7 @@ RULE_TEXT = {
     "group": "the player addresses everyone present",
     "unseen": "the player calls out to someone unseen or not yet in the scene",
     "called": "named by the player but not here yet",
+    "unknown_name": "said to someone by a name nobody on record has",
     "chosen": "picked by the player",
     "revealed": "just revealed or stepped in",
     "last_speaker": "spoke to the player last",
@@ -317,6 +318,33 @@ def own_text(player_input: str) -> str:
     if text.startswith("__"):
         return ""
     return re.split(r"\n\s*\n", text, maxsplit=1)[0].strip()
+
+
+_SAID_TO_NAME_RE = re.compile(
+    r"\b(?:(?:say|says|said|speak|speaks|talk|talks|whisper|whispers|call|calls|shout|shouts|turn|turns)\s+to"
+    r"|ask|asks|tell|tells|greet|greets|thank|thanks)\s+"
+    r"([A-Z][a-z'’-]+(?:\s+[A-Z][a-z'’-]+){0,2})"
+)
+
+
+def _addressed_unknown_name(text: str, rows: list[dict[str, Any]], context: dict[str, Any]) -> str:
+    """The name a line is said to when nobody on record (here or known elsewhere) wears it, or ""."""
+    if not text:
+        return ""
+    known = {form.lower() for row in rows for form in _name_forms(row)}
+    known |= {part.lower() for row in rows for part in str(row.get("name") or "").split()}
+    player = context.get("player") if isinstance(context.get("player"), dict) else {}
+    known |= {f.lower() for f in player_name_forms([player.get("name")])}
+    for match in _SAID_TO_NAME_RE.finditer(own_text(text)):
+        if _inside(match.start(), _quote_ranges(text)):
+            continue
+        name = match.group(1).strip()
+        if name.split()[0] in {"I", "The", "A", "An", "My", "Your", "His", "Her", "Their", "Him", "Them"}:
+            continue
+        if name.lower() in known or any(part.lower() in known for part in name.split()):
+            continue
+        return name
+    return ""
 
 
 def player_name_forms(names: Any) -> list[str]:
@@ -732,6 +760,15 @@ def resolve(context: dict[str, Any], player_input: str, state: dict[str, Any] | 
     if text and _UNSEEN_RE.search(text):
         done([], "none")
         out["rule"] = "unseen"
+        return out
+    # A line said to someone by a name no one on record wears goes to no one: 'I say to Tamsin
+    # Nettles, "Could you spare a rag ..."' fell to the last partner, Madoc, whose affinity rose
+    # and whose job the scene rewrote (staged full10, items T16). The writer picks who answers.
+    unknown = _addressed_unknown_name(text, rows + elsewhere, context)
+    if unknown:
+        done([], "none")
+        out["rule"] = "unknown_name"
+        out["unknown_name"] = unknown
         return out
     if text and talky and _GROUP_RE.search(text):
         group = present or [row["code"] for row in rows]

@@ -2307,8 +2307,18 @@ def create_shell_npc(
     from app.example_pools import record_npc_name
 
     record_npc_name(conn, code, name)
+    _fill_health_at_creation(conn, int(cur.lastrowid))
     row = conn.execute("SELECT * FROM npcs WHERE id = ?", (cur.lastrowid,)).fetchone()
     return row_to_dict(row) if row else {"code": code, "name": name, "presence": presence, "power_rank": power_rank, "shell": shell}
+
+
+def _fill_health_at_creation(conn, npc_id: int) -> None:
+    """A new person starts with health: every row was filed at 0/0 and read as down until a fight
+    first derived it (staged full10). The same derivation the fight uses (_ensure_combat_profiles_here)."""
+    try:
+        _ensure_combat_profiles_here(conn, ids=[int(npc_id)])
+    except Exception as exc:
+        turn_ledger.note("npc", "health_fill_failed", npc_id=int(npc_id), error=f"{type(exc).__name__}: {exc}"[:120])
 
 
 def _float(value: Any, fallback: float = 0.0) -> float:
@@ -2389,14 +2399,27 @@ def _stance_not_a_mood(existing: Any, attitude: str) -> str:
     return stored
 
 
-def _attitude_needs_the_scene(existing: Any, attitude: str, npc: dict[str, Any]) -> str:
+def _attitude_needs_the_scene(existing: Any, attitude: str, npc: dict[str, Any], location_id: Any = None) -> str:
     """A person's stance changes only on a turn whose story shows them or says their name.
 
     NPC_NEW "Venn ... attitude friendly" on a turn spent with the notary turned Venn from angry to
     friendly, against a relationship row of affinity -82 (staged full9, items T41). The op is all
     the cause there was. Only a player's turn read against its story carries the two marks.
+
+    A person filed at the place the player leaves this turn is not in the scene the player walks
+    into, whatever the prose names: Finnian Tully, kept at the landing by his own op's LOC, went
+    angry -> suspicious off the town's suspicious innkeeper (staged full10, persist T10).
     """
-    if "_shown_here" not in npc or npc.get("_shown_here") or npc.get("_name_shown") is not False:
+    left_behind = False
+    try:
+        start = int(npc.get("_turn_start_place") or 0)
+        left_behind = bool(npc.get("_player_moving")) and bool(start) and int(location_id or 0) == start \
+            and int(existing["location_id"] or 0) == start
+    except Exception:
+        left_behind = False
+    if not left_behind and (
+        "_shown_here" not in npc or npc.get("_shown_here") or npc.get("_name_shown") is not False
+    ):
         return attitude
     try:
         stored, name = str(existing["attitude"] or "").strip(), str(existing["name"] or "")
@@ -2404,7 +2427,8 @@ def _attitude_needs_the_scene(existing: Any, attitude: str, npc: dict[str, Any])
         return attitude
     if not stored or str(attitude or "").strip().lower() == stored.lower():
         return attitude
-    turn_ledger.note("npc", "attitude_kept", name=name, kept=stored, given=attitude, why="person_not_in_scene")
+    turn_ledger.note("npc", "attitude_kept", name=name, kept=stored, given=attitude,
+                     why="left_behind_as_the_player_goes" if left_behind else "person_not_in_scene")
     return stored
 
 
@@ -5760,6 +5784,25 @@ def _move_cast_here(conn, cast: dict[str, Any], narration: str) -> list[str]:
             )
             if not shown:
                 continue
+            # The one gate on moving a person (place_guard.allow_person): CAST present and a name in
+            # the prose walked Sarra Cobb from the landing into the town the player went to while
+            # the line left her there (staged full10, persist T10). The player's companions come along.
+            from app import place_guard
+
+            try:
+                companion = conn.execute("SELECT 1 FROM party_members WHERE npc_id = ?", (int(row["id"]),)).fetchone()
+            except Exception:
+                companion = None
+            # Someone filed at the town is somewhere in it: shown in a building of that town the player
+            # walked into, they are there (#33: Nate at his workbench in the clinic, his row in the town).
+            try:
+                inside = int((conn.execute("SELECT parent_id FROM locations WHERE id = ?", (here_id,)).fetchone()
+                              or [0])[0] or 0) == int(row["location_id"] or 0)
+            except Exception:
+                inside = False
+            cause = "companion" if companion else "inside_their_place" if inside else ""
+            if not place_guard.allow_person(conn, int(row["id"]), here_id, "world._move_cast_here", cause=cause):
+                continue
             try:
                 conn.execute("UPDATE npcs SET location_id = ? WHERE id = ?", (here_id, int(row["id"])))
             except Exception:
@@ -9034,6 +9077,25 @@ def _workplace_label(kind: str) -> str:
     return " ".join(word[:1].upper() + word[1:] for word in venues.kind_label(kind).split())
 
 
+def _workplace_name_for(conn, npc: Any, kind: str, settlement_id: int) -> str:
+    """A planned workplace's name: "<keeper>'s <Label>", never from a placeholder name.
+
+    "Woman 1's Stable" and "Fellow 1's General Store" were filed as places (staged full10,
+    settings setup 3, fighting T29): a still-numbered keeper is a kind and a number, not a name,
+    so the place is named for its town ("Cinderford Stable") until the keeper has one.
+    """
+    from app import unnamed as _unnamed_name
+
+    label = _workplace_label(kind)
+    keeper = str(venues._field(npc, "name", "") or "").strip()
+    if keeper and not _unnamed_name.numbered_name(npc)[0]:
+        return f"{keeper}'s {label}"
+    town = _location_row(conn, int(settlement_id or 0))
+    base = str(venues._field(town, "name", "") or "").strip() if town is not None else ""
+    turn_ledger.note("place", "workplace_not_named_for_placeholder", keeper=keeper, kind=kind)
+    return f"{base} {label}".strip() if base else label
+
+
 def npc_workplace_plan(conn, npc_id: int) -> dict[str, Any]:
     """The stored planned workplace ({kind, name, parent_id}) of an NPC, or {}."""
     try:
@@ -9099,6 +9161,16 @@ def plan_npc_workplace(conn, npc_id: int) -> int:
     if not venue_id:
         if int(venues._field(npc, "shell", 0) or 0):
             return 0
+        # A figure still under its kind and number is passing through the scene, and its job is
+        # often only drawn: "Woman 1" (an old woman weighing produce) got a planned "Woman 1's
+        # Stable" from a drawn "stablehand" (staged full10, settings setup 3; fighting T29
+        # "Fellow 1's General Store"). Premises are planned once the person has a name.
+        from app import unnamed as _unnamed_name
+
+        if _unnamed_name.numbered_name(npc)[0]:
+            turn_ledger.note("place", "workplace_not_planned_for_unnamed", name=str(npc["name"] or ""),
+                             role=str(npc["role"] or ""))
+            return 0
         kinds = venues.workplace_kinds_for_role(str(npc["role"] or ""), _world_era(conn))
         if not kinds:
             return 0
@@ -9154,7 +9226,7 @@ def plan_npc_workplace(conn, npc_id: int) -> int:
         ):
             plan = {
                 "kind": kind,
-                "name": f"{str(npc['name'] or '').strip()}'s {_workplace_label(kind)}",
+                "name": _workplace_name_for(conn, npc, kind, settlement_id),
                 "parent_id": settlement_id,
             }
         elif rows and kind == venues.workplace_kind_for_role(str(npc["role"] or "")):
@@ -9414,10 +9486,12 @@ def ensure_npc_workplace(conn, npc_id: int) -> int:
 
         return realize_workplace(conn, int(npc_id), plan)
     kind = str(plan["kind"])
-    name = str(plan["name"])
     settlement_id = int(plan.get("parent_id") or 0)
     if _location_row(conn, settlement_id) is None:
         return 0
+    # The keeper's name now, not the one the plan was made under: a plan from "Woman 1" is
+    # named for who she turned out to be, or for the town while she is still a number.
+    name = _workplace_name_for(conn, npc, kind, settlement_id) or str(plan["name"])
     same_name = _match_location_by_name(conn, name)
     if same_name is not None:
         # The story or a MOVE made it already: adopt it unless someone else keeps it.
@@ -15971,6 +16045,54 @@ def _town_named_by(conn, name: str) -> dict[str, Any] | None:
     return None
 
 
+def _fold_prefix_places(conn, max_place_before: int) -> list[str]:
+    """Two places made this turn, one name the first words of the other, are one place.
+
+    The opening of the staged full10 fighting run filed "Velvet" (summary "Stag") beside
+    "Velvet Stag Tannery": the cut name is the tannery. The shorter row, made this turn, holding
+    no one and nothing and not the player's place, is folded into the longer: anything pointing
+    at it points at the longer one, and it is removed. The names folded.
+    """
+    rows = conn.execute(
+        "SELECT id, name, summary, kind FROM locations WHERE id > ? ORDER BY id", (int(max_place_before or 0),)
+    ).fetchall()
+    if len(rows) < 2:
+        return []
+    here = int((conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone() or [0])[0] or 0)
+    folded: list[str] = []
+    for short in rows:
+        s_name = str(short["name"] or "").strip()
+        if not s_name:
+            continue
+        longer = [r for r in rows if r["id"] != short["id"]
+                  and str(r["name"] or "").lower().startswith(s_name.lower() + " ")]
+        if len(longer) != 1 or int(short["id"]) == here:
+            continue
+        # A cut name, not a second place: its own text is the rest of the longer name ("Stag"), or
+        # it says nothing and the longer one is a venue. "Mill" beside "Mill Road" is two places.
+        rest = str(longer[0]["name"] or "")[len(s_name):].strip().lower()
+        s_summary = re.sub(r"[^a-z0-9' ]+", " ", str(short["summary"] or "").lower()).strip()
+        if not ((s_summary and re.search(rf"(?<!\w){re.escape(s_summary)}(?!\w)", rest))
+                or (not s_summary and str(longer[0]["kind"] or "").strip())):
+            continue
+        sid, lid = int(short["id"]), int(longer[0]["id"])
+        busy = conn.execute(
+            "SELECT (SELECT COUNT(*) FROM npcs WHERE location_id = ?) + (SELECT COUNT(*) FROM locations WHERE parent_id = ?)",
+            (sid, sid),
+        ).fetchone()[0]
+        if int(busy or 0):
+            continue
+        for table, column in (("npcs", "workplace_id"), ("locations", "parent_id"), ("quests", "location_id")):
+            try:
+                conn.execute(f"UPDATE {table} SET {column} = ? WHERE {column} = ?", (lid, sid))
+            except Exception:
+                pass
+        conn.execute("DELETE FROM locations WHERE id = ?", (sid,))
+        turn_ledger.note("place", "prefix_place_folded", name=s_name, into=str(longer[0]["name"] or ""))
+        folded.append(s_name)
+    return folded
+
+
 def _upsert_location(
     conn,
     name: str,
@@ -16904,6 +17026,15 @@ def _sanitize_npc_role(role: Any) -> str:
     # A role cut off before its object loses the dangling words: "captain of
     # the" (8B run 118, T3), from "captain of the Iron Tides".
     text = re.sub(r"(?:\s+(?:of|at|for|from|in|on|with|the|a|an))+\s*$", "", text or "", flags=re.I).strip()
+    # A role that is only such a word, or an op word, is no job (staged full10, skills T6: role
+    # "with" from 'ROLE with "innkeeper"'). One check at the writer: the stored field is a noun
+    # phrase or the placeholder.
+    from app.turn_dsl import strip_op_labels
+
+    text = strip_op_labels(text)
+    if re.fullmatch(r"(?:of|at|for|from|in|on|with|the|a|an|and|or|to|as|by|such|pair|then|no|none|not)", text, re.I):
+        turn_ledger.note("npc", "role_not_a_job", given=text)
+        text = ""
     if not text:
         return "local"
     key = re.sub(r"\s+", " ", text.lower())
@@ -17164,6 +17295,27 @@ def _stays_with_player(conn, existing, location_id: Any, npc: dict[str, Any]) ->
                      code=str(existing["code"] or ""), asked=asked, here=here,
                      why="shown in this turn's story where the player is")
     return True
+
+
+def _op_move_allowed(conn, existing, location_id: Any, npc: dict[str, Any]) -> bool:
+    """May an NPC op's LOC move this known person? Through place_guard.allow_person, the one gate.
+
+    NPC_NEW "Rolf Everly" LOC "Stookworth" walked Rolf from the road outside into the town with
+    the player while the story never showed him (staged full10, map T19). An op's LOC is no
+    cause; the kept story showing them this turn is. Rows not yet placed, the dead and same-place
+    writes are left to the other rules.
+    """
+    try:
+        at = int(existing["location_id"] or 0)
+        to = int(location_id or 0)
+    except Exception:
+        return True
+    if not at or not to or at == to or _dead_row(existing):
+        return True
+    from app import place_guard
+
+    cause = "story_shows_them" if npc.get("_shown_here") else ""
+    return place_guard.allow_person(conn, int(existing["id"]), to, "world._upsert_npc", cause=cause)
 
 
 def _shown_in_story(conn, npc: dict[str, Any], narration: str) -> bool:
@@ -17777,7 +17929,9 @@ def _bind_new_to_numbered(conn, npcs: list[Any], focus: Any, *, narration: str =
         if conn.execute("SELECT 1 FROM npcs WHERE name = ? COLLATE NOCASE", (name,)).fetchone():
             continue
         row = unnamed.addressed_numbered(conn, here_id, str(npc.get("role") or ""), focus - set(bound)) if focus else None
-        if row is None and narration and _name_self_told(narration, name):
+        # The name told may drop a title the op kept: "I am Elric" for NPC_NEW "Master Elric".
+        tails = [" ".join(name.split()[i:]) for i in range(len(name.split()))]
+        if row is None and narration and any(_name_self_told(narration, t) for t in tails if len(t) >= 3):
             spoken_to = [r for r in conn.execute(
                 "SELECT * FROM npcs WHERE location_id = ? AND COALESCE(died_turn, 0) = 0", (here_id,)
             ).fetchall() if str(r["code"] or "").upper() in ((focus | addressed) - set(bound)) and unnamed.still_numbered(r)]
@@ -17785,6 +17939,7 @@ def _bind_new_to_numbered(conn, npcs: list[Any], focus: Any, *, narration: str =
         if row is None:
             continue
         npc["code"] = str(row["code"] or "")
+        npc["_bound_to_numbered"] = npc["code"]
         bound.append(npc["code"].upper())
         turn_ledger.note("npc", "new_is_numbered_figure", name=name, code=npc["code"], was=str(row["name"] or ""))
     return bound
@@ -17809,6 +17964,34 @@ def _name_self_told(narration: str, name: str) -> bool:
         if any(said.search(span) for span in quoted_spans(unit)):
             return True
     return False
+
+
+def _known_here_told(conn, text: str, location_id: int | None) -> Any:
+    """The one living person at this place whose name (full, or a first name only they wear here)
+    someone in ``text`` tells as their own ("I'm Wat Westcott"); None when none or several."""
+    if not str(text or "").strip() or not location_id:
+        return None
+    try:
+        rows = conn.execute(
+            "SELECT * FROM npcs WHERE location_id = ? AND COALESCE(died_turn, 0) = 0", (int(location_id),)
+        ).fetchall()
+    except Exception:
+        return None
+    firsts: dict[str, int] = {}
+    for r in rows:
+        first = (str(r["name"] or "").split() or [""])[0].lower()
+        firsts[first] = firsts.get(first, 0) + 1
+    found = []
+    for r in rows:
+        name = str(r["name"] or "").strip()
+        if not name or re.search(r"\d", name):
+            continue
+        first = name.split()[0]
+        if _name_self_told(text, name) or (
+            " " in name and len(first) >= 3 and firsts.get(first.lower()) == 1 and _name_self_told(text, first)
+        ):
+            found.append(r)
+    return found[0] if len(found) == 1 else None
 
 
 def _role_held_by_other_here(conn, role: str, existing: Any, location_id: Any) -> bool:
@@ -17942,6 +18125,13 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
     for key in ("name", "role"):
         raw = str(npc.get(key) or "")
         cleaned = re.sub(r"^(?:[-–—*•:=]+\s*|(?:name|role)\s*[:=]\s*)+", "", raw.strip(), flags=re.I).strip()
+        # Nor an op word: "Quentin Heddle NPC" stood beside Quentin Heddle (staged full10, items T23).
+        from app.turn_dsl import strip_op_labels
+
+        unlabelled = strip_op_labels(cleaned)
+        if unlabelled and unlabelled != cleaned:
+            turn_ledger.note("npc", "op_word_dropped_from_field", field=key, given=cleaned[:80], kept=unlabelled[:80])
+            cleaned = unlabelled
         if cleaned != raw.strip() and cleaned:
             npc[key] = cleaned
             if key == "name":
@@ -17955,6 +18145,18 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
         name = bare
         npc["name"] = name
     code = norm_name(str(npc.get("code") or ""))  # an op's code None is no code, not "None"
+    # A name that is a person's code on record is a reference to that person: NPC_NEW "I",
+    # "bandit" for Bandit 1 [[I]] drew a new "Randolph" beside the two bandits (staged full10,
+    # skills T18). The engine's codes are its own references, like @I in the player's line.
+    if re.fullmatch(r"[A-Z]{1,3}", name or "") and (not code or code.upper() == name):
+        try:
+            coded = conn.execute("SELECT code FROM npcs WHERE code = ?", (name,)).fetchone()
+        except Exception:
+            coded = None
+        if coded is not None:
+            turn_ledger.note("npc", "name_is_a_person_code", code=name)
+            code, name = name, ""
+            npc["code"], npc["name"] = code, ""
     # Never look up / treat location or item codes as NPC codes
     if _is_place_or_item_code(code) or re.fullmatch(r"I\d+|E\d+", code, re.I):
         code = ""
@@ -17992,9 +18194,22 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
                 role_words = re.findall(r"[a-z]+", str(npc.get("role") or "").lower())
                 kind = _unnamed_name.kind_head(str(by_code_row["kind"] or ""))
                 stored_role_words = {_unnamed_name.singular(w) for w in re.findall(r"[a-z]+", str(by_code_row["role"] or "").lower())}
-                if (not role_words or _unnamed_name.singular(role_words[-1]) == kind
+                name_words = name.split()
+                # The engine's own binding step tied this name to the numbered row (the figure's
+                # trade here, or the name told to the player who addressed it), or the op's name
+                # opens on the row's kind ("Master Elric" for Master 1): it is that figure, named.
+                # Staged full10, fighting T37: ROLE "master dancer" (last word not the kind) let a
+                # second row "Elric" be minted beside Master 1.
+                engine_bound = str(npc.get("_bound_to_numbered") or "").upper() == code.upper()
+                titled = len(name_words) >= 2 and _unnamed_name.singular(name_words[0].lower()) == kind
+                if engine_bound or titled or (not role_words or _unnamed_name.singular(role_words[-1]) == kind
                         or _unnamed_name.singular(role_words[-1]) in stored_role_words
                         or str(npc.get("role") or "").strip().lower() in _PLACEHOLDER_ROLES):
+                    if titled or (len(name_words) >= 2 and name_words[0].lower() in set(role_words) | stored_role_words
+                                  and name_words[0].lower() not in _NOT_A_JOB):
+                        # The title is no part of the name: Master 1 is "Elric", not "Master Elric".
+                        name = " ".join(name_words[1:])
+                        npc["name"] = name
                     if npc.get("_name_shown") is False:
                         # A name only the op gives, never in the prose the player
                         # read, does not replace the label they were shown: the
@@ -18175,6 +18390,8 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
                 role = str(existing["role"] or role)
         if existing is not None and _stays_with_player(conn, existing, location_id, npc):
             location_id = int(existing["location_id"])
+        if existing is not None and not _op_move_allowed(conn, existing, location_id, npc):
+            location_id = int(existing["location_id"])
         if (
             existing is not None
             and int(existing["location_id"] or 0) != int(location_id or 0)
@@ -18198,6 +18415,8 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
 
     if existing is not None and _stays_with_player(conn, existing, location_id, npc):
         location_id = int(existing["location_id"])
+    if existing is not None and not _op_move_allowed(conn, existing, location_id, npc):
+        location_id = int(existing["location_id"])
 
     if existing:
         # Shell / nameless / background: refuse full-cast promotion from LLM dumps
@@ -18216,7 +18435,7 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
             shell_summary = str(existing["summary"] or "")
             attitude = _stance_not_a_mood(existing, attitude)
             attitude = _attitude_not_warmed_by_blows(conn, existing, attitude)
-            attitude = _attitude_needs_the_scene(existing, attitude, npc)
+            attitude = _attitude_needs_the_scene(existing, attitude, npc, location_id)
             if short_sum and short_sum[:40] not in shell_summary:
                 shell_summary = _merge_text(shell_summary, short_sum, 400)
             conn.execute(
@@ -18290,7 +18509,7 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
             attitude = stored_attitude
         attitude = _stance_not_a_mood(existing, attitude)
         attitude = _attitude_not_warmed_by_blows(conn, existing, attitude)
-        attitude = _attitude_needs_the_scene(existing, attitude, npc)
+        attitude = _attitude_needs_the_scene(existing, attitude, npc, location_id)
         if not str(npc.get("rank") or npc.get("overall_rank") or "").strip():
             rank = ""
         conn.execute(
@@ -18408,6 +18627,7 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
     from app.example_pools import record_npc_name
 
     record_npc_name(conn, new_code, name)
+    _fill_health_at_creation(conn, new_id)
     return new_id
 
 
@@ -22293,6 +22513,15 @@ def _apply_gm_events(conn, gm_events: list[dict[str, Any]], turn: int) -> None:
             continue
         summary = str(event.get("summary") or event.get("secret") or event.get("plan") or "").strip()[:1400]
         trigger = str(event.get("trigger") or event.get("condition") or event.get("when") or "").strip()[:900]
+        # A stored note is words, not op words or a bare "no": GM "no" "GM note" was filed as an
+        # event (staged full10, people T5; the parser now drops that op, this is the writer's check).
+        from app.turn_dsl import strip_op_labels
+
+        summary, trigger = strip_op_labels(summary), strip_op_labels(trigger)
+        empty = {"", "no", "none", "not", "n/a", "nothing", "note"}  # "GM note" is "note" once GM goes
+        if summary.lower().strip(" .") in empty and trigger.lower().strip(" .") in empty:
+            turn_ledger.note("gm", "placeholder_note_dropped", trigger=trigger[:60], summary=summary[:60])
+            continue
         if not summary and not trigger:
             continue
         status = str(event.get("status") or "pending").strip().lower()[:40]
@@ -22458,6 +22687,14 @@ def _apply_conversations(
         # (staged full9, people T1) is "Kendra Sowerby offered odd jobs".
         summary = _talk_text_named(conn, str(convo.get("summary") or ""))[:1400]
         convo = {**convo, "topic": _talk_text_named(conn, str(convo.get("topic") or ""))}
+        # Nor op words: TALK "a woman" QUOTE "rare mushrooms ..." stored topic and summary
+        # opening "QUOTE" (staged full10, people T1). One check at the writer.
+        from app.turn_dsl import strip_op_labels
+
+        if strip_op_labels(summary) != summary.strip() or strip_op_labels(convo["topic"]) != str(convo["topic"]).strip():
+            turn_ledger.note("conversation", "op_word_dropped_from_field", given=summary[:80])
+            summary = strip_op_labels(summary)
+            convo["topic"] = strip_op_labels(convo["topic"])
         if not summary:
             if not str(convo.get("npc_code") or convo.get("npc") or "").strip():
                 continue
@@ -22937,6 +23174,40 @@ def _role_from_sentence(sentence: str, hint: str) -> str:
     return best
 
 
+def _trade_shown_for_name(text: str, name: str) -> str:
+    """The trade the prose gives a person it names, from the figure it names them as.
+
+    "a scribe is carefully rolling ... scrolls. She looks up ... 'I am Avice Upcott'" and "the
+    cooper Godfrey Bexley" were filed "passerby" (staged full10, relationships T1, T5): the kept
+    prose's trade wins over the empty role. Only a trade word of _SENTENCE_ROLE_WORDS standing as a
+    figure ("a/the <trade>", not "the blacksmith's"), in the naming sentence or the three before it,
+    the nearest one before the name first. "" when there is none.
+    """
+    flat = re.sub(r"\s+", " ", re.sub(r"\s*\[\[[^\]]*\]\]", "", str(text or ""))).strip()
+    at = flat.find(str(name or "").strip())
+    if not name or at < 0:
+        return ""
+    sentences = list(re.finditer(r"[^.!?]+[.!?\"”]*", flat))
+    index = next((i for i, s in enumerate(sentences) if s.start() <= at < s.end()), -1)
+    if index < 0:
+        return ""
+    start = sentences[max(0, index - 3)].start()
+    end = sentences[index].end()
+    window = flat[start:end]
+    # Outside speech only: a trade someone talks about is not who they are.
+    unspoken_window = re.sub(r'"[^"]*"|“[^”]*”', lambda m: " " * len(m.group(0)), window)
+    words = "|".join(sorted((re.escape(w) for w in _SENTENCE_ROLE_WORDS), key=len, reverse=True))
+    found = [
+        (m.start(), m.group(1).lower())
+        for m in re.finditer(rf"\b(?:a|an|the|other)\s+(?:[a-z'-]+\s+){{0,2}}?({words})\b(?!['’]s)", unspoken_window, re.I)
+    ]
+    if not found:
+        return ""
+    rel = at - start
+    before = [f for f in found if f[0] < rel]
+    return (before[-1] if before else found[0])[1]
+
+
 def _seed_role_for(conn, location_id: int, hint: str, index: int, salt: Any = "", salt_sentence: str = "") -> str:
     """
     An occupation for a prose-seeded face, avoiding roles already standing here.
@@ -23062,6 +23333,22 @@ _QUALITY_OF_RE = re.compile(
 )
 
 
+def _player_quote_spans(text: str) -> list[tuple[int, int]]:
+    """Where the player's own quoted lines stand in the prose: a quote tagged "you ask" / "you say"
+    just after it, or led by "you say," in its own sentence."""
+    from app.narration_pipeline import _PLAYER_SPEECH_VERB_RE
+
+    spans: list[tuple[int, int]] = []
+    for m in re.finditer(r'"[^"\n]*"|“[^”\n]*”', text):
+        after = text[m.end(): m.end() + 40]
+        lead = re.split(r"[.!?\"”\n]", text[max(0, m.start() - 80): m.start()])[-1]
+        if re.match(r"\s*,?\s*" + _PLAYER_SPEECH_VERB_RE.pattern, after, re.I) or (
+            _PLAYER_SPEECH_VERB_RE.search(lead) and re.search(r"[,:]\s*$", lead)
+        ):
+            spans.append((m.start(), m.end()))
+    return spans
+
+
 def _figure_hints(text: str, known_names: Any = ()) -> list[str]:
     """People the prose shows who might be new: described strangers and named
     speakers. A later "the <...> <noun>" with the noun of an earlier hint is the
@@ -23069,7 +23356,12 @@ def _figure_hints(text: str, known_names: Any = ()) -> list[str]:
     known = {str(n or "").strip().lower() for n in known_names or () if str(n or "").strip()}
     known |= {n.split()[0] for n in list(known) if n.split()}
     found: list[tuple[int, str, str]] = []
+    # The player's own quoted words show no one: "Thank you for trusting a stranger," you ask
+    # filed "Stranger 1" beside the older man Tilda pointed out (staged full10, fighting T5).
+    players_words = _player_quote_spans(str(text or ""))
     for match in _FIGURE_HINT_RE.finditer(str(text or "")):
+        if any(start <= match.start() < end for start, end in players_words):
+            continue
         if re.search(r"\b(?:like|as|than|as\s+if|as\s+though)\s*$", str(text)[: match.start()], re.I):
             continue  # a simile: "like a man waiting for a trap to spring"
         # A quality measured by a figure is a description of someone here:
@@ -23131,6 +23423,16 @@ def _figure_hints(text: str, known_names: Any = ()) -> list[str]:
     # A vague shape the prose then says what it is ("a figure approaching ...
     # It's a young woman") is one person, not two (Saltmarrow 7B #73, T38:
     # 'a figure' and 'a young woman' seeded Matilda and Nesta).
+    # Further apart too, when the prose keeps calling it "the figure" and the description's
+    # own clause says what it is: "a figure in the distance ... The figure on the road has
+    # continued walking ... they are a man with a thick beard" filed Figure 1 and Man 1
+    # (staged full10, map T17).
+    def _named_back(pos: int, hint: str, noun: str, nxt: tuple[int, str, str]) -> bool:
+        gap = str(text)[pos + len(hint): nxt[0]]
+        clause = re.split(r"[.!?\n]", gap)[-1]
+        return bool(re.search(rf"\bthe\s+{re.escape(noun)}\b", gap, re.I)) and bool(
+            re.search(r"\b(?:it|this|that|they|he|she)\s*(?:'s|’s|\s+is|\s+was|\s+are|\s+were)\s*$", clause, re.I))
+
     found = [
         (pos, hint, noun)
         for index, (pos, hint, noun) in enumerate(found)
@@ -23138,8 +23440,11 @@ def _figure_hints(text: str, known_names: Any = ()) -> list[str]:
             noun in _VAGUE_FIGURES
             and index + 1 < len(found)
             and found[index + 1][2] not in _VAGUE_FIGURES
-            and found[index + 1][0] - pos <= 240
-            and _SAME_FIGURE_RE.search(str(text)[pos + len(hint): found[index + 1][0]])
+            and (
+                (found[index + 1][0] - pos <= 240
+                 and _SAME_FIGURE_RE.search(str(text)[pos + len(hint): found[index + 1][0]]))
+                or _named_back(pos, hint, noun, found[index + 1])
+            )
         )
     ]
     hints: list[str] = []
@@ -23469,6 +23774,19 @@ def _figures_of_people_here(conn, text: str, unspoken: str, figures: list[str]) 
     return out
 
 
+def _figure_in_nobody_clause(text: str, hint: str) -> bool:
+    """The figure stands in a clause whose subject is no one: "None stop to chat with a stranger."
+
+    That stranger is the player, and the clause shows nobody: NPC_NEW "Rosalind Langley", a name
+    the prose never says, was bound to it and filed on the road (staged full10, magic T9).
+    """
+    at = str(text or "").find(hint)
+    if at < 0:
+        return False
+    clause = re.split(r"[.!?;:\n]|\s[-–—]\s", text[:at])[-1]
+    return bool(re.match(r"\s*(?:none|no\s+one|no-one|nobody|not\s+one|neither)\b", clause, re.I))
+
+
 def _npcs_shown_in_prose(conn, npcs: list[dict[str, Any]], narration: str) -> list[dict[str, Any]]:
     """Keep a new person only if the prose shows them.
 
@@ -23638,6 +23956,14 @@ def _npcs_shown_in_prose(conn, npcs: list[dict[str, Any]], narration: str) -> li
     except Exception:
         known_names = []
     known_names += [str(n.get("name") or "") for n in npcs if n not in unshown]
+    # People the prose itself introduces by name own their own descriptions: "the cooper Godfrey
+    # Bexley, a man in his fifties" was bound to an op-only "Amice Langley" (redrawn "Hamon", a
+    # charm seller the story never showed) while Godfrey was filed beside him (staged full10,
+    # relationships T5). Their appositions are not free figures for an unshown name.
+    try:
+        known_names += [p["name"] for p in _introduced_people(text, known_names)]
+    except Exception:
+        pass
     # A figure phrase already bound to someone here is that person (#74): it
     # is not free for a second name.
     taken = _figure_aliases_here(conn)
@@ -23668,7 +23994,8 @@ def _npcs_shown_in_prose(conn, npcs: list[dict[str, Any]], narration: str) -> li
     # minted at the tally house (8B run 148, T40).
     figures = [h for h in _figure_hints(unspoken, known_names)
                if h.split()[0].lower() in {"a", "an", "the"} and _figure_alias(h) not in taken
-               and not _is_someone_heres_job(h) and not _figure_gone(unspoken, h)]
+               and not _is_someone_heres_job(h) and not _figure_gone(unspoken, h)
+               and not _figure_in_nobody_clause(unspoken, h)]
     # A figure that is someone already here is no one new: an op name the prose
     # never says does not take it (staged full6: "the market guard, Millicent
     # Sowerby" was bound to NPC_NEW "Dunstan Pollard", redrawn "Edwina", at
@@ -23729,6 +24056,9 @@ def _npcs_shown_in_prose(conn, npcs: list[dict[str, Any]], narration: str) -> li
                     npc["name"] = str(twin["name"] or npc_name)
                 if str(twin["code"] or "").strip():
                     npc["code"] = str(twin["code"])
+                    # The engine bound this name to the row: _upsert_npc names it, never mints
+                    # a second (staged full10, fighting T37: "Master Elric" for Master 1).
+                    npc["_bound_to_numbered"] = str(twin["code"])
                 keep_ids.add(id(npc))
                 continue
         # "The trader at the post, a woman with a sharp gaze": the role is in the figure's sentence.
@@ -24659,6 +24989,15 @@ def _ensure_npcs_from_narration(
                 turn_ledger.note("npc", "figure_is_listed_person", hint=h)
                 seen_at.add(at)
                 continue
+            # A figure that tells a name of its own which someone here already wears is that
+            # person: 'a short, stocky man steps out ... "I'm Wat Westcott," he says' filed
+            # "Fellow 1" beside Wat (staged full10, fighting T22).
+            teller = _known_here_told(conn, " ".join(flat_sentences[at:at + 3]) if at >= 0 else "", int(location_id))
+            if teller is not None:
+                turn_ledger.note("npc", "figure_told_known_name", hint=h, name=str(teller["name"] or ""),
+                                 code=str(teller["code"] or ""))
+                seen_at.add(at)
+                continue
             # A hint whose sentence opens on he/she points back to the person
             # the sentence before names: "Rafe ... watches from the corner. He's
             # a man who speaks with actions, not promises" seeded a drawn "Eadric
@@ -24702,6 +25041,12 @@ def _ensure_npcs_from_narration(
         # drop the name: "a figure standing at the bow—Captain Miren" and "a man
         # with a weathered face" stored only a drawn dock hand (8B run 101, T4).
     created_intro: list[dict[str, Any]] = []
+    for introduced in introduced_all:
+        if not str(introduced.get("role") or "").strip():
+            shown_trade = _trade_shown_for_name(text, introduced["name"])
+            if shown_trade:
+                introduced["role"] = shown_trade
+                turn_ledger.note("npc", "role_from_figure_named", name=introduced["name"], role=shown_trade)
     for index, introduced in enumerate(introduced_all):
         # Someone passed on the way stands in the town, not where the walk ends:
         # "You pass a water carrier named Tam Radley ... You reach the docks"
@@ -24714,6 +25059,23 @@ def _ensure_npcs_from_narration(
             parent = int(venues._field(here_row, "parent_id", 0) or 0) if here_row is not None else 0
             if parent:
                 intro_at = parent
+        # A titled form of someone here is that person: "I am Master Elric" once Master 1 is
+        # Elric (staged full10, fighting T37). The words after the title are the whole name of
+        # exactly one living person at this place.
+        words = str(introduced["name"]).split()
+        tail_rows = []
+        for cut in range(1, len(words)):
+            tail = " ".join(words[cut:])
+            tail_rows = conn.execute(
+                "SELECT code, name FROM npcs WHERE location_id = ? AND name = ? COLLATE NOCASE "
+                "AND COALESCE(died_turn, 0) = 0", (int(location_id), tail),
+            ).fetchall()
+            if tail_rows:
+                break
+        if len(tail_rows) == 1:
+            turn_ledger.note("npc", "titled_name_is_known_person", name=introduced["name"],
+                             known=str(tail_rows[0]["name"] or ""), code=str(tail_rows[0]["code"] or ""))
+            continue
         # A name told for a numbered figure here is that figure's name now:
         # "the raider, who says his name is Kade" (app/unnamed.py).
         try:
@@ -25000,11 +25362,33 @@ def strip_rule_text_from_result(result: dict[str, Any]) -> list[str]:
 _PACKET_KEY_ONLY_RE = re.compile(r"[a-z]+(?:_[a-z]+)+")
 
 
+_NOTE_CODE_RE = re.compile(r"\s*\[\[[A-Za-z0-9]+\]\]|(?<![\w@])@[A-Z]{1,3}\d{0,3}(?![\w])")
+# A bare "L2" is only a code beside a bracketed one; alone it may be a real word ("a B2 pencil").
+_NOTE_BARE_CODE_RE = re.compile(r"(?<![\w@])[A-Z]\d{1,3}(?=\s*\[\[)")
+
+
+def _note_without_codes(text: str) -> str:
+    """A note's text without engine codes: "parchment maker, L2 [[R2]], is looking at you" ->
+    "parchment maker, is looking at you" (staged full10, settings setup 1). Codes are the
+    engine's references, never part of a stored description or memory."""
+    raw = str(text or "")
+    if not _NOTE_CODE_RE.search(raw):
+        return raw
+    out = _NOTE_CODE_RE.sub("", _NOTE_BARE_CODE_RE.sub("", raw))
+    out = re.sub(r"(?:\s*,){2,}", ",", out)
+    out = re.sub(r"\s+([,.;:!?])", r"\1", out)
+    out = re.sub(r"^\s*[,;:]\s*", "", re.sub(r"\s{2,}", " ", out)).strip()
+    turn_ledger.note("npc", "codes_dropped_from_note", text=raw[:120], kept=out[:120])
+    return out
+
+
 def _apply_index_updates(conn, updates: list[dict[str, Any]]) -> None:
     for update in updates:
         entity_type = str(update.get("entity_type") or "").lower()
         code = norm_name(str(update.get("code") or ""))
-        summary_append = str(update.get("summary_append") or "")[:1000]
+        summary_append = _note_without_codes(str(update.get("summary_append") or ""))[:1000]
+        if update.get("known_fact"):
+            update = {**update, "known_fact": _note_without_codes(str(update.get("known_fact") or ""))}
         if not entity_type or not code:
             continue
         # A bare packet key is the engine's word, not a fact: NPC_NOTE wrote
@@ -29781,6 +30165,10 @@ def apply_turn(
             max_npc_before = int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM npcs").fetchone()[0] or 0)
         except Exception:
             max_npc_before = 0
+        try:
+            max_place_before = int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM locations").fetchone()[0] or 0)
+        except Exception:
+            max_place_before = 0
         # Where the player stood when the turn began: someone left there is not
         # filed with the player after the move (app/whereabouts.py, #33).
         from app import whereabouts
@@ -30279,6 +30667,15 @@ def apply_turn(
                 try:
                     npc["_shown_here"] = _shown_in_story(conn, npc, _unspoken(narration or "") or narration)
                     npc["_role_in_story"] = _role_in_story(conn, npc, narration)
+                    # A line said to a name nobody on record wears (conversation.resolve
+                    # "unknown_name") is not this person's scene: the draft that turned it to
+                    # Madoc gave him "expert on all things furred" over "furrier" (staged
+                    # full10, items T16). A stored job is not rewritten off it.
+                    talk_turn = (prompt_context or {}).get("conversation_turn") if isinstance(prompt_context, dict) else None
+                    if npc["_role_in_story"] and isinstance(talk_turn, dict) and talk_turn.get("rule") == "unknown_name":
+                        npc["_role_in_story"] = False
+                        turn_ledger.note("npc", "role_story_not_theirs", name=str(npc.get("name") or ""),
+                                         said_to=str(talk_turn.get("unknown_name") or ""))
                     ppatch = result.get("player") if isinstance(result.get("player"), dict) else {}
                     npc["_player_moving"] = bool(ppatch.get("move_to_location") or ppatch.get("move_to_location_code")
                                                  or result.get("map_walk") or (
@@ -30837,6 +31234,10 @@ def apply_turn(
         _apply_conversations(conn, result.get("conversations") or [], turn, narration, player_input)
         _apply_response_drafts(conn, result.get("response_drafts") or [], turn)
         _apply_index_updates(conn, result.get("index_updates") or [])
+        try:
+            _fold_prefix_places(conn, max_place_before)
+        except Exception as exc:
+            turn_ledger.note("place", "prefix_fold_failed", error=f"{type(exc).__name__}: {exc}"[:160])
         _apply_ability_updates(conn, result.get("ability_updates") or [])
         _apply_deterministic_combat(conn, result.get("_deterministic_combat") or {}, turn)
         try:

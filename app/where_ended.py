@@ -345,6 +345,25 @@ def outside_place(conn, option: dict[str, Any], player_input: str) -> str:
     return code
 
 
+def _line_goes_to_person(conn, player_input: str, code: str) -> bool:
+    """The walk in the player's line ends at this person: "I walk up to Wat Westcott @B and ...".
+
+    The person is the place the line goes, by their tag or name right after "to"/"towards", so the
+    line's travel is the approach to someone already in the room; "and run for the gates" is not.
+    """
+    line = str(player_input or "")
+    try:
+        row = conn.execute("SELECT name FROM npcs WHERE UPPER(code) = ?", (code.upper(),)).fetchone()
+    except Exception:
+        row = None
+    name = str((row["name"] if row else "") or "").strip()
+    forms = [f"@{code}"] + ([name] if name else [])
+    if len(name.split()) > 1 and len(name.split()[0]) >= 3:
+        forms.append(name.split()[0])
+    marks = "|".join(re.escape(f) for f in sorted(forms, key=len, reverse=True))
+    return bool(re.search(rf"\b(?:to|towards?)\s+(?:{marks})(?![\w])", line, re.I))
+
+
 def attacked_here(conn, result: dict[str, Any], here_id: int) -> str:
     """The code of a living person the turn's rolled attack was aimed at who is at ``here_id``, else "".
 
@@ -616,7 +635,13 @@ def settle(conn, result: dict[str, Any], report: dict[str, Any], player_input: s
         if choice["kind"] == "here":
             turn_ledger.note("movement", "stays_as_shown", place=choice["name"], status=status)
             return report
-        aimed = attacked_here(conn, result, int(record.get("here_id") or 0)) if status == "not_travel" else ""
+        aimed = attacked_here(conn, result, int(record.get("here_id") or 0))
+        if aimed and status != "not_travel" and not _line_goes_to_person(conn, player_input, aimed):
+            # A line with travel in it keeps its walk unless the attack's target is the one it
+            # walks to: "I walk up to Wat Westcott @B and punch him in the face" moved the player
+            # to "Outside Cinderford Market" from a punch at his bench (staged full10, fighting
+            # T20). The rolled attack and its target's row decide it, not the travel words.
+            aimed = ""
         if aimed:
             # The line asked for no travel and its act was aimed at someone in
             # this room: a scene that ends elsewhere drifted (integ-r4 T3).

@@ -523,6 +523,69 @@ def _is_placeholder_aside(op: str, line: str) -> bool:
 _NEGATION_ASIDE_RE = re.compile(r"^[\"']?(?:not|no)\s+[a-z]+[\"']?\s*(?:[-–—(;,.:]|$)", re.I)
 
 
+_CONTRACT_LABELS: frozenset[str] | None = None
+
+
+def contract_labels() -> frozenset[str]:
+    """The op words and field labels the op list writes in capitals (NPC_NEW, NAME, ROLE, NPC, LOC)."""
+    global _CONTRACT_LABELS
+    if _CONTRACT_LABELS is None:
+        block = DSL_SYSTEM_PROMPT.split("Allowed opcodes", 1)[-1].split("\nRules:", 1)[0]
+        found = {w for w in re.findall(r"\b[A-Z][A-Z_]+\b", block) if len(w) >= 2}
+        _CONTRACT_LABELS = frozenset(found | set(OPCODES))
+    return _CONTRACT_LABELS
+
+
+def strip_op_labels(text: Any) -> str:
+    """A stored text field without the op list's words around it: 'Quentin Heddle NPC' is Quentin
+    Heddle, 'QUOTE rare mushrooms ...' is the mushrooms (staged full10, items T23, people T1).
+
+    Only whole words in capitals at the start or end: an op word or field label of the list, or
+    a capitalised label the model made up ("QUOTE") opening a phrase in lower case. Codes in
+    brackets go too. The words inside are left alone."""
+    out = re.sub(r"\s*\[\[[^\]]*\]\]", "", str(text or "")).strip()
+    labels = contract_labels()
+    for _ in range(4):
+        before = out
+        lead = re.match(r"^([A-Z][A-Z_]+)\b\s*[:=]?\s*(.*)$", out, re.S)
+        if lead and lead.group(2) and (
+            lead.group(1) in labels or (len(lead.group(1)) >= 4 and re.match(r"[\"“']?[a-z]", lead.group(2)))
+        ):
+            out = lead.group(2).strip()
+        tail = re.match(r"^(.*?)[\s,(]+([A-Z][A-Z_]+)\)?\s*$", out, re.S)
+        if tail and tail.group(1).strip() and tail.group(2) in labels:
+            out = tail.group(1).strip()
+        out = out.strip().strip("\"“”'").strip()
+        if out == before:
+            break
+    return out
+
+
+def _contract_words(op: str) -> frozenset[str]:
+    """The words the op list itself uses for this op (its own line and its name's parts)."""
+    block = DSL_SYSTEM_PROMPT.split("Allowed opcodes", 1)[-1].split("\nRules:", 1)[0]
+    words: set[str] = {part.lower() for part in op.split("_") if part}
+    for row in block.splitlines():
+        heads = re.match(r"\s*([A-Z_]+(?:\s*,\s*[A-Z_]+)*)\s*:", row)
+        if heads and op in {h.strip() for h in heads.group(1).split(",")}:
+            words |= {w.lower() for w in re.findall(r"[A-Za-z]+", row[heads.end():])}
+    return frozenset(words)
+
+
+def _says_its_own_op_is_empty(op: str, line: str) -> bool:
+    """'GM: no GM note': "no" and then only the op's own words is the op left empty (staged full10,
+    people T5 filed an event with trigger "no" and summary "GM note"). The test is the op list's
+    own words for that op, not a phrase list; "GM: no one has noticed" keeps its words."""
+    if op in _BAND_OPS:
+        return False
+    value = re.sub(r"^[A-Za-z_]+\s*:?\s*", "", line.strip(), count=1)
+    words = [w.lower() for w in re.findall(r"[A-Za-z]+", value)]
+    if len(words) < 2 or words[0] not in {"no", "none"} or len(words) > 6:
+        return False
+    own = _contract_words(op)
+    return all(w in own or w in _BARE_FUNCTION_WORDS for w in words[1:]) and any(w in own for w in words[1:])
+
+
 # waste100 T88/T91: the op list's own wording written back as an op line
 # ("NPC_NEW: ROLE followed by their job, the word NAME followed by a person's
 # name in quotes.") filed people and places named after the instructions. Five
@@ -677,6 +740,36 @@ def _unglue_field_labels(raw: str) -> str:
     return raw[: head.end()] + " " + re.sub(r"\s+", " ", body).strip()
 
 
+# The op list's own connecting words, written back around real values: 'NPC_NEW: NAME with "Elliot"
+# and ROLE with "innkeeper", then LOC with "here"' filed a person whose name, job and place were all
+# "with"; 'GM: in quotes "..."' an event triggered by "in" (staged full10, skills T6). The words are
+# the list's phrasing ("in quotes", "followed by", "then") and a bare "with"/"as" right before a quoted
+# value; only those standing in front of a quote or of a capital label go. Not a phrase list for
+# meaning: the values themselves are quoted and stay untouched.
+_CONTRACT_GLUE_RE = re.compile(
+    # Matched on the line with its quoted values masked to NUL bytes: a quote starts with "\0".
+    r"(?:(?<=\s)|^)(?:,\s*)?(?:then\s+|and\s+)?(?:in\s+quotes|followed\s+by|with|as)\s+(?=\0)"
+    r"|(?:,\s*|\s)(?:then|and)\s+(?=(?:in\s+quotes\s+)?\0|[A-Z][A-Z_]+\b)",
+)
+
+
+def _drop_contract_glue(raw: str) -> str:
+    head = re.match(r"^\s*([A-Za-z_]+)\s*:?\s*", raw)
+    if not head or not normalize_opcode(head.group(1)):
+        return raw
+    masked = re.sub(r'"(?:\\.|[^"\\])*"|“[^”]*”', lambda m: "\0" * len(m.group(0)), raw)
+    body_at = head.end()
+    out, last = [], body_at
+    for m in _CONTRACT_GLUE_RE.finditer(masked, body_at):
+        out.append(raw[last:m.start()])
+        out.append(" ")
+        last = m.end()
+    if not out:
+        return raw
+    out.append(raw[last:])
+    return raw[:body_at] + re.sub(r"[ \t]+", " ", "".join(out)).strip()
+
+
 def _tokenize_line(line: str) -> tuple[str, list[str], dict[str, str]]:
     """
     Tokenize an opcode line into:
@@ -687,6 +780,7 @@ def _tokenize_line(line: str) -> tuple[str, list[str], dict[str, str]]:
     if not raw or raw.startswith("#"):
         return "", [], {}
     raw = _unglue_field_labels(raw)
+    raw = _drop_contract_glue(raw)
 
     strings: list[str] = []
 
@@ -1129,6 +1223,7 @@ def parse_ops_detailed(
         # bare op word with nothing after it stays a malformed line.
         if canonical and (positionals or stripped.endswith(":")) and (
             _is_placeholder_op(canonical, positionals, flags) or _is_placeholder_aside(canonical, stripped)
+            or _says_its_own_op_is_empty(canonical, stripped)
         ):
             if placeholders is not None:
                 placeholders.append(stripped[:80])
@@ -1604,9 +1699,13 @@ def _apply_op(turn: dict[str, Any], entry: dict[str, Any]) -> None:
         # brings you to my shop on this fine market morn?"') is the topic, not a person: the
         # prose's speaker owns it (world._apply_conversations).
         topic = " ".join(args[1:]).strip() if len(args) > 1 else ""
+        if not topic.strip(" .,;:!?-"):
+            topic = ""  # a stray full stop is no topic
         from app.conversation import _spoken_span
 
-        if ref and " " in ref and _spoken_span(ref) and not topic:
+        # A lower-case phrase first is the topic too ('TALK: in quotes "boot repair needs ..."',
+        # staged full10, skills T6): a person's code or name is never written in lower case.
+        if ref and " " in ref and (_spoken_span(ref) or ref[:1].islower()) and not topic:
             code, topic = "", ref
         if not code and not topic:
             raise TurnDslError(f"TALK requires npc code on line {entry['line']}")

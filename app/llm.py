@@ -12307,6 +12307,19 @@ def _repair_entity_names_in_turn(result: dict[str, Any], context: dict[str, Any]
             npc["code"] = ""
         if re.fullmatch(r"L\d+|I\d+|E\d+", name, re.I):
             name = ""
+        # A kind the prose shows ("the larger bandit") is no one's name to replace: it stays for
+        # the kind settle and the numbered rows (unnamed.take_op_figures). Drawing a name here
+        # filed "Randolph" beside the two bandits and wrote "The larger Randolph" into the
+        # story (staged full10, skills T18).
+        if name and not code and not is_plausible_person_name(name):
+            try:
+                from app import unnamed as _unnamed_kind
+
+                if _unnamed_kind.op_kind(name, str(result.get("narration") or "")):
+                    cleaned_npcs.append(npc)
+                    continue
+            except Exception:
+                pass
         if not name or not is_plausible_person_name(name):
             fallback = ""
             if code and code_map.get(code) and is_plausible_person_name(code_map[code]):
