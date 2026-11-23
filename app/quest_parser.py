@@ -571,7 +571,16 @@ def _describes_work(text: str, match: re.Match) -> bool:
     before = text[start:match.start()]
     cop = _COPULA_BEFORE_RE.search(before)
     if not cop:
-        return False
+        # The noun phrase as the object of someone's verb in a statement: "You do honest work, and I am sorry I spoke
+        # so" was read as an ask for work, so Avice's "You're safe leaving valuables with him" skipped every gate an
+        # unasked line meets and was filed as the job "commend Godfrey's honesty" (staged full10, relationships T7).
+        # By grammar, as above: the clause that holds the phrase has words before it and none of them is the player
+        # (I, me, my, we, us, our) or "there". "I need some work", "give me any work" and "there must be some work"
+        # still ask; a clause that opens on the phrase ("Some work would do") is left an ask.
+        clause = re.split(r"[,;:—–-]|\b(?:and|but|so)\b", before, flags=re.I)[-1]
+        if not clause.strip():
+            return False
+        return not re.search(r"\b(?:i|me|my|we|us|our|there)\b|\bi['’]", clause, re.I)
     subject = before[:cop.start()]
     if re.search(r"\bthere\b", f"{subject[-12:]} {before[cop.end():]}", re.I):
         return False
@@ -1257,12 +1266,11 @@ def evidence_found(evidence: str, *texts: str) -> bool:
 
 
 def _int(value: Any, default: int = 0) -> int:
-    # A missing value is the default, not a TypeError the turn ledger lists as swallowed (full10 relationships T7).
-    if value is None:
+    # A field with no value (None: a reward key the card left out) is the default, not a number to convert: float(None)
+    # raised a TypeError on every turn that read a card (staged full10, relationships T7 and most quest turns).
+    if value is None or isinstance(value, bool):
         return default
     try:
-        if isinstance(value, bool):
-            return default
         if isinstance(value, str):
             m = re.search(r"-?\d+", value)
             return int(m.group(0)) if m else default
@@ -3055,22 +3063,12 @@ def apply_quest_changes(
                         (ref, ref),
                     )
         for told in accepted.get("retold") or []:
-            # Only a job not yet taken or begun is rewritten.
-            if not conn.execute("SELECT 1 FROM quests WHERE id = ? AND status = 'offered' AND COALESCE(current_step, 1) = 1",
-                                (told["quest_id"],)).fetchone():
-                continue
-            conn.execute("UPDATE quests SET title = ?, description = ?, total_steps = ? WHERE id = ?",
-                         (told["title"], told["summary"], len(told["steps"]), told["quest_id"]))
-            conn.execute("DELETE FROM quest_steps WHERE quest_id = ?", (told["quest_id"],))
-            for i, step in enumerate(told["steps"][:6], 1):
-                conn.execute(
-                    "INSERT INTO quest_steps (quest_id, step_number, title, description, location_code, location_name, "
-                    "location_coords, status, hidden, revealed_at_step, notes) VALUES (?, ?, ?, ?, ?, ?, '', ?, 0, 0, '')",
-                    (told["quest_id"], i, str(step.get("title") or f"Step {i}"), str(step.get("description") or ""),
-                     str(step.get("location_code") or ""), str(step.get("location_name") or ""),
-                     "active" if i == 1 else "pending"),
-                )
-            turn_ledger.note("quest", "offer_retold", quest=str(told.get("code") or told["quest_id"]), title=told["title"])
+            # A retelling binds to the job on record by its reference and changes nothing stored: the title and the
+            # steps stay as filed. "nursemaid" and then "extra hand" replaced Q1's title and its step text each time
+            # Tilda spoke of the work again (staged full10, fighting T36, T48). Jobs bind by reference, not title
+            # (CLAUDE.md, 2026-10-18); the retelling is noted, not written.
+            turn_ledger.note("quest", "offer_retold", quest=str(told.get("code") or told["quest_id"]), title=told["title"],
+                             kept="title and steps as on record")
         for item in accepted["new"]:
             target_id = None
             _file_step_places(conn, item)
@@ -3078,6 +3076,17 @@ def apply_quest_changes(
             if first_code:
                 row = conn.execute("SELECT id FROM locations WHERE code = ?", (first_code,)).fetchone()
                 target_id = int(row["id"]) if row else None
+            if item["status"] == "active" and not item["reward"].get("gold") and not item["reward"].get("units"):
+                # Taken this turn with no sum on the card: the pay the giver said last turn is the job's pay from the
+                # moment it is filed, never the engine's default (staged full10, factions T6).
+                said = pay_said_last_turn(conn, int(turn), item.get("giver_npc_id"))
+                if said:
+                    cset = currency.current_set()
+                    gold = max(0, min(REWARD_GOLD_CAP, currency.whole_legacy(currency.legacy_value(said, cset))))
+                    if gold:
+                        item["reward"]["gold"] = gold
+                        item["reward"]["units"] = said if gold < REWARD_GOLD_CAP else currency.from_legacy_gold(gold, cset)
+                        turn_ledger.note("quest", "pay_from_last_turn_offer", title=item["title"], units=said)
             description = item["summary"]
             if item["reward"]["text"]:
                 description = f"{description} Promised: {item['reward']['text']}"
@@ -3431,6 +3440,45 @@ def _echoes(span: str, own: str) -> bool:
     return bool(words) and len(words & own_words) * 2 >= len(words)
 
 
+def pay_said_last_turn(conn, turn: int, giver_npc_id: Any) -> int:
+    """The one wage the giver's own spoken lines named on the turn before, exact in base units; 0 for none or several.
+
+    A job filed on the turn the player takes it ("Then it is agreed: I accept the job for that pay") answers an offer
+    made a turn earlier, and that earlier line holds the pay: Eadric's "If you can carry those bags up to our
+    stockyard, we'll pay you well. Twenty silver for a full cartload" was the offer, his next turn's "you'll receive a
+    fair wage" named no sum, so the row took the engine's 28800 for a job priced at 2000 (staged full10, factions T6).
+    The engine's own record (the journal's narration of that turn) is read, only the giver's lines, only a sum the line
+    pays for work (``pays_for_work``), and only when exactly one sum is said.
+    """
+    try:
+        gid = int(giver_npc_id or 0)
+    except (TypeError, ValueError):
+        return 0
+    if gid <= 0 or int(turn or 0) <= 1:
+        return 0
+    giver = conn.execute("SELECT id, code, name, role FROM npcs WHERE id = ?", (gid,)).fetchone()
+    row = conn.execute(
+        "SELECT content FROM journal WHERE kind = 'narration' AND turn = ? ORDER BY id DESC LIMIT 1", (int(turn) - 1,)
+    ).fetchone()
+    if not giver or not row or not giver["code"]:
+        return 0
+    from app.conversation import spoken_lines
+
+    try:
+        lines = spoken_lines(str(row["content"] or ""), [dict(giver)])
+    except Exception:
+        return 0
+    sums: list[int] = []
+    for entry in lines:
+        line = str(entry.get("line") or "")
+        if str(entry.get("code") or "") != str(giver["code"]) or not pays_for_work(line):
+            continue
+        units = stated_pay_units(line)
+        if units and units not in sums:
+            sums.append(units)
+    return sums[0] if len(sums) == 1 else 0
+
+
 def story_pay_units(number: Any, text: Any = "") -> int:
     """A job's pay as the story names it, exact in the world's base units.
 
@@ -3556,7 +3604,8 @@ _ASKS_PRICE_RE = re.compile(
 # packages for two silver"): the thing named is the work's object, not goods changing hands. A sum the player pays
 # for a thing ("Sell me the rope", "five silver for the lantern") is the Clerk's.
 _FOR_THE_WORK_RE = re.compile(
-    r"\bfor\s+(?:the|this|that|your|each|every|a|one)\s+(?:\w+\s+)?"
+    # Any determiner, possessives included: "They'll pay well for its safe delivery" (staged full10, magic T4).
+    r"\bfor\s+(?:the|this|that|your|each|every|a|one|its|his|her|their|our|my)\s+(?:\w+\s+)?"
     r"(?:job|work|task|errand|run|trip|delivery|deliveries|haul|shift|day['’]s\s+work|labou?r|trouble|help|service)\b",
     re.I,
 )
@@ -3708,7 +3757,11 @@ def settle_agreed_price(conn, *, narration: str, player_input: str = "", turn: i
     return change
 
 
-_FOR_THE_WORK_RE = re.compile(
+# Coin handed over FOR work already done ("you've earned this", "for the sorting"): the hand-in reader's. It had the
+# same name as the wage reader's _FOR_THE_WORK_RE above and replaced it at import, so quest_parser.pays_for_work
+# never read "for the delivery", "for the run" or "for the trip" as pay for work (staged full10, magic T4: the
+# wage for carrying the sealed letter was filed by the Clerk as a buy offer for the letter at 100).
+_PAID_FOR_THE_WORK_RE = re.compile(
     r"\b(?:earned|for\s+(?:the|your|this|that|all\s+the)\s+(?:work|job|help|trouble|efforts?|labou?r|sorting|haul\w*)|"
     r"your\s+(?:pay|wages?|due|cut)|as\s+promised|as\s+agreed|well\s+done)\b",
     re.I,
@@ -3840,6 +3893,6 @@ def job_paid_in_prose(conn, *, narration: str, coin_in: int, skip_ids: set[int] 
     exact = [q for q in jobs if int(q.get("reward_gold") or 0) == int(coin_in)]
     if len(exact) == 1:
         return exact[0]
-    if len(jobs) == 1 and (_FOR_THE_WORK_RE.search(narration) or _quote_names_the_job(narration, jobs[0])):
+    if len(jobs) == 1 and (_PAID_FOR_THE_WORK_RE.search(narration) or _quote_names_the_job(narration, jobs[0])):
         return jobs[0]
     return None

@@ -628,6 +628,19 @@ def _deed_text(text: str) -> str:
     return flat
 
 
+def _deed_is_the_step(deed: str, step: dict[str, Any]) -> bool:
+    """The deed's act is the step's own act: the deed's first naming word is one of the step's naming words. No model."""
+    from app.quest_parser import _work_stems
+
+    import re as _re
+
+    words = [w for w in _re.findall(r"[a-z]{3,}", str(deed or "").lower())]
+    head = next((w for w in words if _work_stems(w)), "")
+    if not head:
+        return False
+    return bool(_work_stems(head) & _work_stems(f"{step.get('title') or ''} {step.get('description') or ''}"))
+
+
 def log_job_progress(
     conn, quest_id: int, deed: str, *, turn: int = 0, source: str = "", done: bool = True
 ) -> dict[str, Any] | None:
@@ -654,6 +667,22 @@ def log_job_progress(
     total = int(quest.get("total_steps") or 1)
     logged = sum(1 for s in quest.get("steps") or [] if "progress:" in str(s.get("notes") or ""))
     out = {"code": code, "deed": deed, "step": 0, "source": str(source or "")[:40]}
+    open_step = next((s for s in quest.get("steps") or [] if int(s.get("step_number") or 0) == current), None)
+    if done and open_step is not None and _deed_is_the_step(deed, open_step):
+        # The deed is the open step's own work ("carrying" for "carry bags of salt from docks to stockyard"): progress on
+        # a job completes the step it is, it never adds a step. A new done step "Carrying" was inserted and the
+        # original renumbered to 2 of 2, still active, until the hand-in (staged full10, factions T16). The step is
+        # marked done in place; the job stays active, so the hand-in still completes and pays it.
+        if str(open_step.get("status") or "") != "completed":
+            conn.execute(
+                "UPDATE quest_steps SET status = 'completed', completed_turn = ?, "
+                "notes = TRIM(COALESCE(notes, '') || ' ' || ?) WHERE quest_id = ? AND step_number = ?",
+                (int(turn), f"{marker}; {source}"[:200], int(quest_id), current),
+            )
+            out["step"] = current
+        out["in_place"] = True
+        _offer_journal(conn, turn, f"Job progress: {quest['title']}: {deed}")
+        return out
     if done and logged < MAX_PROGRESS_STEPS and current == total:
         # The open task is the last step: it moves down one and the deed takes its place.
         conn.execute(

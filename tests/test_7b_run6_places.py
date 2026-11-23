@@ -939,9 +939,11 @@ class AJobToldAgainTakesTheTelling(unittest.TestCase):
                                              turn=3)
             rows = [tuple(r) for r in conn.execute("SELECT id, title, status FROM quests")]
             step = conn.execute("SELECT title FROM quest_steps WHERE quest_id = ?", (qid,)).fetchone()[0]
+        # The telling binds to the offered job (one row, no duplicate). Since staged full10 (fighting T36, T48) a
+        # retelling no longer rewrites the stored title and steps: jobs bind by reference, and the retelling is noted.
         self.assertEqual(len(rows), 1, rows)
-        self.assertEqual(rows[0][1], "Fetch Salvage from the Docks")
-        self.assertEqual(step, "Fetch salvage from the docks")
+        self.assertEqual(rows[0][1], "Clear the Guild's Sheds")
+        self.assertEqual(step, "Gather tools from the storage room")
 
 
 class AShortNameIsTheKnownPlace(unittest.TestCase):

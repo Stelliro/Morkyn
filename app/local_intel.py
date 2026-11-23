@@ -137,10 +137,23 @@ _ASKS_WAY_RE = re.compile(
 )
 
 
+# The two way-cues that also ask about work: "looking for" + a work noun is looking for work, not for a place, and an
+# elliptical "where to" (no verb after it) asks the destination of the task just named. "I am looking for honest work.
+# Is there River Guild work to be had" and "Give me the job: what must I carry, where to, and what will the Guild pay
+# me?" were read as the guild-hall question again (staged full10, factions T4, T5): "guild" there names the employer.
+# By grammar: the cue's own object decides; "I'm looking for the guild" and "where to find the hall" still ask the way.
+_WORK_NOT_WAY_RE = re.compile(
+    r"\blooking\s+for\s+(?:some\s+|any\s+|honest\s+|paying\s+|steady\s+|a\s+bit\s+of\s+)?(?:work|a\s+job|jobs|employment|"
+    r"an?\s+errand|errands|a\s+task|tasks|hire|coin)\b"
+    r"|\bwhere\s+to\b(?=\s*(?:[,;:?.!]|$|and\b|or\b))",
+    re.I,
+)
+
+
 def parse_direction_question(text: str) -> dict[str, Any] | None:
     """Return the ask, or None when the line is not a where-question."""
     low = _norm_question(text)
-    if not low or not _ASKS_WAY_RE.search(low):
+    if not low or not _ASKS_WAY_RE.search(_WORK_NOT_WAY_RE.sub(" ", low)):
         return None
     good = "general"
     found = False
@@ -1652,8 +1665,22 @@ def _record_hint(conn, hint: dict[str, Any] | None, turn: int, *, chart: dict[st
     if not chart or str(chart.get("scale") or "") != "world":
         return []
     notes: list[str] = []
+    # A mark the map already holds, told again: the same journal line and the same map save were written on each
+    # repeat (staged full10, factions T4, T5). A save write needs a cause; a repeat changes nothing, so it writes
+    # nothing and is noted.
+    label = str(hint.get("label") or hint.get("name") or "heard").strip()[:80] or "heard"
+    held = any(
+        isinstance(n, dict) and str(n.get("x")) == str(hint.get("x")) and str(n.get("y")) == str(hint.get("y"))
+        and str(n.get("label") or "") == label
+        for n in ((chart.get("knowledge") or {}).get("notes") or [])
+    ) if hint.get("x") is not None else False
     applied = apply_hint_to_map(chart, hint, save=False)
     if not applied.get("told"):
+        return []
+    if held and not applied.get("revealed"):
+        from app import turn_ledger
+
+        turn_ledger.note("map", "direction_already_marked", label=label, x=hint.get("x"), y=hint.get("y"))
         return []
     _save_map_payload(chart, conn=conn)
     # The stall or notice it pointed at is now told (docs/TownGrid.md 6):

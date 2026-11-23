@@ -213,7 +213,12 @@ def _names_pay(text: str) -> bool:
 
 
 _SUGGESTION_RE = re.compile(
-    r"\b(?:let['’]s|let\s+us|we\s+could|we\s+might|you\s+might|you\s+could|maybe|perhaps|why\s+don['’]t\s+(?:we|you)|"
+    # "We could use" / "we might need" is the speaker's own need, not a shared plan: the reeve's "Truth be told, we
+    # could use an extra pair of hands ... The River Guild is looking for someone to run some errands" was dropped as
+    # a suggestion, so the errand put to the player had no row until the accept (staged full10, persist T1). A
+    # suggestion proposes an act ("we could look", "you might find"); a modal before a verb of needing proposes none.
+    r"\b(?:let['’]s|let\s+us|we\s+could(?!\s+(?:really\s+)?(?:use|do\s+with)\b)|we\s+might(?!\s+(?:use|need)\b)|"
+    r"you\s+might|you\s+could|maybe|perhaps|why\s+don['’]t\s+(?:we|you)|"
     r"shall\s+we|how\s+about|"
     # "You should speak to the guildmaster. He'll know the details" filed a
     # job "Clear Credit with Guild" on the player's own question (8B run 148,
@@ -744,6 +749,16 @@ _PUT_TO_YOU_RE = re.compile(
     r"|\b(?:i|we)(?:['’]d|['’]ll|\s+will|\s+would|\s+could)?\s+(?:need|want|like|use)\s+(?!to\b)\w",
     re.I,
 )
+# The player as the one who wants a thing, not the one who does work: "If you need a pair of mittens while you're out
+# and about in this weather, come see me" is a seller's pitch; its "if you" put the mittens to the player as a task
+# and Madoc's sales chatter was filed as the job "Fur Salesman" (staged full10, items T38). By grammar, in the same
+# closed class as the address forms: "you" as the subject of a want verb with a thing (not "to" + an act) after it is
+# the player being served. Such a clause is no address form; "if you want to help, carry these" still is one.
+_PLAYERS_WISH_RE = re.compile(
+    r"\b(?:if|when|whenever|should)\s+you\s+(?:ever\s+)?(?:need|want|require|fancy|wish\s+for|"
+    r"(?:are|['’]re)\s+(?:after|in\s+need\s+of|looking\s+for))\s+(?!to\b)[^,.;!?]*",
+    re.I,
+)
 
 
 def put_to_player(card: dict[str, Any], candidate: dict[str, Any], named: list[str] | None = None) -> bool:
@@ -762,7 +777,7 @@ def put_to_player(card: dict[str, Any], candidate: dict[str, Any], named: list[s
         flat = re.sub(r"\s+", " ", sentence).strip()
         if not flat or not (_naming_stems(flat, drop) & wanted):
             continue
-        if _PUT_TO_YOU_RE.search(flat):
+        if _PUT_TO_YOU_RE.search(_PLAYERS_WISH_RE.sub(" ", flat)):
             return True
         first = re.match(r"\W*([a-z][a-z'’]+)", flat.lower())
         if first and qp._stem(first.group(1)) in task_stems:
@@ -851,7 +866,12 @@ def parse_check(raw: Any) -> dict[str, Any]:
     if not isinstance(data, dict):
         return {"ok": False, "offered": False, "in_text": False, "why": "unusable reply", "same_job": ""}
     verdict = {key: _yes(data.get(key)) for key in ("offered", "in_text")}
-    who = str(data.get("who_does_it") or "").strip()
+    # Only words answer who does it. A JSON true or false (or a number) names nobody: "who_does_it": true was read as
+    # the word "True", which names neither side, so Eadric's "If you can carry those bags up to our stockyard, we'll pay
+    # you well. Twenty silver for a full cartload" was refused and the job was filed a turn later from the accept, at
+    # the engine's 28800 instead of the said 2000 (staged full10, factions T5-T6). Such a reply is undecided.
+    raw_who = data.get("who_does_it")
+    who = raw_who.strip() if isinstance(raw_who, str) else ""
     if who:
         # The work is offered to the player when the player is the one to do it.
         verdict["offered"] = player_does_it(who)
@@ -949,6 +969,53 @@ def card_to_proposal(candidate: dict[str, Any], card: dict[str, Any], check: dic
     }
 
 
+def why_not_a_job(card: dict[str, Any], candidate: dict[str, Any], *, asked_for_work: bool = False,
+                  took_on_work: bool = False, player_input: str = "") -> tuple[str, list[str]]:
+    """The one condition a job row needs, decided in code before the check is asked: ("", named) when it holds.
+
+    A job row is WORK THE GIVER'S OWN WORDS NAME AND PUT TO THE PLAYER:
+      1. a task named from the giver's line (``task_not_named``, ``names_a_task``), which is neither the speaker's own
+         duty nor only what the player must have (``speakers_own_task``, ``requirement_not_task``);
+      2. put to the player by a cause on record: the player asked for work or took it on this exchange
+         (``quest_parser.player_asks_for_work`` / ``answers_last_ask``, ``accepts_unrecorded_work``), it is a posting,
+         the giver's line names pay, or a sentence of the giver's line that names the task is said to the player
+         (``put_to_player``); and not the player's own deed already done in their line (``players_own_deed``).
+    Every quest row made from play comes through here: the offer pass reads spoken lines, an accept of unrecorded
+    work reads the answer to it (``took_on_work``), and the narrator's QUEST marks are only hints to a spoken line
+    (``find_offer_candidates``; checked mode drops the marks themselves in ``marks_to_merge``). The chatter jobs of
+    staged full10 (relationships T7, items T38) met it only through two misread inputs, both fixed at their reader.
+
+    Returns (why_not, named stems); a failure is noted on the turn ledger under the reason's own name.
+    """
+    from app import turn_ledger
+
+    line = str(candidate.get("line") or "")
+    asked = bool(asked_for_work or took_on_work)
+    why_not = ""
+    if task_not_named(card):
+        why_not = "task_not_named"
+    elif not asked and players_own_deed(card, candidate, player_input):
+        why_not = "players_own_deed"
+    elif not (asked or candidate.get("kind") == "posted" or _names_pay(line)) and not put_to_player(card, candidate):
+        why_not = "not_put_to_player"
+    if why_not:
+        turn_ledger.note("quest", f"offer_{why_not}", title=card.get("title"), task=str(card.get("task") or "")[:200],
+                         line=line[:200])
+        return why_not, []
+    # The line has to name what is to be done: a thing, a place or an act the giver's own words say. "I've got a job
+    # for you, if you're up for it" filed "Loading the Cargo Crates" (8B run 150, T39) and Nell's "You'll be paid well
+    # for this" filed steps out of the player's own line (T72): neither line names anything, so neither is a job yet.
+    named = names_a_task(card, candidate)
+    if not named:
+        turn_ledger.note("quest", "offer_names_no_task", title=card.get("title"), line=line[:200])
+        return "no_thing_named", []
+    for veto, why in ((speakers_own_task, "speakers_own_task"), (requirement_not_task, "requirement_not_task")):
+        if veto(str(card.get("task") or "")):
+            turn_ledger.note("quest", f"offer_is_{why}", task=str(card.get("task") or "")[:200])
+            return why, named
+    return "", named
+
+
 def run_offer_pass(
     narration: str,
     player_input: str = "",
@@ -1029,45 +1096,12 @@ def run_offer_pass(
         ) and not _names_pay(str(candidate.get("line") or "")) and not (took_on_work and names_a_task(card, candidate)):
             report["fills"][-1]["dropped"] = "task_is_the_players_words"
             continue
-        # A job row needs a task that can be named from the giver's sentence, put to the player by the giver's own
-        # words (the round-8 rule, staged full8). Each is decided here, from the card, the line and the player's
-        # line, before the check is asked; a card that fails is no job and is noted.
-        why_not = ""
-        if task_not_named(card):
-            why_not = "task_not_named"
-        elif not (asked_for_work or took_on_work) and players_own_deed(card, candidate, player_input):
-            why_not = "players_own_deed"
-        elif not (asked_for_work or took_on_work or candidate.get("kind") == "posted"
-                  or _names_pay(str(candidate.get("line") or ""))) and not put_to_player(card, candidate):
-            why_not = "not_put_to_player"
+        why_not, named = why_not_a_job(card, candidate, asked_for_work=asked_for_work, took_on_work=took_on_work,
+                                       player_input=player_input)
+        if named:
+            report["fills"][-1]["named"] = named
         if why_not:
-            from app import turn_ledger
-
             report["fills"][-1]["dropped"] = why_not
-            turn_ledger.note("quest", f"offer_{why_not}", title=card.get("title"), task=str(card.get("task") or "")[:200],
-                             line=str(candidate.get("line") or "")[:200])
-            continue
-        # The line has to name what is to be done: a thing, a place or an act
-        # the giver's own words say. "I've got a job for you, if you're up for
-        # it" filed "Loading the Cargo Crates" (8B run 150, T39) and Nell's
-        # "You'll be paid well for this" filed steps out of the player's own
-        # line (T72): neither line names anything, so neither is a job yet.
-        named = names_a_task(card, candidate)
-        if not named:
-            from app import turn_ledger
-
-            report["fills"][-1]["dropped"] = "no_thing_named"
-            turn_ledger.note("quest", "offer_names_no_task", title=card.get("title"), line=str(candidate.get("line") or "")[:200])
-            continue
-        report["fills"][-1]["named"] = named
-        for veto, why in ((speakers_own_task, "speakers_own_task"), (requirement_not_task, "requirement_not_task")):
-            if veto(str(card.get("task") or "")):
-                from app import turn_ledger
-
-                report["fills"][-1]["dropped"] = why
-                turn_ledger.note("quest", f"offer_is_{why}", task=str(card.get("task") or "")[:200])
-                break
-        if report["fills"][-1].get("dropped"):
             continue
         system, user = build_check_prompt(candidate, card, player_input, open_jobs=open_jobs)
         try:
