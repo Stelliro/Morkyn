@@ -29815,6 +29815,7 @@ def apply_turn(
             scene_read = _clerk_scene_read(conn, result, narration, player_input, input_kind, kinds=("find",))
             if scene_read and scene_read.get("mode") == "on":
                 inv_changes = _skip_finds_the_clerk_filed(inv_changes, scene_read.get("place_finds") or [])
+                _clerk_settle_take_on_find(conn, result, scene_read, player_input)
         except Exception as exc:
             turn_ledger.note("clerk", "clerk_scene_failed", error=f"{type(exc).__name__}: {exc}"[:200])
         if input_kind == "player" and clerk_forms.get("mode") == "on":
@@ -32313,6 +32314,25 @@ def _clerk_recent_narrations(context: dict[str, Any], limit: int = 3) -> list[st
 _SPOKEN_PRICE_ASKS = 2
 
 
+def _clerk_sum_quoted_for_other(conn, npc_id: int, units: int, name: str) -> str:
+    """The name of another thing this seller's quote of exactly ``units`` is on record for (price_ledger 'quote' or
+    'spoken', or one of their offers), or ""."""
+    from app import clerk
+
+    try:
+        rows = [(str(r[0] or ""), int(r[1] or 0)) for r in conn.execute(
+            "SELECT item_name, unit_price * MAX(1, quantity) FROM price_ledger WHERE npc_id = ? AND source IN ('quote', 'spoken')",
+            (int(npc_id),)).fetchall()]
+        rows += [(str(r[0] or ""), int(r[1] or 0)) for r in conn.execute(
+            "SELECT item_name, unit_price * MAX(1, quantity) FROM trade_offers WHERE seller_npc_id = ?", (int(npc_id),)).fetchall()]
+    except sqlite3.Error:
+        return ""
+    for item, price in rows:
+        if price == int(units) and item and not clerk._name_matches(name, item) and not clerk._name_matches(item, name):
+            return item
+    return ""
+
+
 def _clerk_spoken_price(conn, req: dict[str, Any], context: dict[str, Any], ask: Any, report: dict[str, Any],
                         *, cset: dict[str, Any], turn: int, here: int) -> int:
     """The price the seller said aloud for the thing a buy names, when no price is on record (staged-full6
@@ -32354,6 +32374,13 @@ def _clerk_spoken_price(conn, req: dict[str, Any], context: dict[str, Any], ask:
             break
         units = int(entry.get("units") or 0)
         if units <= 0:
+            continue
+        other_thing = _clerk_sum_quoted_for_other(conn, int(npc["id"]), units, name)
+        if other_thing:
+            # This seller's sum is on record as the price of another thing (staged-full8 2026-11-23, map T5: "Two
+            # silver pieces" priced the waterskin at T1 and was taken as the leather pack's price at T5).
+            turn_ledger.note("clerk", "clerk_spoken_price_other_thing", item=name, units=units, seller=code,
+                             priced=other_thing, sentence=str(entry.get("sentence") or "")[:300])
             continue
         asked += 1
         coins = _currency.format_amount(units, cset)
@@ -32576,6 +32603,53 @@ def _clerk_scene_read(conn, result: dict[str, Any], narration: str, player_input
                 continue
             kept_handed.append(p)
         proposals = kept_handed
+    # A price the scene says for a thing the clerk just settled with that person (the item, or the sum paid) is that
+    # trade told again, never a new offer (staged-full8 2026-11-23, items T9 "Six silver for this fine piece?" after
+    # the blanket was bought at 6 silver; T34 the pegs just bought filed as a sell offer; T43 a buy offer of the
+    # blanket just sold). Decided by the clerk's record of the trade, not by wording.
+    settled_trades: dict[str, list[tuple[list[str], int]]] = {}
+    for e in pack.get("applied") or []:
+        if isinstance(e, dict) and str(e.get("act") or "") in ("buy", "sell") and str(e.get("_who") or "player") == "player":
+            code = str(e.get("_other") or "").strip().upper()
+            if code:
+                names = [str((c or {}).get("name") or "") for c in e.get("inventory") or [] if isinstance(c, dict)]
+                settled_trades.setdefault(code, []).append(([n for n in names if n], abs(int(e.get("purse_delta") or 0))))
+    if settled_trades and proposals:
+        from app import clerk_read as _cr2
+
+        kept_offers: list[dict[str, Any]] = []
+        for p in proposals:
+            owner = p.get("owner") if isinstance(p.get("owner"), dict) else {}
+            code = str(owner.get("code") or "").upper()
+            if p.get("kind") == "offer" and owner.get("kind") == "npc" and code in settled_trades:
+                item = str(p.get("item") or "")
+                price = int(p.get("unit_price") or 0) * max(1, int(p.get("qty") or 1))
+                told = any((price and price == paid) or any(_cr2._same_thing(item, n) or clerk._name_matches(item, n)
+                                                            or clerk._name_matches(n, item) for n in names)
+                           for names, paid in settled_trades[code])
+                if told:
+                    turn_ledger.note("clerk", "clerk_scene_settled_trade_told_again", item=item, price=price, seller=code,
+                                     sentence=str(p.get("evidence") or "")[:200],
+                                     why="the clerk settled this trade with this person this turn")
+                    continue
+            kept_offers.append(p)
+        proposals = kept_offers
+    # The people the player's line asks a price of or trades with: a thing they hold out is for sale, not a gift
+    # (staged-full8 2026-11-23, magic T6). The line's own codes and names, and the clerk's buy and sell requests.
+    price_asked: set[int] = set()
+    line_text = _player_line(player_input)
+    if re.search(r"\b(?:sell|selling|buy|buying|purchase|purchasing|price|cost|costs|how\s+much|charge|pay|paying)\b",
+                 line_text, re.I):
+        from app import clerk_read as _cr3
+
+        codes = {m.group(1).upper() for m in re.finditer(r"@([A-Za-z]{1,3})\b", line_text)}
+        named = _cr3._named_person(line_text.lower(), people)
+        if named and not named.get("matched_word"):
+            codes.add(str(named.get("code") or "").upper())
+        for req in pack.get("requests") or []:
+            if isinstance(req, dict) and req.get("act") in ("buy", "sell") and req.get("other"):
+                codes.add(str(req.get("other") or "").upper())
+        price_asked = {int(q["id"]) for q in people if str(q.get("code") or "").upper() in codes}
     # The offers the clerk answered before the draft this turn (a counter, an acceptance): the engine's decision,
     # told to the narrator as fact; a price the scene says for them is never a re-price (persist T4).
     decided_offers = {int((o or {}).get("offer_id") or 0) for o in pack.get("offers") or [] if isinstance(o, dict)}
@@ -32596,7 +32670,7 @@ def _clerk_scene_read(conn, result: dict[str, Any], narration: str, player_input
             kept_props.append(p)
         proposals = kept_props
     filed = clerk_scene.file_proposals(conn, proposals, turn=turn, cset=cset, here_id=here,
-                                       decided_offers=decided_offers) if proposals else []
+                                       decided_offers=decided_offers, price_asked=price_asked) if proposals else []
     read = "+".join(kinds) if kinds else "all"
     if filed:
         turn_ledger.note("clerk", "clerk_scene_filed", mode=mode, read=read, proposals=proposals, filed=filed,
@@ -32674,6 +32748,10 @@ def _clerk_accept_asked_gift(conn, result: dict[str, Any], proposals: list[dict[
         if entry is None or gift is None:
             # Held out beside a price (clerk_gift_offer_skipped) or not filed: to be paid for, not a gift.
             continue
+        if _clerk_settled_away(result.get("_clerk") if isinstance(result.get("_clerk"), dict) else {}, name, code):
+            turn_ledger.note("clerk", "clerk_hand_over_settled_this_turn", item=name, giver=code,
+                             why="the clerk settled the player's give or sale of this thing to them this turn")
+            continue
         req = clerk.make_request(act="take", item={"name": name, "code": None, "qty": int(p.get("qty") or 1)},
                                  other=code, amount=None, source="scene", evidence=str(p.get("evidence") or "")[:300])
         applied = clerk.apply(conn, req, turn=turn)
@@ -32690,6 +32768,91 @@ def _clerk_accept_asked_gift(conn, result: dict[str, Any], proposals: list[dict[
 
 
 _HAND_OVER_ASKS = 2
+
+# "take it if I find one", "and take them": the line's take of what its own search finds, by pronoun.
+_TAKE_WHAT_IS_FOUND_RE = re.compile(r"\b(?:take|grab|pick\s+up|keep|pocket)\s+(?:it|one|them|that)\b", re.I)
+
+
+def _clerk_settle_take_on_find(conn, result: dict[str, Any], scene_read: dict[str, Any], player_input: str) -> list[str]:
+    """The player's take refused before the draft for want of the thing here (clerk_not_held), and the scene's find
+    read filing that thing at this place in the same turn: the take is settled now against the new holding
+    (staged-full8 2026-11-23, skills T15: the branch take refused, then the branch filed lying here; magic T10:
+    "search the ditch for a branch ... and take it if I find one" left the find on the ground). The cause on record
+    is the line's own take and the holding the engine just filed; nothing is granted from prose alone. A line with no
+    take request counts only when it takes "it" / "one" after a search and exactly one find was filed."""
+    from app import clerk, clerk_read, clerk_scene
+
+    pack = result.get("_clerk") if isinstance(result.get("_clerk"), dict) else None
+    if pack is None or str(pack.get("mode") or "") != "on":
+        return []
+    finds = [f for f in scene_read.get("filed") or [] if f.get("what") == "holding"
+             and str(f.get("owner") or "").startswith("place:") and int(f.get("id") or 0) and not f.get("already")]
+    if not finds:
+        return []
+    requests = pack.setdefault("requests", [])
+    verdicts = pack.setdefault("verdicts", [])
+    pending: list[tuple[int | None, dict[str, Any], dict[str, Any]]] = []
+    for i, req in enumerate(requests):
+        verdict = verdicts[i] if i < len(verdicts) and isinstance(verdicts[i], dict) else {}
+        if not isinstance(req, dict) or req.get("act") != "take" or str(req.get("who") or "player") != "player":
+            continue
+        if verdict.get("ok") or verdict.get("reason") != clerk.NOT_HELD or req.get("other"):
+            continue
+        name = str((req.get("item") or {}).get("name") or "")
+        match = next((f for f in finds if clerk_read._same_thing(name, str(f["item"]))
+                      or clerk._name_matches(name, str(f["item"]))), None)
+        if match is not None:
+            pending.append((i, req, match))
+    line = _player_line(player_input)
+    if not pending and not requests and len(finds) == 1 and _TAKE_WHAT_IS_FOUND_RE.search(line) \
+            and clerk_scene._SEARCHED_RE.search(line):
+        req = clerk.make_request(act="take", item={"name": str(finds[0]["item"]), "code": None, "qty": 1}, other=None,
+                                 amount=None, source="line", evidence=line[:300])
+        pending.append((None, req, finds[0]))
+    taken: list[str] = []
+    turn = _turn_value(conn)
+    for i, req, found in pending:
+        req = {**req, "item": {**(req.get("item") or {}), "name": str(found["item"]), "code": None}}
+        out = clerk.apply(conn, req, turn=turn)
+        turn_ledger.note("clerk", "clerk_take_settled_on_find" if out.get("ok") else "clerk_take_on_find_refused",
+                         item=str(found["item"]), reason=out.get("reason"), holding=int(found.get("id") or 0),
+                         why="the line took it and the scene's find filed it here this turn")
+        if not out.get("ok"):
+            continue
+        conn.commit()
+        verdict = {"ok": True, "reason": out["reason"], "facts": out.get("facts") or {}}
+        if i is None:
+            requests.append(req)
+            verdicts.append(verdict)
+        else:
+            while len(verdicts) <= i:
+                verdicts.append({})
+            verdicts[i] = verdict
+        pack.setdefault("applied", []).append({"act": "take", **(out.get("applied") or {}), "_who": "player", "_other": ""})
+        taken.append(str(found["item"]))
+    return taken
+
+
+def _clerk_settled_away(pack: dict[str, Any], name: str, code: str) -> bool:
+    """Did the clerk settle the player's give or sale of this thing to this person this turn (pack["applied"])?
+    The thing the player just handed over is never handed straight back by the same scene (staged-full8 2026-11-23,
+    persist T10: the tin lantern given to Madoc as amends was taken back by the early hand-over read)."""
+    from app import clerk, clerk_read
+
+    code = str(code or "").strip().upper()
+    if not code or not isinstance(pack, dict):
+        return False
+    for e in pack.get("applied") or []:
+        if not isinstance(e, dict) or str(e.get("act") or "") not in ("give", "sell"):
+            continue
+        if str(e.get("_other") or "").strip().upper() != code or str(e.get("_who") or "player") != "player":
+            continue
+        for change in e.get("inventory") or []:
+            given = str((change or {}).get("name") or "")
+            if given and (clerk_read._same_thing(name, given) or clerk._name_matches(name, given)
+                          or clerk._name_matches(given, name)):
+                return True
+    return False
 
 
 def _clerk_hand_over_early(conn, result: dict[str, Any], narration: str, player_input: str, input_kind: str) -> list[str]:
@@ -32806,6 +32969,10 @@ def _clerk_hand_over_early(conn, result: dict[str, Any], narration: str, player_
         name, owner = cand["item"], cand["owner"]
         npc_id, code = int(owner.get("id") or 0), str(owner.get("code") or "").upper()
         if not npc_id or clerk.is_coin_name(name, cset) or any(clerk_read._same_thing(name, t) for t in taken):
+            continue
+        if _clerk_settled_away(pack, name, code):
+            turn_ledger.note("clerk", "clerk_hand_over_settled_this_turn", item=name, giver=code,
+                             why="the clerk settled the player's give or sale of this thing to them this turn")
             continue
         priced = clerk._offer_for(conn, "buy", name, npc_id)
         if priced is not None and clerk._offer_price(priced) > 0:

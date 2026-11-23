@@ -251,7 +251,31 @@ def _head_nouns(name: str) -> set[str]:
     tokens = _item_tokens(name)
     if tokens:
         heads.add(tokens[-1])
-    return {form for head in heads if head for form in (*_token_forms(head), _singular_item_noun(head))}
+    return {form for head in heads if head
+            for form in (*_token_forms(head), _singular_item_noun(head), *number_forms(head))}
+
+
+def number_forms(word: str) -> tuple[str, ...]:
+    """A noun in one and many, for every place the clerk matches a named thing: "peg" and "pegs" are one thing
+    (staged-full8 2026-11-23, items T43: "pick the wooden peg back up" was refused against the holding "wooden
+    pegs", since _singular_item_noun keeps a four-letter "pegs"). Plain -s / -es only; "ss" words stay."""
+    w = str(word or "").lower()
+    if len(w) < 3:
+        return (w,)
+    if w.endswith("es") and len(w) > 4 and w[-3] in "sxz":
+        return (w, w[:-2])
+    if w.endswith("s") and not w.endswith(("ss", "us", "is")) and len(w) > 3:
+        return (w, w[:-1])
+    return (w, w + "s", w + "es") if w.endswith(("s", "x", "z", "ch", "sh")) else (w, w + "s")
+
+
+def singular_form(word: str) -> str:
+    """The one-of form the clerk folds a noun to (the engine's _singular_item_noun, then number_forms' plain -s)."""
+    from app.world import _singular_item_noun
+
+    w = _singular_item_noun(str(word or "").lower())
+    forms = number_forms(w)
+    return forms[1] if len(forms) == 2 and len(forms[1]) < len(w) else w
 
 
 def _heads_agree(wanted: str, candidate: str) -> bool:
@@ -1049,6 +1073,18 @@ def _settle_offer(conn: sqlite3.Connection, offer_id: int, price: int, turn: int
     return trade.mark_settled(conn, offer_id, turn=turn)
 
 
+def _drunk_from(evidence: str, name: str) -> bool:
+    """Does the line drink, sip or pour *from* this thing ("drink from my waterskin", "take a swig from the flask")?"""
+    text = _CODE_MARK_RE.sub("", str(evidence or "")).lower()
+    for m in re.finditer(r"\b(?:drink|drinks|drinking|drank|sip|sips|sipping|swig|swigs|gulp|gulps|gulping|quaff|quaffing|"
+                         r"pour|pours|pouring|draught|mouthful)\b[^.;!?]{0,40}?\bfrom\s+([^.;!?,]{1,60})", text):
+        words = set(re.findall(r"[a-z0-9']+", m.group(1)))
+        if words & _head_nouns(name):
+            return True
+    return False
+
+
+_CODE_MARK_RE = re.compile(r"(?<![\w])[!@#&]\[?\[?[A-Za-z]{1,3}\d*\]?\]?")
 _WEAR_CUE_RE = re.compile(r"\b(?:put(?:ting)?|pull(?:ing)?|slip(?:ping)?|strap(?:ping)?|buckl(?:e|ing))\b[^.;!?]{0,60}?\bon\b"
                           r"|\b(?:wear|wearing|don|donning)\b", re.I)
 
@@ -1112,11 +1148,20 @@ def apply(conn: sqlite3.Connection, request: dict[str, Any], *, turn: int) -> di
     elif act == "use":
         applied["used"] = {"name": name, "qty": qty}
         line = f"Used {name}."
-        if _WEAR_CUE_RE.search(str(req.get("evidence") or "")):
+        # The line's codes ("!I1", "@A") are read out first: the "!" of "put my leather boots !I1 back on" ended the
+        # put ... on span at the code (staged-full8 2026-11-23, items T14: filed as a plain use, never worn).
+        if _WEAR_CUE_RE.search(_CODE_MARK_RE.sub("", str(req.get("evidence") or ""))):
             slot = _equip_worn(conn, item or {"name": name})
             if slot:
                 applied["equipped"] = {"name": name, "slot": slot}
                 line = f"Put on {name}."
+    elif act == "consume" and _drunk_from(str(req.get("evidence") or ""), name):
+        # Drunk *from* it: the thing is the vessel, and a drink from it leaves it held (staged-full8 2026-11-23, map
+        # T9: "drink from my waterskin" took the waterskin row to 0). Grammar, not a vessel list: the "from".
+        applied["used"] = {"name": name, "qty": qty}
+        line = f"Drank from {name}."
+        turn_ledger.note("clerk", "clerk_drunk_from_kept", item=name,
+                         why="a drink from a held thing uses what is in it, not the thing")
     elif act == "consume":
         applied["inventory"].append(_move_inventory(conn, name, -qty, "consumed"))
         applied["used"] = {"name": name, "qty": qty, "consumed": True}
@@ -1546,6 +1591,18 @@ def propose_price(
     decision = str(haggle.get("decision") or "")
     price = _int(haggle.get("price"))
     softened = False
+    if decision == "insulted" and basis == "reference" and stated * 10 < asking \
+            and trade.REFERENCE_GOLD.get("items", {}).get(trade.item_key(name)) is None:
+        # The only price is the category's guess (a "charm" is magic, 60 gold), and the bid is an order of magnitude
+        # under it (a near bid is still countered at the guess, stage1 t003): the guess is no cause for a counter (staged-full8 2026-11-23, magic T7: a $500 bid for a fox charm was
+        # countered at 600000). The engine asserts no price it does not have; the seller's answer in the scene is
+        # filed as the counter (the stock_unknown path: no must-show line, "the answer is hers").
+        trade.withdraw_offer(conn, _int(offer["id"]), turn=turn, reason="unanchored")
+        facts["why"] = "no price on record for this thing; the category reference is a guess"
+        turn_ledger.note("clerk", "clerk_counter_unanchored", item=name, stated=stated, reference=asking,
+                         why="a category guess is no price on record; the seller's answer is the scene's")
+        out.update({"decision": "stock_unknown", "verdict": _verdict(False, STOCK_UNKNOWN, facts, req)})
+        return out
     if decision == "insulted" and basis not in ("ledger", "spoken"):
         # Nobody quoted a price the sum could insult: a low sum against the reference is countered at it.
         decision, price, softened = "counter", asking, True

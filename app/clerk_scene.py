@@ -424,9 +424,8 @@ _FIND_DET_WORDS = {"a", "an", "the", "some", "few", "several", "many", "two", "t
 
 
 def _fold(word: str) -> str:
-    from app.world import _singular_item_noun
-
-    return _singular_item_noun(re.sub(r"['’]s$", "", str(word or "").lower()))
+    # One shared one-or-many fold for the clerk's name matches (staged-full8 2026-11-23, items T43: "peg"/"pegs").
+    return clerk.singular_form(re.sub(r"['’]s$", "", str(word or "").lower()))
 
 
 def _held(noun: str, inventory_rows: list[dict[str, Any]]) -> bool:
@@ -596,9 +595,11 @@ def _offer_candidates(every, body, people, inventory_rows, cset, line_items: lis
             noun = _norm(m.group("noun")).lower() if m else None
         if noun and not _is_thing(noun, cset, people):
             noun = None
-        if not noun and line_items and _PRONOUN_PRICED_RE.search(sent):
+        # The line's thing and the asked thing pass the same thing test as a noun read here (staged-full8
+        # 2026-11-23, factions T20: "what does the River Guild pay a courier" gave "river guild pay a").
+        if not noun and line_items and _PRONOUN_PRICED_RE.search(sent) and _is_thing(line_items[0], cset, people):
             noun = line_items[0]
-        if not noun and asked:
+        if not noun and asked and _is_thing(asked, cset, people):
             noun = asked
         if not noun and i > 0 and _same_paragraph(body, every[i - 1], every[i]):
             noun = _presented_thing(every, i - 1, body, people, inventory_rows, cset, who)
@@ -782,6 +783,10 @@ def _handed_candidates(every, body, people, inventory_rows, cset) -> list[dict[s
                 continue
             obj = m.group("obj")
             noun = clerk_read.noun_after(obj, cset, people)
+            if noun:
+                trimmed = _trim_participle(noun[0], sent[m.end():])
+                if trimmed != noun[0]:
+                    noun = (trimmed, *noun[1:])
             if not noun or not _is_thing(noun[0], cset, people) or _held(noun[0], inventory_rows):
                 continue
             if _cut_short(noun[0], sent[m.end():]):
@@ -814,6 +819,18 @@ def _handed_candidates(every, body, people, inventory_rows, cset) -> list[dict[s
 
 _DANGLING_WORDS = {"past", "by", "along", "over", "out", "away", "back", "up", "down", "off", "through", "around",
                    "across", "aside", "toward", "towards", "of", "his", "her", "their", "its", "my", "your", "our"}
+
+
+def _trim_participle(noun: str, after: str) -> str:
+    """The thing without a participle that starts its description ("small ceramic cup filled" | "with a clear
+    liquid" is the "small ceramic cup": staged-full8 2026-11-23, items T16). Grammar, not a word list: a last word
+    in -ed with a preposition right after it describes the thing before it."""
+    words = str(noun or "").split()
+    nxt = re.match(r"\s+([a-z][\w'’-]*)", after or "", re.I)
+    if len(words) > 1 and words[-1].lower().endswith("ed") and nxt \
+            and nxt.group(1).lower() in {"with", "by", "in", "of", "from", "on", "into"}:
+        return " ".join(words[:-1])
+    return str(noun or "")
 
 
 def _cut_short(noun: str, after: str) -> bool:
@@ -1056,7 +1073,16 @@ def _list_answers(reply: Any) -> list[str]:
     from app.interpreter import _reply_text
 
     out: list[str] = []
-    for raw in _LIST_SPLIT_RE.split(_reply_text(reply)):
+    lines: list[str] = []
+    for line in re.split(r"[\n;]+", _reply_text(reply)):
+        # Parsed strictly: a line that is a sentence about the text, not a list of names, gives nothing (staged-full8
+        # 2026-11-23, magic T4: "Based on the given text, there are no explicit items" filed "based"). Grammar, not
+        # a word list: a list of names has no copula and no negation in it.
+        bare_line = _LIST_LEAD_RE.sub("", _norm(line)).strip().lower()
+        if len(bare_line.split()) > MAX_LIST_WORDS + 1 and re.search(r"\b(?:is|are|was|were|isn['’]t|aren['’]t|no|not)\b", bare_line):
+            continue
+        lines.append(line)
+    for raw in _LIST_SPLIT_RE.split("\n".join(lines)):
         text = _LIST_TRAIL_RE.sub("", _LIST_LEAD_RE.sub("", _norm(raw))).strip().lower()
         text = re.sub(r"[\"'“”‘’]+", "", text).strip()
         if not text or text in ("none", "nothing", "no", "n/a", "nothing else"):
@@ -1680,8 +1706,25 @@ def proposals_from_scene(
 # ---------------------------------------------------------------------------
 
 
+def _bought_from(conn: sqlite3.Connection, npc_id: int, name: str) -> int | None:
+    """The unit price the player last paid this person for this thing through the clerk (price_ledger
+    source 'clerk_buy'), or None."""
+    try:
+        rows = conn.execute(
+            "SELECT item_name, unit_price FROM price_ledger WHERE source = 'clerk_buy' AND npc_id = ? ORDER BY id DESC",
+            (int(npc_id),),
+        ).fetchall()
+    except sqlite3.Error:
+        return None
+    for row in rows:
+        if _same_item(str(row[0] or ""), name) or clerk._name_matches(name, str(row[0] or "")):
+            return int(row[1] or 0) or None
+    return None
+
+
 def file_proposals(conn: sqlite3.Connection, proposals: list[dict[str, Any]], *, turn: int, cset: dict[str, Any],
-                   here_id: int = 0, decided_offers: set[int] | None = None) -> list[dict[str, Any]]:
+                   here_id: int = 0, decided_offers: set[int] | None = None,
+                   price_asked: set[int] | None = None) -> list[dict[str, Any]]:
     """Write the proposals as records: holdings rows (clerk.hold) and open offers (trade.open_offer, a counter
     through trade.counter_offer). Nothing touches the purse or the inventory. Returns what was filed.
     ``decided_offers`` are the offer ids the clerk answered before the draft this turn: the scene never re-prices
@@ -1711,7 +1754,12 @@ def file_proposals(conn: sqlite3.Connection, proposals: list[dict[str, Any]], *,
                 # A gift held out: an offer at no price, so the clerk's buy at 0 or a take from the holder passes.
                 priced = [o for o in trade.open_offers(conn, limit=50)
                           if int(o.get("seller_npc_id") or 0) == owner_id and clerk._offer_price(o) > 0]
-                if priced:
+                if owner_id in (price_asked or set()):
+                    # The player's line asked this person a price or bought from them: what they hold out is shown
+                    # for sale, not given (staged-full8 2026-11-23, magic T6: "What would you sell me one for?" and
+                    # the charm held out was filed as a gift at 0). The cause on record is the line's price ask.
+                    turn_ledger.note("clerk", "clerk_gift_offer_skipped_price_asked", item=name, seller=owner_id)
+                elif priced:
                     # A seller who priced a thing holds it out to be paid for, never as a gift: a 0 offer beside the
                     # quote let "I pay him" settle at no copper (staged-full3 2026-11-22, factions T10-T11, map T6).
                     turn_ledger.note("clerk", "clerk_gift_offer_skipped", item=name, seller=owner_id,
@@ -1728,6 +1776,15 @@ def file_proposals(conn: sqlite3.Connection, proposals: list[dict[str, Any]], *,
         offer_kind = str(p.get("offer_kind") or "buy")
         qty = max(1, int(p.get("qty") or 1))
         unit_price = max(0, int(p.get("unit_price") or 0))
+        if offer_kind == "sell" and kind == "npc" and owner_id and unit_price > 0:
+            paid = _bought_from(conn, owner_id, name)
+            if paid is not None and unit_price > paid:
+                # A seller buying back what the clerk sold the player pays at most what the player paid
+                # (staged-full8 2026-11-23, items T41-T42: a blanket bought for 6 silver was bought back at a
+                # quoted 20). The price on record is the cause; the quote above it has none.
+                turn_ledger.note("clerk", "clerk_buyback_capped", item=name, seller=owner_id, quoted=unit_price,
+                                 capped=paid, sentence=str(p.get("evidence") or "")[:200])
+                unit_price = paid
         existing = clerk._offer_for(conn, offer_kind, name, owner_id if kind == "npc" else 0)
         if existing is not None and int(clerk._offer_price(existing)) == unit_price * qty:
             entry = {"what": "offer", "kind": offer_kind, "item": name, "price": unit_price * qty, "id": int(existing["id"]), "already": True}
@@ -1756,7 +1813,8 @@ def file_proposals(conn: sqlite3.Connection, proposals: list[dict[str, Any]], *,
             ))
             existing = offer
             entry = {"what": "offer", "kind": offer_kind, "item": name, "price": unit_price * qty, "id": int(offer["id"]), "by": p.get("by")}
-        if p.get("by") == "price" and kind == "npc" and offer_kind == "buy" and unit_price > 0:
+        if p.get("by") == "price" and kind == "npc" and offer_kind == "buy" and unit_price > 0 and not entry.get("already"):
+            # The same quote told again is not a second price on record (staged-full8, factions T8).
             # A seller's quote is also the price on record for that thing, so the buy that comes after the offer
             # expired still settles at it (staged-full3 2026-11-22, magic T10: the bread priced at T7 was gone
             # by T10 and the buy was told "the answer is hers").

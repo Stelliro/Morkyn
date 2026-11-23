@@ -189,6 +189,8 @@ _NOT_A_THING = {
     "stock", "charge", "advantage", "heart", "hold", "shape", "shelter", "refuge", "pride", "pity", "stairs",
     "ladder", "tunnel", "gate", "door", "exit", "left", "right", "way", "route", "corner", "stance", "guard",
     "lot", "long", "while", "rest", "nap", "walk", "drink", "sip", "bite", "swing", "shot", "hit", "beating",
+    # "offers you a taste" is the act, not a thing (staged-full8 2026-11-23, items T44); beside sip and bite.
+    "taste",
     "nod", "smile", "glance", "wave", "wink", "shrug", "grin", "thanks", "answer", "reply", "story", "news",
     "truth", "lie", "promise", "warning", "choice", "say", "signal", "sign", "directions", "help", "hand",
     # Paid for, not bought: a debt, a service, a night's lodging.
@@ -431,7 +433,9 @@ def _named_person(text_l: str, people: list[dict[str, Any]]) -> dict[str, Any] |
                 break
     if not hits:
         return None
-    hits.sort(key=lambda h: -h[0])
+    # A whole name said beats one word of another's name ("Tilda, the wine merchant" is Tilda, not "Merchant 1":
+    # staged-full8 2026-11-23, items T44); among the same kind of hit the longer wins.
+    hits.sort(key=lambda h: (bool(h[2]), -h[0]))
     best, word = hits[0][1], hits[0][2]
     out = {"code": str(best.get("code") or "").upper(), "name": str(best.get("name") or ""), "kind": "npc"}
     if word:
