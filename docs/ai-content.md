@@ -111,6 +111,15 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   ALTER TABLE (a SQLite authorizer on the init connection; db.backup_save keeps the newest three) (TODO g13).
 - user_store._read_secrets asks is_file before reading, so a missing secrets.bin is no longer a swallowed error on
   every settings read (TODO g21).
+- Ninth full staged 8B run (docs/showcase/hermes-staged-full9-findings-2026-11-23.md, eight of ten, 43 save
+  notes) and its fixes (tests/test_staged_full9_*_2026_11_23.py): clerk_read.other_doer (another's act commits
+  to nothing), clerk_scene._counted (unit prices), shown_loose, priced_by_is, world._token_forms;
+  world._move_goes_past_asked_place, _story_leaves_place, _place_only_passed, tile_world._settlement_named_in,
+  _town_named_by reads "<town> X", quest_parser._file_step_places splits a place list;
+  entity_kinds._check_speaker per quote, unnamed._group_meets_player, _last_mention_leaves,
+  turn_dsl._unglue_field_labels, npcs.sketch_named (a named-here sketch does not fade),
+  world._known_elsewhere_tagged, _attitude_needs_the_scene, bring_called_here `absent`, _talk_text_named;
+  quest_parser._describes_work, quest_offers._speaker_goes_on, parse_check `undecided`.
 - Eighth full staged 8B run (docs/showcase/hermes-staged-full8-findings-2026-11-23.md, nine of ten) and its fixes
   (tests/test_staged_full8_*_2026_11_23.py), rule "a save write needs a cause on record":
   world._health_loss_cause and _harm_to_player_in_prose, _checks_without_unprovoked_defense,
