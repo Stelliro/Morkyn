@@ -1009,9 +1009,10 @@ def spoken_lines(narration: str, rows: list[dict[str, Any]], player_input: str =
         # "He looks at Mara's hand ... 'She can't talk.'" is Tam's line: a
         # possessive or an object is not who speaks, and is not who "he" is in
         # the next line either (Saltmarrow #78, T48 stored it as Mara's).
-        named = [code for pos, code in _names_in(outside, rows) if not _object_mention(outside, pos)]
-        if not named and by_role:
-            named = [code for pos, code in _roles_in(outside, by_role) if not _object_mention(outside, pos)]
+        hits = [(pos, code) for pos, code in _names_in(outside, rows) if not _object_mention(outside, pos)]
+        if not hits and by_role:
+            hits = [(pos, code) for pos, code in _roles_in(outside, by_role) if not _object_mention(outside, pos)]
+        named = [code for _pos, code in hits]
         # A word in scare quotes is not speech: 'the word "aunt" stops it' was
         # stored as Tam's line (T29). Speech ends on punctuation or runs on.
         spans = [s for s in quoted_spans(unit) if _spoken_span(s)]
@@ -1020,7 +1021,14 @@ def spoken_lines(narration: str, rows: list[dict[str, Any]], player_input: str =
         # credited to Wystan, named a paragraph earlier (8B run 152d, T2).
         if not named and _NEW_FIGURE_RE.search(outside):
             last_named = ""
-        if spans and not all(_is_player_line(s, quotes) for s in spans) and not _PLAYER_SPEECH_VERB_RE.search(outside):
+        cue = _PLAYER_SPEECH_VERB_RE.search(outside)
+        # "Your words" after a person named as who acts is the object of their act, not the player's tag: "Tilda
+        # [[A]] considers your words for a moment before responding, 'A package ... 10 gold coins on successful
+        # delivery.'" is Tilda's answer, and was skipped as the player's line, so the job she offered was never
+        # read (staged full9, factions T5). Only a "you <speech verb>" later in the unit is still the player's.
+        while cue and cue.group(0).lower().startswith("your") and hits and hits[0][0] < cue.start():
+            cue = _PLAYER_SPEECH_VERB_RE.search(outside, cue.end())
+        if spans and not all(_is_player_line(s, quotes) for s in spans) and not cue:
             line = re.sub(r"\s*\[\[[^\]]*\]\]", "", " ".join(spans)).strip()
             out.append({"code": named[0] if named else last_named, "line": line, "unit": unit})
         if named:

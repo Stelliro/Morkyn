@@ -537,9 +537,48 @@ def player_asks_for_work(text: str) -> bool:
     another phrasing; the fill and the check still decide whether the answer offers anything.
     """
     text = str(text or "")
-    if _ASKS_WORK_RE.search(text):
+    if any(not _describes_work(text, m) for m in _ASKS_WORK_RE.finditer(text)):
         return True
     return any(_WORK_NOUN_ASKED_RE.search(q) for q in _QUESTION_SENTENCE_RE.findall(_player_own_line(text)))
+
+
+# The bare noun-phrase branch of _ASKS_WORK_RE ("honest work", "the job", "some errands").
+_WORK_NOUN_PHRASE_RE = re.compile(
+    r"(?:any|some|a|the|honest|paying|more|another|other) (?:work|jobs?|tasks?|errands?|employment)", re.I
+)
+# A copula just before the noun phrase, with at most three words between ("is good, honest work").
+_COPULA_BEFORE_RE = re.compile(
+    r"\b(?P<cop>is|are|was|were|be|been|it['’]s|that['’]s|this['’]s)\s+(?:[\w'’-]+,?\s+){0,3}$", re.I
+)
+
+
+def _describes_work(text: str, match: re.Match) -> bool:
+    """The job noun phrase says what something IS, in a statement; it asks for nothing. No model.
+
+    "Your candles are fine work, and I think lighting people's homes is good, honest work" opened the job reader as
+    an ask for work, which skipped the address gate, so Dora's small talk was filed as the job "Candlemaker" (staged
+    full9, map T2). By grammar, not by phrasing: the noun phrase is the complement of a copula in a sentence that is
+    not a question. "Is there any work?" (a question, and "there"), "There is some work for me?" and "All I want is
+    honest work" (a first-person subject) still ask.
+    """
+    if not _WORK_NOUN_PHRASE_RE.fullmatch(match.group(0)):
+        return False
+    start = max(text.rfind(c, 0, match.start()) for c in ".!?\"“”") + 1
+    end_marks = [i for i in (text.find(c, match.end()) for c in ".!?\"“”") if i >= 0]
+    end = min(end_marks) if end_marks else len(text)
+    if text[end:end + 1] == "?":
+        return False
+    before = text[start:match.start()]
+    cop = _COPULA_BEFORE_RE.search(before)
+    if not cop:
+        return False
+    subject = before[:cop.start()]
+    if re.search(r"\bthere\b", f"{subject[-12:]} {before[cop.end():]}", re.I):
+        return False
+    # The player as the copula's own subject wants it: "all I want is", "what I'm after is", "my need is".
+    if re.search(r"\b(?:i|we)(?:['’]\w+)?\s+(?:[\w'’]+\s+){0,2}$|\b(?:my|our)\s+[\w'’]+\s+$", subject, re.I):
+        return False
+    return True
 
 
 def answers_last_ask(player_input: str, previous_input: str, talking_to_someone: bool) -> bool:

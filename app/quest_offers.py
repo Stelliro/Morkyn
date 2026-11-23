@@ -273,6 +273,27 @@ def _unnamed_voices(paragraph: str) -> set[str]:
     return set(_UNNAMED_SUBJECT_RE.findall(outside)) | set(_UNNAMED_AFTER_SPEECH_RE.findall(outside))
 
 
+def _speaker_goes_on(text: str, paragraph: str, last: dict[str, Any]) -> dict[str, Any] | None:
+    """The last candidate, when this paragraph is a quotation standing alone right after it; else None. No model.
+
+    A paragraph that is nothing but a quotation is the last speaker going on, as prose sets it: the woman at the
+    lodge's "We've been needing someone to fetch supplies ..." and, the next paragraph alone in quotes, "Market
+    deliveries can be made early tomorrow ... Pay is a copper piece per trip" were two candidates, so the pay was
+    read for neither job and the filed one took the engine's 30500 (staged full9, persist T1).
+    """
+    if last.get("speaker") is not None or last.get("kind") != "spoken":
+        return None
+    outside = re.sub(r"[\W_]+", "", qp._SPEECH_RE.sub(" ", str(paragraph or "")))
+    if outside or not paragraph:
+        return None
+    previous = str(last.get("paragraph") or "").split("\n\n")[-1]
+    paragraphs = [re.sub(r"\s+", " ", p).strip() for p in re.split(r"\n\s*\n", str(text or "")) if p.strip()]
+    for i in range(1, len(paragraphs)):
+        if paragraphs[i] == paragraph and paragraphs[i - 1] == previous:
+            return last
+    return None
+
+
 def find_offer_candidates(
     narration: str,
     player_input: str = "",
@@ -322,9 +343,12 @@ def find_offer_candidates(
             # lines across the turn are: "There's a few errands that need tending" and, a paragraph on, "Four,
             # maybe five small packages ... two silver for the job" filed "tend errands" and "deliver small
             # packages" (staged full7, factions T2). A different voice in the other paragraph keeps them apart.
-            voices = {stranger.lower()} if stranger else _unnamed_voices(_paragraph_of(text, quote))
+            paragraph = _paragraph_of(text, quote)
+            voices = {stranger.lower()} if stranger else _unnamed_voices(paragraph)
             same = next((c for c in candidates if c.get("speaker") is None and c.get("kind") == "spoken"
                          and voices and voices == c.get("_voices")), None)
+            if same is None and not voices and candidates:
+                same = _speaker_goes_on(text, paragraph, candidates[-1])
             if same is not None:
                 same["line"] = f"{same['line']} {flat}"
                 if len(quote) > len(str(same.get("quote") or "")):
@@ -836,6 +860,10 @@ def parse_check(raw: Any) -> dict[str, Any]:
            "same_job": same.group(0).upper() if same else ""}
     if who:
         out["who_does_it"] = who[:80]
+    # No answer to who does it: the key missing or not words (the 8B wrote false), or the question's own two
+    # choices pasted back ("the player, or Benedict"). That decides nothing either way.
+    if "offered" not in data and (not who or re.search(r"\bor\b", who, re.I)):
+        out["undecided"] = True
     return out
 
 
@@ -1048,6 +1076,19 @@ def run_offer_pass(
             report["checks"].append({"title": card["title"], "error": f"{exc.__class__.__name__}: {exc}"[:200]})
             continue
         check = parse_check(raw)
+        if check.pop("undecided", False) and (asked_for_work or took_on_work) and _names_pay(
+                str(candidate.get("line") or "")):
+            # The check left who does it undecided (staged full9, magic T8: "the player, or Benedict" pasted back
+            # for "is there work at your stable for me today? Tell me the task and the pay" answered by "Mostly
+            # tending horses, mucking stalls ... Pays a silver piece per day"; the job was lost with no note and
+            # the player's accept two turns on had nothing to take). The engine has the answer on record: the
+            # player asked for or took on the work this exchange, and the giver's own words name a task and its
+            # pay. The task gates above already passed, so the work goes to the one who asked for it.
+            from app import turn_ledger
+
+            turn_ledger.note("quest", "offer_check_undecided_asked_and_paid", title=card.get("title"))
+            check["offered"] = True
+            check["who_does_it"] = "the player (engine: asked for, pay named)"
         # Whether the task is in the text is the engine's: it holds the giver's
         # passage and the player's own line, and reads the card's naming words
         # against them. The 8B answered "in_text": "no" to "saddle this horse and
@@ -1073,6 +1114,11 @@ def run_offer_pass(
         check["same_job"] = retells
         report["checks"].append({"title": card["title"], **check})
         if not check["ok"] and not (retells and check.get("in_text")):
+            from app import turn_ledger
+
+            # A card the check turned down is dropped on the record, not silently (staged full9, magic T8).
+            turn_ledger.note("quest", "offer_check_refused", title=card.get("title"),
+                             who_does_it=str(check.get("who_does_it") or "")[:80], in_text=bool(check.get("in_text")))
             continue
         proposal = card_to_proposal(candidate, card, check)
         # The player asked for or took on work in this exchange: the engine's
