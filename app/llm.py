@@ -18727,7 +18727,7 @@ def _run_quest_parser(
             )
             # The player taking on work no job on record can be: the other
             # side's answer is read as the offer (fantasy100 F195).
-            took = qo.accepts_unrecorded_work(player_input, open_jobs)
+            took = qo.accepts_unrecorded_work(player_input, open_jobs, npcs=inputs["npcs"])
             offers = qo.run_offer_pass(
                 narration,
                 player_input,
@@ -18742,7 +18742,7 @@ def _run_quest_parser(
             if took:
                 record["took_on_unrecorded_work"] = True
             progress = qo.run_progress_pass(narration, player_input, active=inputs["active_quests"], ask=ask)
-            typed = qo.typed_accepts(player_input, inputs["open_offers"])
+            typed = qo.typed_accepts(player_input, inputs["open_offers"], npcs=inputs["npcs"])
             parsed = {"new": offers["new"], "updates": [*typed, *progress["updates"]], "worked": progress.get("worked") or []}
             record["offers"] = {k: offers.get(k) for k in ("candidates", "dropped", "fills", "checks")}
             record["progress"] = {k: progress.get(k) for k in ("candidates", "checks", "worked")}

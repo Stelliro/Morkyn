@@ -151,7 +151,12 @@ class ACourtesyOrAPitchIsNoJob(unittest.TestCase):
 
     def test_the_check_asks_who_does_it(self):
         ask, calls = _ask(ITEMS_T9_FILL, {"who_does_it": "Yolande", "in_text": "yes", "why": "she offers repairs"})
-        qo.run_offer_pass(ITEMS_T9_PROSE, ITEMS_T9_LINE, npcs=YOLANDE, ask=ask)
+        # Unasked, her pitch is not put to the player and never reaches the check (staged full8); asked for work,
+        # the check is what decides, and it asks who does it.
+        report = qo.run_offer_pass(ITEMS_T9_PROSE, ITEMS_T9_LINE, npcs=YOLANDE, ask=ask)
+        self.assertEqual(report["new"], [])
+        self.assertNotIn(qo.CHECK_PHASE, [c["phase"] for c in calls])
+        qo.run_offer_pass(ITEMS_T9_PROSE, ITEMS_T9_LINE, npcs=YOLANDE, ask=ask, asked_for_work=True)
         check = next(c for c in calls if c["phase"] == qo.CHECK_PHASE)
         self.assertIn("who_does_it", check["user"]["questions"])
         self.assertNotIn("offered", check["user"]["questions"])

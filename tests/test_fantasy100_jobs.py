@@ -283,8 +283,10 @@ class ARemarkIsNoJob(unittest.TestCase):
 
     def test_t29_a_strangers_own_pursuit_files_nothing(self):
         # Recorded: Q4 "Seek Hidden Knowledge" kept on checked_offer_kept, keyword_verdict no_offer_in_exchange.
+        # Since staged full8 the offer pass drops it before the check: her pursuit is not put to the player.
         offers, report, _calls = self._offer_and_apply(T29, T29_LINE, T29_FILL, [])
-        self.assertEqual(len(offers["new"]), 1)
+        self.assertEqual(offers["new"], [])
+        self.assertIn("not_put_to_player", [f.get("dropped") for f in offers["fills"]])
         self.assertEqual(_titles(self.conn), [], report)
 
     def test_t70_firewood_if_youre_up_for_it_files_nothing_even_off_a_wait(self):

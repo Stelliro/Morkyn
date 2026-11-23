@@ -1326,6 +1326,22 @@ def typed_offer_choice(rows: list[Any], text: str) -> Any | None:
     if top > 0:
         best = [row for score, row in scored if score == top]
         return best[0] if len(best) == 1 else None
+    # A bare yes said by code to someone binds to the job that person offered most recently; with none on file
+    # from them it takes nothing. "Then it is agreed, @A: I accept the job" to Juetta took Q1, a job with no giver,
+    # as the one offer on file while her message job had no row (staged full8, factions T7).
+    from app.quest_parser import line_person_codes
+
+    spoken_to = line_person_codes(line)
+    # Only rows that carry their giver's code are judged (job offers; a trade row has none).
+    if spoken_to and any(_row_field(row, "giver_code") is not None for row in rows):
+        theirs = [row for row in rows if str(_row_field(row, "giver_code") or "").upper() in spoken_to]
+        if not theirs:
+            from app import turn_ledger
+
+            turn_ledger.note("quest", "bare_accept_no_offer_from_them", spoken_to=sorted(spoken_to),
+                             offers=[str(_row_field(row, "code") or row["title"] or "") for row in rows][:6])
+            return None
+        rows = [max(theirs, key=lambda row: int(_row_field(row, "id") or 0))]
     if len(rows) == 1:
         # A line that commits to work of its own the offer does not name is no
         # yes to it (staged full6, fighting T33: "I will carry crates for you").
@@ -1382,7 +1398,8 @@ def list_open_offers(limit: int = 8) -> list[dict[str, Any]]:
         # narrator and the quest parser are told not to offer them again (TODO n20).
         rows = conn.execute(
             """
-            SELECT q.id, q.title, q.notes, q.giver_npc_id, q.status, q.reward_gold, n.name AS giver_name
+            SELECT q.id, q.title, q.notes, q.giver_npc_id, q.status, q.reward_gold, n.name AS giver_name,
+                   n.code AS giver_code
             FROM quests q LEFT JOIN npcs n ON n.id = q.giver_npc_id
             WHERE q.status = 'offered'
                OR (q.status = 'declined' AND COALESCE(q.failed_turn, 0) >= ?)
@@ -1408,6 +1425,9 @@ def list_open_offers(limit: int = 8) -> list[dict[str, Any]]:
             "title": str(row["title"] or ""),
             "source": source,
             "giver": str(row["giver_name"] or ""),
+            # The engine's reference for the giver: a bare yes said by code binds to that person's job
+            # (typed_offer_choice). Not passed to the narrator (prompts slims the row).
+            "giver_code": str(row["giver_code"] or ""),
             "status": str(row["status"] or "offered"),
             # What the job pays, so the giver can name it when asked (7B run 26,
             # T2: "What does it pay?" got "I see" - the packet had no sum).

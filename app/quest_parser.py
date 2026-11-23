@@ -396,6 +396,37 @@ def addressed_to_another(player_input: str, giver_code: str) -> bool:
     return bool(codes) and code not in codes
 
 
+def line_person_codes(player_input: str) -> set[str]:
+    """The people the player's own line names by code (@A, @B), upper case."""
+    return {m.group(1).upper() for m in _PERSON_CODE_RE.finditer(_player_own_line(str(player_input or "")))}
+
+
+def bare_accept_not_to_giver(player_input: str, *, giver_code: str = "", giver_name: str = "",
+                             npcs: list[dict[str, Any]] | None = None) -> bool:
+    """A bare yes said by code to someone who is not this job's giver (or to anyone, for a job with no giver).
+
+    A bare accept binds to the job the person spoken to offered; with none on file from them it takes nothing.
+    "Then it is agreed, @A: I accept the job and will carry the message" to Juetta took Q1 "Refuse the Road Tax",
+    a job with no giver at all, as the one offer on file (staged full8, factions T7). The codes are the engine's
+    own references; a line that names nobody by code is not judged here.
+    """
+    codes = line_person_codes(player_input)
+    if not codes:
+        return False
+    code = str(giver_code or "").strip().upper()
+    if code:
+        return code not in codes
+    name = str(giver_name or "").strip().lower()
+    if name:
+        if not npcs:
+            return False  # a named giver and no roster to read the codes against: not judged
+        spoken_to = {str(n.get("name") or "").strip().lower() for n in npcs or []
+                     if isinstance(n, dict) and str(n.get("code") or "").strip().upper() in codes}
+        first = name.split()[0]
+        return not any(s == name or (s.split() and s.split()[0] == first) for s in spoken_to if s)
+    return True
+
+
 def quest_code_of(quest: dict[str, Any] | None) -> str:
     if not isinstance(quest, dict):
         return ""
@@ -493,9 +524,22 @@ _ASKS_PAY_RE = re.compile(
 )
 
 
+_WORK_NOUN_ASKED_RE = re.compile(r"\b(?:work|jobs?|tasks?|errands?|employment)\b", re.I)
+
+
 def player_asks_for_work(text: str) -> bool:
-    """The player's line asks for work, a hand to lend, or to be taught."""
-    return bool(_ASKS_WORK_RE.search(str(text or "")))
+    """The player's line asks for work, a hand to lend, or to be taught.
+
+    Or puts a question that names work: "is there River Guild work to be had here, a message or a parcel I could
+    carry for them for pay?" matched none of the asking shapes (a name between the determiner and "work"), so
+    Juetta's answer, "I've got a small message that needs carrying to the other side of the bridge", was never read
+    (staged full8, factions T4). By shape (a question sentence of the player's own line holding a job noun), not by
+    another phrasing; the fill and the check still decide whether the answer offers anything.
+    """
+    text = str(text or "")
+    if _ASKS_WORK_RE.search(text):
+        return True
+    return any(_WORK_NOUN_ASKED_RE.search(q) for q in _QUESTION_SENTENCE_RE.findall(_player_own_line(text)))
 
 
 def answers_last_ask(player_input: str, previous_input: str, talking_to_someone: bool) -> bool:
@@ -3674,6 +3718,23 @@ def job_paid_in_advance(conn, *, narration: str, coin_in: int, skip_ids: set[int
     best = max((e, n) for e, n, _ in scored)
     top = [q for e, n, q in scored if (e, n) == best]
     return top[0] if len(top) == 1 else None
+
+
+def advance_without_sum(conn, *, narration: str) -> dict[str, Any] | None:
+    """The one open job whose giver, in their own spoken words, calls coin handed over pay in advance, when no
+    coin reached the purse this turn; else None.
+
+    Juetta "fishes out a soft silver piece ... and hands it over. 'Here's your payment in advance.'" moved no coin
+    (the coin readers did not read "a soft silver piece") and nothing about it was recorded (staged full8, factions
+    T7). The engine cannot file a sum it did not read, so the caller notes it as refused instead of letting it
+    vanish: the giver's own words are the cause on record, the job is the giver's open job.
+    """
+    spoken = " ".join((a or b) for a, b in _SPEECH_RE.findall(str(narration or "")))
+    if not _ADVANCE_RE.search(spoken):
+        return None
+    jobs = [q for q in _open_jobs(conn)
+            if not advance_paid(q) and _named_in(narration, {"name": q.get("giver_name"), "code": q.get("giver_code")})]
+    return jobs[0] if len(jobs) == 1 else None
 
 
 def record_advance_pay(conn, job: dict[str, Any], *, coin_in: int, turn: int = 0) -> dict[str, Any]:

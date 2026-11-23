@@ -440,13 +440,24 @@ FILL_SHAPE: dict[str, Any] = {
 _FILL_PLACEHOLDERS = qp._shape_strings(FILL_SHAPE)
 
 
+# A field the fill answered with "there is none": "Task not named", "not specified", "empty", "none" (staged
+# full8: magic T4 filed the job "Task not named"; fighting T8's pay was "not specified", persist T10's "empty").
+# The reply says the field is empty, so it is empty, as a pasted shape is. Not a list of phrasings of work:
+# only the ways of writing "no value".
+_SAYS_EMPTY_RE = re.compile(
+    r"^\W*(?:none|n/?a|nil|empty|nothing|unknown|unnamed|unspecified|not\s+(?:named|specified|stated|given|mentioned|said)|"
+    r"(?:the\s+)?\w+\s+(?:is\s+)?(?:not|never)\s+(?:named|specified|stated|given|mentioned|said))\W*$",
+    re.I,
+)
+
+
 def _drop_fill_placeholders(node: Any) -> Any:
-    """A field filled with the shape's own wording is empty (the 8B pastes shapes back; 8B run 92, T2)."""
+    """A field filled with the shape's own wording, or with words for "none", is empty (the 8B pastes shapes back; 8B run 92, T2)."""
     if isinstance(node, dict):
         return {k: _drop_fill_placeholders(v) for k, v in node.items()}
     if isinstance(node, list):
         return [_drop_fill_placeholders(v) for v in node]
-    if isinstance(node, str) and node.strip().lower() in _FILL_PLACEHOLDERS:
+    if isinstance(node, str) and (node.strip().lower() in _FILL_PLACEHOLDERS or _SAYS_EMPTY_RE.match(node)):
         return ""
     return node
 
@@ -668,6 +679,89 @@ def task_in_exchange(card: dict[str, Any], candidate: dict[str, Any], player_inp
     found = task & _naming_stems(exchange)
     # Half is enough: fills retell ("recover the Shattered Tides' cargo" for "a salvage contract ... the
     # Shattered Tides"), and a card that adds work names more that is not there.
+    return len(found) * 2 >= len(task)
+
+
+# The task is the job word itself: "a task that may interest one of your... capabilities" (staged full8, magic
+# T4, filed as "Task not named"). What follows the job word is a relative clause or nothing, so no act is named.
+_JOB_WORD_TASK_RE = re.compile(
+    r"^\W*(?P<pre>(?:[\w'’]+\s+){0,3}?)(?:task|job|work|errand|matter|favou?r|business|offer)s?\b"
+    r"(?P<post>\s*(?:(?:that|which)\b.*|(?:for\s+(?:you|someone|somebody|one)|of\s+(?:sorts|some\s+kind))?\W*))$",
+    re.I,
+)
+
+
+def task_not_named(card: dict[str, Any]) -> bool:
+    """The card's task names no work: it is empty, or it is only the job word ("a task that may interest you"). No model.
+
+    A job row needs a task that can be named from the giver's sentence (the round-8 rule). The fill copies "a task
+    that may interest one of your capabilities" as the task when the line names none, and its title said so
+    ("Task not named"); the naming test passed on "interest" and "capabilities". The shape decides, not the words:
+    a task whose head is the job word with nothing but a relative clause after it is no task yet.
+    """
+    task = str(card.get("task") or card.get("title") or "").strip()
+    if not task:
+        return True
+    match = _JOB_WORD_TASK_RE.match(task)
+    return bool(match) and not _naming_stems(match.group("pre"))
+
+
+# Grammar that puts work to the one spoken to: "if you can give them a heave", "could you take this", "you'll need
+# to haul", "I need you to", "for me". A closed class of address forms, not phrasings of any one job: the engine has
+# no record of whom a sentence is said to, and the who-does-it ask answered "the player" for every line put to it
+# in staged full8 (fighting T8's "they'll need help unloading", the opening's "We pay taxes to the guild, not you!").
+_PUT_TO_YOU_RE = re.compile(
+    r"\b(?:if|when|once|unless)\s+you\b"
+    r"|\b(?:would|could|can|will|might|won['’]t|wouldn['’]t|couldn['’]t)\s+you\b"
+    r"|\byou(?:['’]ll|['’]d|\s+(?:will|would|could|can|might|must|should|need\s+to|have\s+to|got\s+to|are\s+to|"
+    r"ought\s+to))\b"
+    r"|\b(?:need|needs|want|wants|ask|asking|hire|hiring|pay|paying|get|send|sending)\s+you\b"
+    r"|\bfor\s+(?:me|us)\b"
+    r"|\b(?:i|we)(?:['’]d|['’]ll|\s+will|\s+would|\s+could)?\s+(?:need|want|like|use)\s+(?!to\b)\w",
+    re.I,
+)
+
+
+def put_to_player(card: dict[str, Any], candidate: dict[str, Any], named: list[str] | None = None) -> bool:
+    """A sentence of the giver's own line that names the task puts it to the one spoken to. No model.
+
+    The sentence that names the work (holds a naming word the card and the line share) has to be said to the
+    player: an address form (``_PUT_TO_YOU_RE``), or it opens on the task's own act, as an order does ("Meet me at
+    the gate", "Take this to the mill"). "The merchant caravans are arriving today, and they'll need help
+    unloading" names work and puts it to nobody (staged full8, fighting T8).
+    """
+    speaker = candidate.get("speaker") if isinstance(candidate.get("speaker"), dict) else {}
+    drop = {qp._stem(w) for w in re.findall(r"[a-z]{3,}", f"{speaker.get('name') or ''} {speaker.get('role') or ''}".lower())}
+    task_stems = _naming_stems(f"{card.get('task') or ''} {card.get('title') or ''}", drop)
+    wanted = set(named or []) or task_stems
+    for sentence in qp._SENTENCE_SPLIT.split(str(candidate.get("line") or "")):
+        flat = re.sub(r"\s+", " ", sentence).strip()
+        if not flat or not (_naming_stems(flat, drop) & wanted):
+            continue
+        if _PUT_TO_YOU_RE.search(flat):
+            return True
+        first = re.match(r"\W*([a-z][a-z'’]+)", flat.lower())
+        if first and qp._stem(first.group(1)) in task_stems:
+            return True
+    return False
+
+
+def players_own_deed(card: dict[str, Any], candidate: dict[str, Any], player_input: str = "") -> bool:
+    """The player's own line, in what it does (outside its quotes), already does the card's task. No model.
+
+    Work the player's line acts out this turn is the player's deed, not work someone hands over: Ambrose's "If you
+    can give them a good heave" answered "let me help. I put my shoulder to the sagging crates ... and heave them
+    back" (staged full8, skills T3), and "Then I try to persuade him to tell me where the toll gate stands" was
+    filed as Madoc's job "persuade location of toll gate" (persist T10). At least half the task's naming words in
+    the player's acts makes it theirs.
+    """
+    speaker = candidate.get("speaker") if isinstance(candidate.get("speaker"), dict) else {}
+    drop = {qp._stem(w) for w in re.findall(r"[a-z]{3,}", f"{speaker.get('name') or ''} {speaker.get('role') or ''}".lower())}
+    task = _naming_stems(str(card.get("task") or card.get("title") or ""), drop)
+    if not task:
+        return False
+    acts = qp._QUOTED_RE.sub(" ", qp._player_own_line(str(player_input or "")))
+    found = task & _naming_stems(acts, drop)
     return len(found) * 2 >= len(task)
 
 
@@ -897,11 +991,33 @@ def run_offer_pass(
         # the guild wants that bread debt collected from Dunmore, and what it
         # pays" and Mira answering "a silver for every coin you bring in, plus
         # a bonus" is a real offer in the player's words (8B run 147, T89).
+        # Or unless the player's line took the work on and the giver's answer names it back: "I will carry your
+        # message across the bridge to the Rising Tide, @A. What will you pay me for it?" and Juetta's "I'll need
+        # that message delivered by day's end" is the job, in the player's words (staged full8, factions T6: the
+        # sum, "a soft silver piece", was not read, so the job was dropped and T7's accept took another).
         if (
             (card.get("task") and qp.evidence_found(card["task"], own))
             or (card.get("title") and len(card["title"]) >= 12 and qp.evidence_found(card["title"], own))
-        ) and not _names_pay(str(candidate.get("line") or "")):
+        ) and not _names_pay(str(candidate.get("line") or "")) and not (took_on_work and names_a_task(card, candidate)):
             report["fills"][-1]["dropped"] = "task_is_the_players_words"
+            continue
+        # A job row needs a task that can be named from the giver's sentence, put to the player by the giver's own
+        # words (the round-8 rule, staged full8). Each is decided here, from the card, the line and the player's
+        # line, before the check is asked; a card that fails is no job and is noted.
+        why_not = ""
+        if task_not_named(card):
+            why_not = "task_not_named"
+        elif not (asked_for_work or took_on_work) and players_own_deed(card, candidate, player_input):
+            why_not = "players_own_deed"
+        elif not (asked_for_work or took_on_work or candidate.get("kind") == "posted"
+                  or _names_pay(str(candidate.get("line") or ""))) and not put_to_player(card, candidate):
+            why_not = "not_put_to_player"
+        if why_not:
+            from app import turn_ledger
+
+            report["fills"][-1]["dropped"] = why_not
+            turn_ledger.note("quest", f"offer_{why_not}", title=card.get("title"), task=str(card.get("task") or "")[:200],
+                             line=str(candidate.get("line") or "")[:200])
             continue
         # The line has to name what is to be done: a thing, a place or an act
         # the giver's own words say. "I've got a job for you, if you're up for
@@ -945,6 +1061,15 @@ def run_offer_pass(
         # The engine checks the reference: the code has to be a listed open job,
         # and its giver this line's speaker when both are known.
         retells = _verified_retell(check.get("same_job") or "", open_jobs, candidate)
+        if retells and took_on_work:
+            # The engine already found that the player's line takes on work no job on record can be
+            # (accepts_unrecorded_work), so the answer to it is not an open job told again: "I will carry your
+            # deliveries at dawn every day this week" retitled Q1 "Unload Merchant Caravans" to "Deliver
+            # packages" and set it active on the check's "same_job: Q1" (staged full8, fighting T44).
+            from app import turn_ledger
+
+            turn_ledger.note("quest", "retell_refused_new_work", same_job=retells, title=card.get("title"))
+            retells = ""
         check["same_job"] = retells
         report["checks"].append({"title": card["title"], **check})
         if not check["ok"] and not (retells and check.get("in_text")):
@@ -962,7 +1087,19 @@ def run_offer_pass(
     return report
 
 
-def typed_accepts(player_input: str, open_offers: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+def _yes_not_to_giver(line: str, offer: dict[str, Any], npcs: list[dict[str, Any]] | None) -> bool:
+    """A bare yes said by code to someone other than this offer's giver (qp.bare_accept_not_to_giver).
+
+    Judged only for an offer row that carries its giver (the engine's lists do: list_open_offers, _open_jobs).
+    """
+    if "giver_code" not in offer and "giver" not in offer:
+        return False
+    return qp.bare_accept_not_to_giver(line, giver_code=str(offer.get("giver_code") or ""),
+                                       giver_name=str(offer.get("giver") or ""), npcs=npcs)
+
+
+def typed_accepts(player_input: str, open_offers: list[dict[str, Any]] | None,
+                  npcs: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """
     The player's own typed yes to the one offer it can mean, as an update for
     validate_quest_changes (which still checks player_takes_job).
@@ -985,8 +1122,10 @@ def typed_accepts(player_input: str, open_offers: list[dict[str, Any]] | None) -
         picked = named[0] if len(named) == 1 else None
     elif len(offers) == 1:
         # The one offer is what a yes means, not what a line offering other work
-        # means (staged full6, fighting T33: carrying crates took "watch for tinker").
-        picked = None if qp.names_other_work(line, offers[0]) else offers[0]
+        # means (staged full6, fighting T33: carrying crates took "watch for tinker"),
+        # nor a yes said by code to someone who did not offer it (staged full8, factions T7).
+        one = offers[0]
+        picked = None if qp.names_other_work(line, one) or _yes_not_to_giver(line, one, npcs) else one
     else:
         named = [o for o in offers if qp._means_this_offer(o, offers, line)]
         picked = named[0] if len(named) == 1 else None
@@ -996,7 +1135,8 @@ def typed_accepts(player_input: str, open_offers: list[dict[str, Any]] | None) -
     return [{"quest": code, "action": "accept", "evidence": line[:300], "_typed": True}]
 
 
-def accepts_unrecorded_work(player_input: str, open_jobs: list[dict[str, Any]] | None) -> bool:
+def accepts_unrecorded_work(player_input: str, open_jobs: list[dict[str, Any]] | None,
+                            npcs: list[dict[str, Any]] | None = None) -> bool:
     """
     The player's own line takes on work that no open job on record can be: the
     giver's answer is then read as the offer, as for a line asking for work.
@@ -1011,7 +1151,8 @@ def accepts_unrecorded_work(player_input: str, open_jobs: list[dict[str, Any]] |
         return False
     jobs = [j for j in open_jobs or [] if isinstance(j, dict)]
     offered = [j for j in jobs if str(j.get("status") or "offered") == "offered"]
-    if len(offered) == 1 and not qp.names_other_work(line, offered[0]):
+    if len(offered) == 1 and not qp.names_other_work(line, offered[0]) and not _yes_not_to_giver(line, offered[0], npcs):
+        # The one offer, said to its giver (or to nobody by code), is what the yes takes.
         return False
     refs = {f"Q{n}" for n in re.findall(r"@Q(\d+)\b", line, re.I)}
     if any(str(j.get("code") or "").upper() in refs for j in jobs):

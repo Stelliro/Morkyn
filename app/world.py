@@ -26758,6 +26758,15 @@ def _settle_story_terms_and_pay(
     # giver paying (7B run 5, T45 paid a fetch job on a walk).
     source = str((gold_note or {}).get("source") or "")
     coin_in = int(_float((result.get("player") or {}).get("gold_delta"), 0))
+    if coin_in <= 0 and not finished:
+        # Pay the giver's words call "in advance" with no coin read into the purse: refused, and said so, never
+        # dropped silently (staged full8, factions T7: "Here's your payment in advance" for a soft silver piece).
+        from app.quest_parser import advance_without_sum
+
+        unread = advance_without_sum(conn, narration=narration)
+        if unread:
+            turn_ledger.note("quest", "advance_pay_refused", quest=unread.get("code"), why="no_sum_read",
+                             reward_units=unread.get("reward_units"))
     if coin_in <= 0 or finished or not source.startswith(("prose_received", "stated_gain")):
         return quest_report
     # Coin handed over for a job before the work (7B run 29, T3: the ship job's
