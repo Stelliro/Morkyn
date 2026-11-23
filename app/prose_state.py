@@ -840,6 +840,8 @@ _NOT_A_SUBJECT = frozenset({
 _NOUN_BEFORE_RE = re.compile(
     r"\b(?:a|an|the|my|your|his|her|their|our|its|this|that|these|those|some|any|every|each)\s+(?:[\w'-]+\s+)?$", re.I
 )
+_OF_BEFORE_RE = re.compile(r"\bof\s+$", re.I)
+_FOR_BEFORE_RE = re.compile(r"\bfor\s+$", re.I)
 # A wish or a lesson is not a declared act: "i would love to learn how to forge steel" (T11).
 _WISH_BEFORE_RE = re.compile(
     r"\b(?:would\s+(?:love|like)|want|wanted|wish|hope|hoping|like|learn|learning|teach\s+me|show\s+me|"
@@ -861,6 +863,10 @@ def _act_word_is_verb(text: str, match: re.Match) -> bool:
     # "start the dive the guild asked for" is the dive begun, not a thing named
     # (8B run 149, T5: no act was read and the turn rolled persuasion instead).
     if _NOUN_BEFORE_RE.search(before) and not _STARTS_THE_ACT_RE.search(before):
+        return False
+    # The object of "of" is a noun, and "for -ing" a purpose: "I pay @B $150 for a coil of mooring rope" rolled
+    # craft for "mooring" and filed a Craft skill (staged full10, persist T3, T4). Grammar: no act of the player's.
+    if _OF_BEFORE_RE.search(before) or (_FOR_BEFORE_RE.search(before) and match.group(0).lower().endswith("ing")):
         return False
     # "Blind Owl Forge": a capital inside a name, not the first word of a clause.
     if match.group(0)[:1].isupper() and re.search(r"\b[A-Z][\w'-]*\s+$", before):

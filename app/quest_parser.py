@@ -1257,6 +1257,9 @@ def evidence_found(evidence: str, *texts: str) -> bool:
 
 
 def _int(value: Any, default: int = 0) -> int:
+    # A missing value is the default, not a TypeError the turn ledger lists as swallowed (full10 relationships T7).
+    if value is None:
+        return default
     try:
         if isinstance(value, bool):
             return default

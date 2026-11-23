@@ -709,6 +709,40 @@ def aim_only(line: str, person: dict[str, Any], people: list[dict[str, Any]] | N
     return _meant_in(aims, person) and not _meant_in(rest, person)
 
 
+def origin_only(line: str, person: dict[str, Any], people: list[dict[str, Any]] | None = None) -> bool:
+    """The line means this person only as what the player's act leaves: "I turn and run from Master 1 @E" (full10
+    fighting T48 rolled a blow at Master 1 and kept the fight on).
+
+    Grammar, as aim_only: a "from ..." phrase (skill_checks._ORIGIN_PHRASE_RE, up to the clause's end or the
+    next aim, "... to the far side") in a clause that holds no blow names where the act starts, never whom it
+    is done to. When the person is meant only there, the line moves away from them: a withdrawal, no blow, and
+    the fight's own leave / stand-down path decides the encounter. "I wrench the axe from @E and strike him"
+    names him in the blow too, so it is unchanged.
+    """
+    from app.interpreter import plain
+    from app.skill_checks import _ORIGIN_PHRASE_RE
+
+    text = plain(line)
+    if not text.strip() or not isinstance(person, dict):
+        return False
+    spans: list[tuple[int, int]] = []
+    for hit in _ORIGIN_PHRASE_RE.finditer(text):
+        bounds = [m.end() for m in _LINE_CLAUSE_RE.finditer(text, 0, hit.start())]
+        start = bounds[-1] if bounds else 0
+        tail = _LINE_CLAUSE_RE.search(text, hit.end())
+        clause = text[start: tail.start() if tail else len(text)]
+        if _blow_clause(clause):
+            continue
+        spans.append((hit.start(), hit.end()))
+    if not spans:
+        return False
+    origins = " ".join(text[a:b] for a, b in spans)
+    rest = text
+    for a, b in sorted(spans, reverse=True):
+        rest = rest[:a] + " " + rest[b:]
+    return line_names_person(origins, person) and not _meant_in(rest, person)
+
+
 def weapon_skill(context: dict[str, Any] | None) -> str:
     """melee or ranged from the equipped weapon's roll profile (the engine's record), else ""."""
     ctx = context if isinstance(context, dict) else {}
@@ -2184,7 +2218,12 @@ def decide(
                 person = next(
                     (p for p in people if str(p.get("code") or "").upper() == str(ref.get("code")).upper()), None
                 ) or {**ref, "name": _clean(ref.get("name"))}
-                if line_may_target(line, person, people=people, places=_places_here(context), shown=shown, prose=prose):
+                # Named only as what the player runs from (full10 fighting T48): a withdrawal, never the blow's aim.
+                leaves = origin_only(line, person, people)
+                if leaves:
+                    report["origin_only"] = [str(ref.get("code")).upper()]
+                if not leaves and line_may_target(line, person, people=people, places=_places_here(context),
+                                                  shown=shown, prose=prose):
                     inferred["attack"] = {"code": str(ref.get("code")), "name": _clean(ref.get("name"))}
                     report["target"] = inferred["attack"]
                     report["from"] = "trigger"
@@ -2195,6 +2234,9 @@ def decide(
                 inferred["opposition"] = None
                 # The fight the intent reader built on them is not this blow's (world._combat_off_cleared_target).
                 inferred["not_at"] = [str(ref.get("code")).upper()]
+                if leaves:
+                    # A withdrawal: the roll stands with no target, and no body in the line is minted for it.
+                    return None, report
                 figures = kind_figures(line, people)
                 if figures:
                     check = attack_check(figures[0], inferred, context)
@@ -2253,6 +2295,11 @@ def decide(
         if aims:
             report["aim_only"] = [p.get("code") for p in aims]
             people = [p for p in people if p not in aims]
+        # Meant only as what the player runs from ("I run from Master 1 @E", full10 fighting T48): not asked.
+        leaves = [p for p in people if origin_only(line, p, here)]
+        if leaves:
+            report["origin_only"] = [p.get("code") for p in leaves]
+            people = [p for p in people if p not in leaves]
         report["people"] = [p.get("code") for p in people]
         if report["attack_roll"] and figures and not (inferred or {}).get("social"):
             # The trigger tables rolled a blow and it names a creature here by its kind ("the
@@ -2300,7 +2347,7 @@ def decide(
             if inferred and inferred.get("skill_code") in _REPLACED_BY_ATTACK:
                 check["replaces_inferred"] = True
             return check, report
-        if here and not people:
+        if here and not people and not leaves:
             # Everyone present is cleared of the blow: say what it named (attack_target_unknown_noun).
             noun = unknown_creature(line, here, shown) or unknown_body(line, here, prose)
             if noun:

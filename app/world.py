@@ -26340,6 +26340,10 @@ _YOU_WORD_RE = re.compile(r"\b(?:you|your|yours|yourself)\b", re.I)
 # The wounding acts of a body that the attack acts (attack_line._ATTACK_ACTS) do not hold. A word class kept
 # beside them so a beast's blow ("the wolf bites your arm") reads like a fist's; not a phrasing.
 _WOUNDING_ACTS = r"bite|bites|bit|bitten|claw|claws|clawed|maul|mauls|mauled|gore|gores|gored|rake|rakes|raked"
+# A blow verb as the infinitive of another verb ("lunges to stab you", "is about to strike you", "tries to
+# hit you"): grammar, the act is aimed, not done.
+_BLOW_AIMED_ONLY_RE = re.compile(r"\bto\s+(?:[a-z]+ly\s+)?$", re.I)
+_INFINITIVE_BETWEEN_RE = re.compile(r"\bto\s+[a-z]", re.I)
 
 
 def _harm_to_player_in_prose(narration: str) -> str:
@@ -26370,6 +26374,14 @@ def _harm_to_player_in_prose(narration: str) -> str:
             if missed:
                 continue
             for blow in blow_re.finditer(clause):
+                if _BLOW_AIMED_ONLY_RE.search(clause[:blow.start()]):
+                    # "Elric lunges to stab you again" (full10 fighting T47): a blow in a "to" clause is what
+                    # the striker means to do, not a blow that lands on the player.
+                    continue
+                you_after = _YOU_WORD_RE.search(clause, blow.end())
+                if you_after and _INFINITIVE_BETWEEN_RE.search(clause[blow.end():you_after.start()]):
+                    # "lunges to stab you": the player is the object of the aimed verb, not of this one.
+                    continue
                 if not _YOU_WORD_RE.search(clause[:blow.start()]) and _YOU_WORD_RE.search(clause[blow.end():]):
                     return "blow_on_player_shown"
     return ""
@@ -26496,6 +26508,9 @@ def resolve_turn_bands(
                 block.pop(band_key, None)
                 continue
         if roll:
+            # Which roll sized it, so an amount the engine later drops (xp with nothing earned, karma with
+            # no moral act) takes its roll back out of dice_rolls (_withdraw_band_rolls, full10 settings).
+            block[f"_roll_index_{number_key}"] = len(rolls)
             rolls.append(roll)
         if number_key == "gold_delta":
             # The gold dice speak legacy gold (MIGRATION_PLAN step 3): an exact
@@ -26547,6 +26562,8 @@ def resolve_turn_bands(
             tag=f"item:{str(change.get('name') or '')[:32]}",
         )
         if roll:
+            # Withdrawn if the engine drops the change (items off: full10 people T5, 'item:mushrooms').
+            change["_roll_index"] = len(rolls)
             rolls.append(roll)
         change.pop("quantity_band", None)
         if value is None:
@@ -27564,6 +27581,9 @@ def _gate_model_rewards(
             player.pop("xp_delta", None)
             player.pop("_xp_delta_growth_applied", None)
             report["xp_dropped"] = xp
+            if isinstance(player.get("_roll_index_xp_delta"), int):
+                report["_dropped_roll_indexes"] = [*report.get("_dropped_roll_indexes", []),
+                                                   player.pop("_roll_index_xp_delta")]
             if result.get("_declared_outcomes"):
                 # Only what the player's line declared stood behind it (cheat100 T10, T41).
                 turn_ledger.note("reward", "xp_not_earned", xp=xp, declared=result["_declared_outcomes"])
@@ -27577,6 +27597,9 @@ def _gate_model_rewards(
         else:
             player.pop("karma_delta", None)
             report["karma_dropped"] = karma
+            if isinstance(player.get("_roll_index_karma_delta"), int):
+                report["_dropped_roll_indexes"] = [*report.get("_dropped_roll_indexes", []),
+                                                   player.pop("_roll_index_karma_delta")]
             turn_ledger.note("reward", "karma_dropped_no_moral_act", karma=karma,
                              reason=str(player.get("karma_reason") or "")[:200])
     if report:
@@ -30320,6 +30343,10 @@ def apply_turn(
                 turn_ledger.note("inventory", "items_off_reader_skipped",
                                  dropped=[str((c or {}).get("name") or "")[:80] for c in raw_inv_changes
                                           if isinstance(c, dict) and c not in kept_coin][:8])
+                # Their count rolls go too (full10 people T5: 'item:mushrooms' stayed in dice_rolls).
+                kept_ids = {id(c) for c in kept_coin}
+                _withdraw_band_rolls(conn, band_report, [c for c in raw_inv_changes
+                                                         if isinstance(c, dict) and id(c) not in kept_ids], turn)
             raw_inv_changes = kept_coin
         # The hand-over the player's line asked for, decided once before the item readers (staged-full6 2026-11-23,
         # items T4/T8): taken through the clerk, and the draft's own gain op for it is no longer read or refused.
@@ -30536,7 +30563,7 @@ def apply_turn(
         # The model's own XP and karma stand on something that happened (7B
         # run 9: +7 XP for one question, +6 karma for probing mud).
         try:
-            _gate_model_rewards(
+            gate_report = _gate_model_rewards(
                 conn,
                 result,
                 player_input=player_input,
@@ -30552,6 +30579,13 @@ def apply_turn(
                     max_npc_before=max_npc_before,
                 ),
             )
+            # The xp / karma the gate dropped takes its roll back out of dice_rolls (full10 settings setup 2:
+            # 'player.xp_delta' stayed recorded in an opening that earned nothing).
+            dropped_rolls = (gate_report or {}).pop("_dropped_roll_indexes", None)
+            if isinstance(result.get("_reward_gate"), dict):
+                result["_reward_gate"].pop("_dropped_roll_indexes", None)
+            if dropped_rolls:
+                _withdraw_band_rolls(conn, band_report, [{"_roll_index": i} for i in dropped_rolls], turn)
         except Exception:
             pass
         try:
@@ -34111,6 +34145,9 @@ def _attack_check_for_line(
     if report.get("aim_only"):
         # The line means them only as the aim of an act that is no blow ("... to find the beast", stage2 T14).
         turn_ledger.note("check", "attack_ask_aim_only", codes=report.get("aim_only"))
+    if report.get("origin_only"):
+        # Named only as what the player runs from (full10 fighting T48): a withdrawal, no blow at them.
+        turn_ledger.note("check", "attack_withdrawal_no_blow", codes=report.get("origin_only"))
     for entry in report.get("unconfirmed") or []:
         if isinstance(entry, dict) and entry.get("why") == "reply_about_another":
             turn_ledger.note("check", "attack_ask_unconfirmed", code=entry.get("code"), why="reply_about_another",
@@ -34251,6 +34288,11 @@ def _combat_off_unmade_blow(mechanics_context: Any, report: dict[str, Any] | Non
     why = ""
     if blocked:
         why = "action_blocked"
+    elif code and isinstance(report, dict) and not report.get("target") and code in {
+            str(c or "").upper() for c in report.get("origin_only") or []}:
+        # The line runs from them (full10 fighting T48: "I turn and run from Master 1 @E ..., away from the
+        # fight"): the keyword reader's fight block on them is no blow, whether or not a fight is on.
+        why = "withdrawal"
     elif code and status == "resolved_player_attack" and code in _down_codes({code}):
         # A blow at a knocked-out person is noted with no roll (_checks_without_downed): no fight
         # resolution on them either.

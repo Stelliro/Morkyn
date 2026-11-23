@@ -2015,6 +2015,21 @@ _THING_STRIKES_RE = re.compile(
     r"(?:something|a|an|the|some|solid|hard|stone|rock|wood|metal|iron|bone)\b[^.!?,;]*",
     re.IGNORECASE,
 )
+# What a "from" phrase names is where the player's act starts or what it leaves, never what the act does:
+# "I turn and run from Master 1 @E ..., away from the fight" rolled melee on the noun "fight" (staged full10,
+# fighting T48). Grammar, not a word list: the phrase runs from "from" to the clause's end or the next
+# preposition that sets a new aim ("... to the far side"). Read out of the blow reading only.
+_ORIGIN_PHRASE_RE = re.compile(
+    r"\b(?:away\s+)?from\s+[^,;:.!?\"“”]*?(?=\s+(?:and|then|but|to|toward|towards|into|onto|at|with|while)\b|[,;:.!?\"“”]|$)",
+    re.IGNORECASE,
+)
+
+
+def _origin_phrases_out(text: str) -> str:
+    """The text with each "from ..." phrase blanked: its nouns are what an act leaves, not the act."""
+    return _ORIGIN_PHRASE_RE.sub(lambda m: " " * len(m.group(0)), str(text or ""))
+
+
 # A fight awaited is not a blow (staged full4, factions T16: "blade drawn, ready
 # for a fight"). The trigger table and _COMBAT_LINE_RE hold the same words as
 # lookbehinds; world._turn_intent strips this before it counts combat words.
@@ -2142,8 +2157,9 @@ def infer_check_from_action(player_input: str, context: dict[str, Any] | None = 
     own_acts = _OTHERS_DOING_RE.sub(" ", own_acts)
     acted = _OTHERS_DOING_RE.sub(" ", acted)
     others = _context_first_names(context)
-    # Blows are read whoever strikes (below), so the fight keeps the line as it was.
-    acted_with_others = acted
+    # Blows are read whoever strikes (below), so the fight keeps the line as it was, less what a
+    # "from" phrase names: "away from the fight" is the fight left, not a blow (full10 fighting T48).
+    acted_with_others = _origin_phrases_out(acted)
     own_acts = _strip_others_acts(own_acts, others)
     acted = _strip_others_acts(acted, others)
     # A key in a lock is no picking: "I try the rusted key in the box's lock"
@@ -2162,7 +2178,7 @@ def infer_check_from_action(player_input: str, context: dict[str, Any] | None = 
     acted = re.sub(r"\s+(?=[.,;!?])", "", _ATTRIBUTION_TAIL_RE.sub("", acted))
     text = _THING_STRIKES_RE.sub(" ", text)
     act = None
-    if not _COMBAT_LINE_RE.search(own_acts):
+    if not _COMBAT_LINE_RE.search(_origin_phrases_out(own_acts)):
         try:
             from app.prose_state import act_rules
 
@@ -2590,7 +2606,17 @@ def _check_with_opposition(skill: str, text: str, context: dict[str, Any] | None
             conv = ctx.get("conversation_turn") if isinstance(ctx.get("conversation_turn"), dict) else {}
             addressed = [str(c).upper() for c in conv.get("addressed") or []]
             by_code = {str(n.get("code") or "").upper(): n for n in pool if n.get("code")}
-            if addressed and addressed[0] in by_code and not (
+            if addressed and addressed[0] in topic_only:
+                # The engine's talk partner, named in the player's quoted words only as a topic: '"Good day
+                # to you, Godfrey. Avice Upcott speaks well of you."' rolled persuasion against Avice, the
+                # last partner (staged full10, relationships T5). Talked about is not talked to, as above.
+                try:
+                    from app import turn_ledger
+
+                    turn_ledger.note("check", "partner_named_as_topic_not_opponent", code=addressed[0])
+                except Exception:
+                    pass
+            elif addressed and addressed[0] in by_code and not (
                 left_at
                 and _line_names_npc((cased or text).lower(), by_code[addressed[0]])
                 and not _line_names_npc(named_text[left_at.end():], by_code[addressed[0]])

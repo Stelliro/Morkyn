@@ -145,9 +145,12 @@ class TestRewindDropsTheRewoundTurnsDice(unittest.TestCase):
     """#2: regenerating a turn N leaves exactly one set of rows for turn N."""
 
     def _banded(self) -> dict:
-        # A karma band: since fantasy100 (F188 cont. 4) the gold band is never rolled
-        # (no die sizes money), so another band gives the turn its roll to record.
-        return _turn(narration=_SCENE + " The keeper thanks you warmly.", player={"karma_band": "small"})
+        # A fame band: since fantasy100 (F188 cont. 4) the gold band is never rolled (no die sizes
+        # money), and since full10 a karma or xp roll the reward gate drops is withdrawn ("I look
+        # again" is no moral act), so a band no gate drops gives the turn its roll to record.
+        return _turn(narration=_SCENE + " The keeper thanks you warmly.",
+                     events=[{"title": "A word at the gate", "summary": "The keeper thanks you warmly.",
+                              "fame_band": "small"}])
 
     def test_regenerate_leaves_a_single_pass_of_rows(self):
         _fresh_world()

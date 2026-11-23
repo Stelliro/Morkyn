@@ -1160,6 +1160,9 @@ def _as_int(value: Any, default: int = 0) -> int:
         return default
 
 
+_PLAIN_NUMBER_RE = re.compile(r"\d*\.?\d+")
+
+
 def _amount(value: Any) -> tuple[str | None, int | None]:
     """
     Classify an amount token as either a band or a bare number.
@@ -1176,13 +1179,21 @@ def _amount(value: Any) -> tuple[str | None, int | None]:
         return None, None
     negative = text.startswith("-")
     body = text.lstrip("+-").strip().lower()
-    try:
+    # A number is read as one; a word is a band, never a float() to fail on (full10: 'moderate', 'fine',
+    # 'small', 'loss' in amount slots raised ValueError on every such op, swallowed).
+    if _PLAIN_NUMBER_RE.fullmatch(body):
         number = int(float(body))
-    except (TypeError, ValueError):
-        if body not in BAND_INDEX and body not in BAND_ALIASES:
-            return None, None
+        return None, (-number if negative else number)
+    if body in BAND_INDEX or body in BAND_ALIASES:
         return (("-" if negative else "") + body), None
-    return None, (-number if negative else number)
+    # Neither ("20/20 (fine)", "loss"): the amount is dropped, and said so.
+    try:
+        from app import turn_ledger
+
+        turn_ledger.note("dsl", "amount_not_a_band_or_number", token=text[:60])
+    except Exception:
+        pass
+    return None, None
 
 
 _KARMA_VISIBILITY = frozenset({"private", "local", "faction", "public"})

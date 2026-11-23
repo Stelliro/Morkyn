@@ -84,6 +84,9 @@ def _clamp(n: float | int, lo: float | int, hi: float | int) -> int:
 
 
 def _float(v: Any, default: float = 0.0) -> float:
+    # A missing value is the default, not a TypeError the turn ledger lists as swallowed (full10 relationships T1).
+    if v is None:
+        return default
     try:
         return float(v)
     except (TypeError, ValueError):
