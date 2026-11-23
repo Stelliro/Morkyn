@@ -18892,6 +18892,13 @@ def _token_forms(tok: str) -> tuple[str, ...]:
     """The token and the words the prose may use for it (irregular plural, a near synonym)."""
     forms = [tok, *_ITEM_NOUN_SYNONYMS.get(tok, ())]
     forms += [plural for plural, single in _IRREGULAR_ITEM_PLURALS.items() if single == tok]
+    # A short plural head ("eggs", "pegs": four letters, which _singular_item_noun keeps) also stands for its one-of
+    # form, so "the egg" finds the holding "eggs" (staged-full9 2026-11-23, items T38). The one fold the clerk uses
+    # (clerk.number_forms), applied here so every matcher built on these forms shares it. The plain form already
+    # finds the plural, since the matchers read a form as a word start.
+    word = str(tok or "").lower()
+    if 3 < len(word) <= 4 and word.endswith("s") and not word.endswith(("ss", "us", "is")):
+        forms.append(word[:-1])
     return tuple(dict.fromkeys(forms))
 
 
@@ -33244,6 +33251,15 @@ def _clerk_hand_over_early(conn, result: dict[str, Any], narration: str, player_
         if str((c.get("owner") or {}).get("code") or "").upper() in codes:
             item_name = str(c["item"])
             words = item_name.split()
+            if head and head not in [w.lower() for w in words]:
+                # The phrase was cut before the head noun the line asked for ("a ragged length of coarse | rope":
+                # staged-full9 2026-11-23, items T16 filed "ragged length of coarse"): run it on to that noun when
+                # the scene's sentence names it within two more words.
+                run_on = re.search(re.escape(item_name) + r"((?:\s+[a-z][\w'’-]*){0,2}?\s+" + re.escape(head) + r")\b",
+                                   str(c.get("evidence") or ""), re.I)
+                if run_on:
+                    item_name = f"{item_name}{run_on.group(1)}"
+                    words = item_name.split()
             if head and head in [w.lower() for w in words[:-1]]:
                 # The thing asked for names the head noun, and the phrase ends there ("a small whetstone wrapped in
                 # leather" is the small whetstone): grammar, not a word list.

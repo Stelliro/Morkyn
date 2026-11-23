@@ -84,6 +84,13 @@ _COSTS_RE = re.compile(
     r"(?:costs?|is\s+worth|will\s+cost|goes\s+for|is\s+yours\s+for|runs?|will\s+run\s+you|sells?\s+for|for)\b",
     re.I,
 )
+# A thing and its price joined by "is" ("Her bowl is 2 silver a serving": staged-full9 2026-11-23, persist T2 filed no
+# offer, so the buy next turn was refused as stock unknown). Grammar: a copula with a sum right after it.
+_IS_PRICED_RE = re.compile(
+    # "One measure of my finest beans is 10 silver": the measure and what it holds, both (staged-full9, factions T7).
+    r"(?:(?P<lead>[a-z]+)\s+of\s+)?"
+    r"(?:a|an|the|this|that|these|those|my|his|her|their|its|our|your)\s+(?P<noun>[a-z][\w'’-]*(?:\s+[a-z][\w'’-]*){0,3}?)\s+"
+    r"(?:is|are|was|were|comes\s+to|goes\s+for|sells\s+for)\s+(?P<rest>[^.;!?]{1,40})", re.I)
 _HANDED_RE = re.compile(
     r"(?<![A-Za-z])(?P<verb>hands?|handed|handing|holds?\s+out|held\s+out|holding\s+out|offers?|offered|offering|"
     r"pass(?:es|ed|ing)?|giv(?:es|ing)|gave|toss(?:es|ed|ing)?|slid(?:es|ing)?|press(?:es|ed|ing)?|push(?:es|ed|ing)?|"
@@ -555,11 +562,12 @@ def _offer_candidates(every, body, people, inventory_rows, cset, line_items: lis
     for i, (_s, _e, sent) in enumerate(every):
         sums = quoted_sums(sent, cset)
         bare_answer = False
-        if sums and not (_PRICE_CUE_RE.search(sent) or _COSTS_RE.search(sent)):
+        is_priced = priced_by_is(sent, cset) if sums else None
+        if sums and not (_PRICE_CUE_RE.search(sent) or _COSTS_RE.search(sent) or is_priced):
             # The answer to the price the line asked is a quote with no cue word ('"Five silvers. It's got a sharp
             # edge."', staged-full3 2026-11-22, factions T9): spoken, by someone here, for the thing asked about.
             bare_answer = bool(asked and _has_quote(sent))
-        if not sums or not (bare_answer or _PRICE_CUE_RE.search(sent) or _COSTS_RE.search(sent)):
+        if not sums or not (bare_answer or _PRICE_CUE_RE.search(sent) or _COSTS_RE.search(sent) or is_priced):
             # "A good billhook runs 12 gold pieces" is a quote too (staged-full 2026-11-22, skills T10).
             continue
         if players_own(sent) and not _has_quote(sent):
@@ -593,6 +601,13 @@ def _offer_candidates(every, body, people, inventory_rows, cset, line_items: lis
         if not noun:
             m = _COSTS_RE.search(sent)
             noun = _norm(m.group("noun")).lower() if m else None
+        if not noun and is_priced:
+            noun = is_priced
+            if asked and _same_item(noun, asked) and len(asked) > len(noun) and _is_thing(asked, cset, people):
+                # "Her bowl is 2 silver" after "what a bowl of her stew costs": the thing asked about, in full; the
+                # possessive inside it says whose, not what ("bowl of stew").
+                noun = " ".join(w for i, w in enumerate(asked.split())
+                                if not (i and w.lower() in {"her", "his", "their", "your", "my", "our", "its"}))
         if noun and not _is_thing(noun, cset, people):
             noun = None
         # The line's thing and the asked thing pass the same thing test as a noun read here (staged-full8
@@ -605,9 +620,37 @@ def _offer_candidates(every, body, people, inventory_rows, cset, line_items: lis
             noun = _presented_thing(every, i - 1, body, people, inventory_rows, cset, who)
         if not noun:
             continue
-        out.append({"kind": "offer", "by": "price", "offer_kind": "buy", "item": noun, "qty": 1, "unit_price": price,
+        noun, qty, unit = _counted(noun, sent, price, cset, people)
+        out.append({"kind": "offer", "by": "price", "offer_kind": "buy", "item": noun, "qty": qty, "unit_price": unit,
                     "owner": {"kind": "npc", **who}, "evidence": _norm(sent), "index": i})
     return out
+
+
+# A sum per one of the things: "a copper piece each", "two silver apiece", "a copper a piece", "per egg".
+_UNIT_PRICE_RE = re.compile(r"\b(?:each|apiece|a\s+piece(?!\s+of)|per\s+(?!cent\b)[a-z]+)\b", re.I)
+_COUNT_LEAD_RE = re.compile(r"^(?P<count>\d{1,3}|two|three|four|five|six|seven|eight|nine|ten|a\s+pair\s+of|a\s+couple\s+of)\s+"
+                            r"(?P<rest>.+)$", re.I)
+
+
+def _counted(noun: str, sentence: str, price: int, cset: dict[str, Any], people: list[dict[str, Any]]) -> tuple[str, int, int]:
+    """(thing, count, price of one) for a quote whose thing is counted ("three eggs"). The count is the offer's
+    quantity and the name is the thing's own (staged-full9 2026-11-23, items T29: "three eggs ... a copper piece each"
+    was filed as one "three eggs" for one copper, so three eggs cost one copper). With "each" / "apiece" / "per" in
+    the sentence the sum is the price of one and the engine multiplies; without, the sum is the lot's, split evenly
+    when it divides, else the quote stays as said (one lot at the sum)."""
+    m = _COUNT_LEAD_RE.match(str(noun or "").strip())
+    if not m:
+        return noun, 1, price
+    raw = m.group("count").lower()
+    count = int(raw) if raw.isdigit() else clerk_read._NUMBER_WORDS.get(" ".join(raw.split()), 1)
+    rest = _norm(m.group("rest"))
+    if count < 2 or not _is_thing(rest, cset, people):
+        return noun, 1, price
+    if _UNIT_PRICE_RE.search(sentence):
+        return rest, count, price
+    if price % count == 0:
+        return rest, count, price // count
+    return noun, 1, price
 
 
 # A seller pointing out a thing: "gestures towards a coil of rope on her barge", "points at the lantern".
@@ -628,7 +671,10 @@ def _presented_thing(every, j: int, body: str, people, inventory_rows, cset, who
     prior = _speaker(every, j, body, people)
     if not prior or str(prior.get("code") or "") != str((who or {}).get("code") or ""):
         return None
-    shown = [*_PRESENTED_RE.finditer(sent), *_PRODUCED_RE.finditer(sent), *_SHOWN_IN_HAND_RE.finditer(sent)]
+    # A thing held out to the player is shown too ('offering you a bright crimson fruit. "A penny for one."': staged-full9
+    # 2026-11-23, map T8 filed the apple as a gift at 0 beside the price said for it).
+    shown = [*_PRESENTED_RE.finditer(sent), *_PRODUCED_RE.finditer(sent), *_SHOWN_IN_HAND_RE.finditer(sent),
+             *_HANDED_RE.finditer(sent)]
     if not shown:
         return None
     last = max(shown, key=lambda m: m.start())
@@ -636,6 +682,25 @@ def _presented_thing(every, j: int, body: str, people, inventory_rows, cset, who
     if not noun or not _is_thing(noun[0], cset, people) or _held(noun[0], inventory_rows):
         return None
     return noun[0]
+
+
+def priced_by_is(sentence: str, cset: dict[str, Any]) -> str | None:
+    """The thing a sentence prices with "<thing> is <sum>" ("Her bowl is 2 silver a serving" -> "bowl"), else None."""
+    for m in _IS_PRICED_RE.finditer(str(sentence or "")):
+        try:
+            found = currency.parse_all_amounts(m.group("rest"), cset)
+        except Exception:
+            found = []
+        lead = re.match(r"\s*\$\d", m.group("rest"))
+        if not lead and not (found and int((found[0].get("span") or [99])[0]) == 0 and int(found[0].get("units") or 0) > 0):
+            continue
+        noun = _norm(m.group("noun")).lower()
+        lead = str(m.group("lead") or "").lower()
+        if noun and lead and lead not in {"one", "some", "any", "each", "all", "most", "none", "both", "half", "price", "cost"}:
+            noun = f"{lead} of {noun}"
+        if noun:
+            return noun
+    return None
 
 
 def _is_wage(sentence: str) -> bool:
@@ -830,6 +895,11 @@ def _trim_participle(noun: str, after: str) -> str:
     if len(words) > 1 and words[-1].lower().endswith("ed") and nxt \
             and nxt.group(1).lower() in {"with", "by", "in", "of", "from", "on", "into"}:
         return " ".join(words[:-1])
+    if len(words) > 1 and nxt and re.fullmatch(r"(?:i|you|he|she|it|we|they)(?:['’](?:re|s|ve|ll|d|m))?",
+                                               nxt.group(1).lower()):
+        # The last word opens the next clause, whose subject follows it ("a grateful smile once | they're set down":
+        # staged-full9 2026-11-23, skills T2 filed "grateful smile once"): the thing ends before it.
+        return " ".join(words[:-1])
     return str(noun or "")
 
 
@@ -907,8 +977,16 @@ def _search_counts(text: str, verb_start: int, verb: str, inventory_rows: list[d
     obj = _SEARCH_PARTICLE_RE.sub("", obj).strip()
     if not obj:
         return bool(_BARE_SEARCH_VERB_RE.match(verb))
-    if re.match(r"(?:the\s+contents\s+of\s+)?(?:my|our)\b", obj, re.I):
+    # "take off my boots", "put back my knife": the particle before the object leaves it the player's own thing
+    # (staged-full9 2026-11-23, skills T5 ran the find read on a boots-off line and filed "bar" from the room).
+    if re.match(r"(?:(?:off|on|back|down|away|out|up)\s+)*(?:the\s+contents\s+of\s+)?(?:my|our)\b", obj, re.I):
         return False
+    if re.search(r"\bfor\b", particle):
+        # A look for work, a job or help seeks no thing lying here ("looking for honest work": round 8's note on
+        # is_search_line). The object's head decides, by the clerk's own non-things (clerk_read._NOT_A_THING).
+        head = _OBJECT_DET_RE.sub("", obj.lower()).split()
+        if head and head[-1] in clerk_read._NOT_A_THING:
+            return False
     if inventory_rows and re.match(r"(?:the|this|that|these|those)\b", obj, re.I) \
             and clerk_read.held_item_in(obj, inventory_rows) is not None:
         return False
@@ -1001,7 +1079,16 @@ def _find_candidates(every, body, people, inventory_rows, cset, place, player_li
                                                                          or _FIND_BEFORE_RE.search(sent) or re.search(r"\byou\b", sent, re.I)):
                     add(name, int(form["item"].get("qty") or 1), sent, i)
                     break
+        # The sums the line pays, gives or bids are the clerk's to move: never coin lying here (staged-full9 2026-11-23,
+        # persist T4: "I count two silver onto the counter. I pay @A $200 ..." filed the two silver as a find at the inn
+        # on top of the 200 paid to the innkeeper).
+        moved = {int(f.get("amount") or 0) for f in line_forms if f.get("act") in ("buy", "pay", "sell", "give")}
         for units_found in clerk_read.amounts_in(line, cset):
+            if units_found in moved:
+                if report is not None:
+                    report.setdefault("dropped", []).append({"kind": "holding", "by": "find", "units": units_found,
+                                                             "why": "the line's own payment, not coin lying here"})
+                continue
             coin_re = re.compile(r"\b(?:" + currency.coin_pattern(cset) + r")", re.I)
             for i, (_s, _e, sent) in enumerate(every):
                 if (coin_re.search(sent) or _COIN_WORD_RE.search(sent) or re.search(r"\b\w+-cap\b", sent, re.I)) \
@@ -1125,6 +1212,46 @@ def _body_feature(sentence: str, name: str) -> bool:
                           str(sentence or "").lower()))
 
 
+# The player finding or seeing the thing, and a thing shown inside or on something (presence and containment).
+_SHOWN_FIND_RE = re.compile(
+    r"\byou\s+(?:\w+\s+)?(?:find|found|spot|spotted|notice|noticed|see|saw|uncover|uncovered|discover|discovered|"
+    r"come\s+across|came\s+across|turn\s+up|turned\s+up|spy|glimpse|make\s+out|unearth|unearthed|pick|picked|take|took|"
+    r"grab|grabbed|gather|gathered|collect|collected|pull|pulled|fish|fished|dig|dug|pry|pried)\b", re.I)
+_SHOWN_HELD_IN_RE = re.compile(
+    r"\b(?:there\s+(?:is|are|was|were)|there['’]s|holds?|held|contains?|contained|full\s+of|filled\s+with|stocked\s+with|"
+    r"piled\s+with|strewn\s+with|littered\s+with|heaped\s+with|"
+    # Where a thing lies, in the participle that follows it ("A couple of tattered books, sitting open on a table").
+    r"sitting|lying|resting|half-buried|scattered|strewn|piled|stacked|tucked|wedged|hidden|propped|hanging|leaning|"
+    r"(?:on|atop|upon)\s+(?:a|an|the|one|another)\s+[a-z])", re.I)
+_LIST_CONTINUES_RE = re.compile(r"(?:(?:and|or)\s+)?(?:a|an|the|some|two|three|four|five|six|several|a\s+few|few|\d+)\b", re.I)
+
+
+def _clause_shows(clause: str) -> bool:
+    return bool(_SHOWN_FIND_RE.search(clause) or _SHOWN_HELD_IN_RE.search(clause) or _FIND_PLACE_RE.search(clause)
+                or _FIND_BEFORE_RE.search(clause) or _FIND_AFTER_RE.search(clause))
+
+
+def shown_loose(sentence: str, name: str) -> bool:
+    """Does the sentence show this thing as one to take: the clause that names it (or the one right after, which
+    tells where it lies) has the player finding or seeing it, the thing lying somewhere, or the thing in or on
+    something ("you find a few wild onions and a handful of sour berries", "A rusted multimeter, half-buried in one
+    pile of junk", "the shelves hold jars of preserves")? A thing only in a clause about how something looks ("its
+    weathered wooden planks bleached by years in the sun", "with occasional hoofprints and cart wheels marking its
+    surface") or heard ("you can hear the faint sounds of activity") is not (staged-full9 2026-11-23, skills T20
+    filed all four at the cabin). A clause that is only more of a list ("..., a coil of wire and a canteen") goes
+    with the clause before it. True when no clause names the thing (nothing to judge by)."""
+    clauses = [c for c in re.split(r"\s*[,;:()—–]\s*|\s+-\s+", str(sentence or "")) if c.strip()]
+    cue = False
+    named = False
+    for at, clause in enumerate(clauses):
+        cue = _clause_shows(clause) or (cue and bool(_LIST_CONTINUES_RE.match(clause.strip())))
+        if clerk_read._mentions(clause.lower(), name.lower()):
+            named = True
+            if cue or (at + 1 < len(clauses) and _clause_shows(clauses[at + 1])):
+                return True
+    return not named
+
+
 def list_finds(reply: Any, *, cset: dict[str, Any], people: list[dict[str, Any]], inventory_rows: list[dict[str, Any]],
                already: list[str] | None = None, report: dict[str, Any] | None = None, narration: str = "",
                seed: int = 0, turn: int = 0) -> list[tuple[str, int]]:
@@ -1205,6 +1332,10 @@ def list_finds(reply: Any, *, cset: dict[str, Any], people: list[dict[str, Any]]
                 continue
             if at is not None and own_gear_sentence(every[at][2], body):
                 dropped.append({"name": answer, "why": "the player's own gear"})
+                continue
+            if at is not None and not shown_loose(every[at][2], name) and wares_of(every, body, at, people) is None:
+                # Listed, but the scene shows it only as how something looks or sounds: no thing to take.
+                dropped.append({"name": answer, "why": "not shown as a thing to take"})
                 continue
             shown = wares_of(every, body, at, people) if at is not None else None
             if shown is not None:
@@ -1291,9 +1422,13 @@ def spoken_prices(narration: str, cset: dict[str, Any], limit: int = 4) -> list[
     out: list[dict[str, Any]] = []
     for i in range(len(every) - 1, -1, -1):
         sent = every[i][2]
-        if not _has_quote(sent) or is_engine_line(sent) or _players_sentence(every, i, body):
+        if is_engine_line(sent) or _players_sentence(every, i, body):
             continue
         sums = quoted_sums(sent, cset)
+        if not _has_quote(sent) and not (sums and priced_by_is(sent, cset)):
+            # Said aloud, or told by the scene as the thing's price ("Her bowl is 2 silver a serving": staged-full9
+            # 2026-11-23, persist T2-T3).
+            continue
         if not sums or _is_wage(sent):
             continue
         before = every[i - 1][2] if i > 0 and _same_paragraph(body, every[i - 1], every[i]) else ""

@@ -350,6 +350,13 @@ def thing_for(text: str, cset: dict[str, Any]) -> str | None:
     if not m:
         return None
     noun = _norm(m.group("noun")).lower()
+    words = noun.split()
+    if len(words) == 1 and len(words[0]) > 4 and words[0].endswith("ing") \
+            and re.match(r"\s+(?:through|by|in|out|off|over|along|past|across|up|down|around|on|away|back)\b",
+                         text[m.end():], re.I):
+        # "2 silver for passing through": a gerund with its particle is an act paid for, never a thing (staged-full9
+        # 2026-11-23, factions T10 filed an offer for an item "passing"). Grammar: a thing's name takes no particle.
+        return None
     return noun if _is_thing(noun, cset) else None
 
 
@@ -561,6 +568,48 @@ def _clauses(text: str) -> list[tuple[int, str]]:
                 continue
         out.append((start, part.strip()))
     return out
+
+
+# The doer of a clause's verb, read back from the verb (staged-full9 2026-11-23, items T14: '"You sell honest bread,
+# Rosalind."' was settled as the player selling the loaf). Grammar: the nearest subject before the verb, past any
+# adverbs and helping verbs. "I" / "we" (and "let me") are the player; "you", "he", "she", "they", a person here by
+# name or code are someone else; a noun before a helping verb ("the woman will give") is someone else too. No subject
+# at all (an imperative, a clause after "and") is left as it was.
+_PLAYER_SUBJECTS = {"i", "we", "me", "us"}
+_OTHER_SUBJECTS = {"you", "he", "she", "they", "it", "ye", "y'all", "thou"}
+_HELPING = {"will", "would", "can", "could", "shall", "should", "may", "might", "must", "do", "does", "did", "gonna"}
+_SOFT_WORDS = {"please", "kindly", "gladly", "then", "also", "just", "now", "still", "really", "already", "always",
+               "first", "soon", "not", "never", "even", "only", "too", "simply"}
+
+
+def other_doer(before: str, people_here: list[dict[str, Any]] | None = None) -> str | None:
+    """The word naming someone other than the player as the doer of the verb right after ``before`` (the clause's
+    words before the verb), else None (the player, or no subject at all)."""
+    words = re.findall(r"@[A-Za-z]{1,3}\b|\[\[[A-Z]{1,3}\]\]|[A-Za-z][\w'’]*", str(before or ""))
+    names = {w.lower() for p in people_here or [] for w in _name_words(str((p or {}).get("name") or ""))}
+    helped = False
+    for raw in reversed(words):
+        word = raw.lower().replace("’", "'")
+        base, _, tail = word.partition("'")
+        if tail in ("ll", "d", "re", "ve", "s", "m") and base in _PLAYER_SUBJECTS | _OTHER_SUBJECTS | {"let"}:
+            # "I'll", "you'd", "they're", "let's": the subject with its helping verb.
+            helped = True
+            word = base if base != "let" else "we"
+        if word in _PLAYER_SUBJECTS:
+            return None
+        if word in _OTHER_SUBJECTS or raw.startswith(("@", "[[")) or word in names:
+            return raw
+        if word in _HELPING:
+            helped = True
+            continue
+        if word in _SOFT_WORDS or (word.endswith("ly") and len(word) > 4):
+            continue
+        # Anything else ends the look-back: a noun before a helping verb is the doer ("the woman will give"); any
+        # other word ("to", "and", a verb of the player's) leaves the clause as it was.
+        if helped and word not in {"to", "and", "or", "but", "if", "so", "that", "when", "as", "then", "let"}:
+            return raw
+        return None
+    return None
 
 
 def _stray_name(after: str, people_here: list[dict[str, Any]] | None, inventory_rows: list[dict[str, Any]] | None,
@@ -813,6 +862,13 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
             after = clause[m.end():]
             if _ASKED_RE.search(before):
                 continue  # asked for or wondered about, not done
+            doer = other_doer(before, people_here)
+            if doer and not (act == "take" and amounts_in(clause, cset)):
+                # '"You sell honest bread, Rosalind."': the verb is the one spoken to's (or another's), and commits the
+                # player to nothing (staged-full9 2026-11-23, items T14). "Will you take five silver for it?" is the
+                # player's own bid: the coin taken is the player's, so a take of a sum stands.
+                dropped.append({"act": act, "phrase": clause, "why": f"another's act: the doer is {doer}"})
+                continue
             if _WANT_RE.search(before) and not amounts_in(clause, cset):
                 # "I'd like to buy a billhook", "Let me take the heavy end": a wish or a request with no sum
                 # is no move (staged-full 2026-11-22, skills T10 / T2). With a sum it is a bid and stands.
@@ -1165,7 +1221,7 @@ _AT_PRICE_RE = re.compile(r"\bat\s+(?:your|his|her|their|that|the|this|my)\s+(?:
 _SPOKEN_CLAUSE_RE = re.compile(r"^\s*[\"“‘]")
 # Part of one thing eaten or drunk: "one half", "a bite of", "some of", "a sip of", "half the loaf".
 _PART_EATEN_RE = re.compile(r"\b(?:half|halves|a\s+(?:bite|piece|slice|sip|swig|mouthful|corner|chunk|morsel|bit)\s+"
-                            r"(?:of|from)|some\s+of|part\s+of|(?:a\s+)?little\s+of|nibble|nibbles|nibbling|sip|sips|sipping)\b",
+                            r"(?:of|from)|a\s+[a-z]+ful\s+(?:of|from)|some\s+of|part\s+of|(?:a\s+)?little\s+of|nibble|nibbles|nibbling|sip|sips|sipping)\b",
                             re.I)
 
 
