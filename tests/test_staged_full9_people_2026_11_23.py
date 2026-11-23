@@ -317,5 +317,81 @@ class ANamedPersonHereDoesNotFade(unittest.TestCase):
             self.assertNotIn("Alaric Tapley", _names(conn))
 
 
+# --------------------------------------------------------------- 4. a figure the prose names is that person
+
+FACTIONS_T11 = (
+    "You stroll down Staggate Street, the morning light casting long shadows from the buildings. Market stalls line "
+    "both sides of the road, their goods wrapped in cloth to keep dry under a light rain. A few paces ahead, the "
+    "street opens into a large town gate - your destination.\n\n"
+    "As you approach, a cloaked figure steps out into the road. \"Halt there, traveler,\" they call out. \"I must "
+    "ask your business here.\" You recognize them as Tilda [[A]], the trader from Gage's Shop."
+)
+FACTIONS_T17 = (
+    "You walk west along Bell Court, the early morning sun casting long shadows on the cobblestones beneath your "
+    "feet. The houses lining the narrow lane stand in quiet respect for the new day, their windows dark and still.\n\n"
+    "As you make your way down the block, you pass the front door to a modest two-story home standing at number 2 "
+    "Bell Court. A neat brass plate beside the entrance bears the name \"Upcott\" in flowing script.\n\n"
+    "Suddenly, a figure steps out from behind the door and approaches you with purposeful strides. It's Orabel "
+    "Upcott, the message runner you saw earlier, her dark hair bound tightly beneath a cap. She regards you with "
+    "mild curiosity as she draws closer."
+)
+
+
+def _gate(conn) -> int:
+    conn.execute("INSERT INTO locations (code, name, summary) VALUES ('L7', 'Town Gate', '')")
+    gate = int(conn.execute("SELECT id FROM locations WHERE code = 'L7'").fetchone()[0])
+    conn.execute("UPDATE player SET current_location_id = ? WHERE id = 1", (gate,))
+    return gate
+
+
+class TheFigureIsWhoThePronseNames(unittest.TestCase):
+
+    def test_the_cloaked_figure_is_tilda(self):
+        """factions T11: Tilda is brought to the gate; no Figure 1."""
+        _start("Stookworth")
+        with connect().closing() as conn:
+            market = _here(conn)
+            conn.execute("DELETE FROM npcs")
+            tilda = _person(conn, "Tilda", "trader", market, sex="female")
+            gate = _gate(conn)
+            world._ensure_npcs_from_narration(conn, {"npcs": []}, FACTIONS_T11, gate)
+            self.assertEqual(_names(conn), ["Tilda"])
+            row = conn.execute("SELECT location_id FROM npcs WHERE id = ?", (tilda["id"],)).fetchone()
+            self.assertEqual(int(row[0]), gate)
+
+    def test_a_tagged_first_name_of_a_full_name_is_that_person(self):
+        _start("Stookworth")
+        with connect().closing() as conn:
+            market = _here(conn)
+            conn.execute("DELETE FROM npcs")
+            tilda = _person(conn, "Tilda Gage", "trader", market, sex="female")
+            gate = _gate(conn)
+            world._ensure_npcs_from_narration(conn, {"npcs": []}, FACTIONS_T11, gate)
+            self.assertEqual(_names(conn), ["Tilda Gage"])
+            self.assertEqual(int(conn.execute("SELECT location_id FROM npcs WHERE id = ?",
+                                              (tilda["id"],)).fetchone()[0]), gate)
+
+    def test_a_name_with_another_code_brings_no_one(self):
+        _start("Stookworth")
+        with connect().closing() as conn:
+            market = _here(conn)
+            conn.execute("DELETE FROM npcs")
+            tilda = _person(conn, "Tilda", "trader", market, sex="female")
+            gate = _gate(conn)
+            prose = FACTIONS_T11.replace("Tilda [[A]]", "Tilda [[Q]]")
+            world._ensure_npcs_from_narration(conn, {"npcs": []}, prose, gate)
+            self.assertEqual(int(conn.execute("SELECT location_id FROM npcs WHERE id = ?",
+                                              (tilda["id"],)).fetchone()[0]), market)
+
+    def test_orabel_named_in_kept_prose_gets_her_row(self):
+        """factions T17 (the walk made): the new full name is filed, not a drawn figure."""
+        _start("Stookworth")
+        with connect().closing() as conn:
+            conn.execute("DELETE FROM npcs")
+            gate = _gate(conn)
+            world._ensure_npcs_from_narration(conn, {"npcs": []}, FACTIONS_T17, gate)
+            self.assertEqual(_names(conn), ["Orabel Upcott"])
+
+
 if __name__ == "__main__":
     unittest.main()

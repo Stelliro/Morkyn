@@ -24190,7 +24190,9 @@ _INTRODUCED_PERSON_RE = re.compile(
     # Not the tail of a hyphenated or longer name: "The Twice-Blessed Hound, the
     # steady heat of the day" stored a person "Blessed Hound" (7B run 27, T5).
     r"(?<![\w'’-])(?<!The\s)(?<!the\s)(?P<name>[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?),\s+(?:a|an|the)\s+"
-    r"(?P<role>[a-z][a-z-]{2,24}(?:\s+[a-z][a-z-]{2,24})?)(?=\s+(?:with|who|in|from|of|by)\b|,|\.|\s+is\b|\s+stands\b|\s+leans\b)"
+    # The job may be followed by what the player knows of them: "It's Orabel Upcott, the message
+    # runner you saw earlier" (staged full9, factions T17) was never filed.
+    r"(?P<role>[a-z][a-z-]{2,24}(?:\s+[a-z][a-z-]{2,24})?)(?=\s+(?:with|who|in|from|of|by|you)\b|,|\.|\s+is\b|\s+stands\b|\s+leans\b)"
 )
 # "His name is Reinald Strand" (8B run 48, T1): the tallyman the prose named
 # was never stored, as no pattern read a name told this way.
@@ -24382,8 +24384,12 @@ def _introduced_person_first(
             continue
         if re.search(r"\byou\s+are\s*$", plain[: match.start()], re.I):
             continue  # "You are Isk Tarrow, the flat-runner": the player
-        if match.re is _INTRODUCED_PERSON_RE and re.search(r"[A-Z][\w'’]*[\s-]$", plain[: match.start("name")]):
-            continue  # the end of a longer name: "The Twice-Blessed Hound, the steady heat"
+        before_name = plain[: match.start("name")]
+        if (match.re is _INTRODUCED_PERSON_RE and re.search(r"[A-Z][\w'’]*[\s-]$", before_name)
+                and not re.search(r"['’]s\s$", before_name)):
+            # the end of a longer name: "The Twice-Blessed Hound, the steady heat". A word with 's
+            # ("It's Orabel Upcott, the message runner", staged full9 factions T17) is no part of it.
+            continue
         if match.re is _INTRODUCED_PERSON_RE and re.search(r"[A-Z][\w'’]*\s+(?:and|&)\s+$", plain[: match.start("name")]):
             continue  # a business's "and Sons": "Coldwell and Sons, a woman with a warm smile" (7B run 32, T0)
         role = match.group("role").strip()
@@ -24427,6 +24433,35 @@ def _known_elsewhere_named(conn, narration: str, location_id: int) -> list[Any]:
             continue  # a full name only: a lone first name is too easily someone else's
         if _named_as_present(unspoken, rf"(?<![\w']){re.escape(name)}(?![\w'])"):
             out.append(row)
+    return out
+
+
+def _known_elsewhere_tagged(conn, narration: str, location_id: int) -> list[tuple[Any, str]]:
+    """Living people on record at another place whom the prose names with their own [[code]], as present.
+
+    Each with the form the prose used (the full name, or the first name when only that is tagged).
+    """
+    raw = str(narration or "")
+    if "[[" not in raw:
+        return []
+    unspoken = _unspoken(re.sub(r"\s*\[\[[A-Z0-9]+\]\]", "", raw))
+    try:
+        rows = conn.execute(
+            "SELECT * FROM npcs WHERE COALESCE(location_id, 0) != ? AND COALESCE(died_turn, 0) = 0 "
+            "AND COALESCE(sketch_turn, 0) = 0 AND COALESCE(code, '') != ''", (int(location_id),)
+        ).fetchall()
+    except Exception:
+        return []
+    out: list[tuple[Any, str]] = []
+    for row in rows:
+        name, code = str(row["name"] or "").strip(), str(row["code"] or "").strip()
+        forms = [name] + ([name.split()[0]] if " " in name and len(name.split()[0]) >= 3 else [])
+        for form in forms:
+            if not re.search(rf"(?<![\w']){re.escape(form)}\s*\[\[{re.escape(code)}\]\]", raw):
+                continue
+            if _named_as_present(unspoken, rf"(?<![\w']){re.escape(form)}(?![\w'])"):
+                out.append((row, form))
+            break
     return out
 
 
@@ -24533,6 +24568,15 @@ def _ensure_npcs_from_narration(
         # (staged full6, map T6). A figure the scene then names as one of them
         # is that person, and they are here now.
         elsewhere_named = _known_elsewhere_named(conn, text, int(location_id))
+        named_form = {int(row["id"]): str(row["name"]) for row in elsewhere_named}
+        # A person the prose tags with their own code is that row whatever the walk looked
+        # like and even by a first name: "a cloaked figure steps out ... You recognize them
+        # as Tilda [[A]], the trader from Gage's Shop" filed "Figure 1" while Tilda stayed at
+        # the market (staged full9, factions T11). The code is the engine's own reference.
+        for row, form in _known_elsewhere_tagged(conn, text, int(location_id)):
+            if int(row["id"]) not in named_form:
+                elsewhere_named.append(row)
+                named_form[int(row["id"])] = form
         for h in hints:
             at = _sentence_index(text, h)
             if at >= 0 and at in seen_at:
@@ -24542,7 +24586,8 @@ def _ensure_npcs_from_narration(
                 ahead = " ".join(flat_sentences[at:] if vague else flat_sentences[at:at + 3])
                 hint_at = ahead.find(h) if h in ahead else 0
                 who = [row for row in elsewhere_named
-                       if re.search(rf"(?<![\w']){re.escape(str(row['name']))}(?![\w'])", ahead[hint_at:])]
+                       if re.search(rf"(?<![\w']){re.escape(named_form.get(int(row['id']), str(row['name'])))}(?![\w'])",
+                                    ahead[hint_at:])]
                 if len(who) == 1:
                     _bring_known_figure_here(conn, who[0], int(location_id), h)
                     seen_at.add(at)
