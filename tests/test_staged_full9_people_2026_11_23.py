@@ -487,5 +487,64 @@ class WhereAPersonIsFollowsTheEngine(unittest.TestCase):
             self.assertNotEqual(str(row[1]), "nameless")
 
 
+# --------------------------------------------------------------- 7. talk rows: no codes, full names, no placeholder
+
+PEOPLE_T1_TALK = 'TALK: Kendra Sowerby [[A]], "offered odd jobs to help with her repairs."'
+PEOPLE_T5_TALK = 'TALK: "What brings you to my shop on this fine market morn?"'
+
+
+def _talks(line: str) -> list[dict]:
+    from app import turn_dsl
+
+    turn = {"conversations": []}
+    for entry in turn_dsl.parse_ops(line):
+        turn_dsl._apply_op(turn, entry)
+    return turn["conversations"]
+
+
+class TalkRowsAreClean(unittest.TestCase):
+
+    def test_a_name_with_its_code_is_the_person_and_the_topic_is_what_follows(self):
+        """people T1."""
+        self.assertEqual(_talks(PEOPLE_T1_TALK), [{"npc_code": "A", "topic": "offered odd jobs to help with her repairs.",
+                                                   "summary": "offered odd jobs to help with her repairs.",
+                                                   "player_claims": []}])
+
+    def test_a_spoken_line_alone_is_the_topic_not_a_person(self):
+        """people T5: no 'conversation' placeholder in topic and summary."""
+        talks = _talks(PEOPLE_T5_TALK)
+        self.assertEqual(talks[0]["npc_code"], "")
+        self.assertEqual(talks[0]["topic"], "What brings you to my shop on this fine market morn?")
+
+    def test_a_bare_talk_has_no_placeholder(self):
+        self.assertEqual(_talks("TALK: B")[0]["topic"], "")
+
+    def test_stored_talk_names_people_in_full_without_codes(self):
+        _start()
+        with connect().closing() as conn:
+            here = _here(conn)
+            conn.execute("DELETE FROM npcs")
+            kendra = _person(conn, "Kendra Sowerby", "mender", here, sex="female")
+            code = str(kendra["code"])
+            prose = f"Kendra Sowerby [[{code}]] wipes her hands. \"There's odd jobs if you want them,\" she says."
+            world._apply_conversations(conn, [{"npc_code": code, "topic": f"Sowerby [[{code}]] offered odd jobs",
+                                               "summary": f"Sowerby [[{code}]] offered odd jobs", "player_claims": []}],
+                                       2, prose, "Hello, Kendra.")
+            world._apply_conversations(conn, [{"npc_code": code, "topic": "", "summary": "", "player_claims": []}],
+                                       3, prose, "Hello again.")
+            rows = conn.execute("SELECT turn, topic, summary FROM conversations ORDER BY turn").fetchall()
+            self.assertEqual([tuple(r) for r in rows], [(2, "Kendra Sowerby offered odd jobs",
+                                                         "Kendra Sowerby offered odd jobs"), (3, "", "")])
+
+    def test_words_before_a_code_that_are_not_the_name_stay(self):
+        _start()
+        with connect().closing() as conn:
+            here = _here(conn)
+            kendra = _person(conn, "Kendra Sowerby", "mender", here, sex="female")
+            code = str(kendra["code"])
+            self.assertEqual(world._talk_text_named(conn, f"Then Sowerby [[{code}]] laughed"),
+                             "Then Kendra Sowerby laughed")
+
+
 if __name__ == "__main__":
     unittest.main()

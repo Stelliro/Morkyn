@@ -1580,10 +1580,24 @@ def _apply_op(turn: dict[str, Any], entry: dict[str, Any]) -> None:
         # A code is upper-cased; a name stays as written. Upper-cased, "Linnet
         # Eastlake" became the code "LINNET EASTLAKE" and the prose was tagged
         # "Linnet Eastlake [[LINNET EASTLAKE]]" (7B run 8, T0).
+        # 'TALK: Kendra Sowerby [[A]], "offered odd jobs ..."' split into "Kendra" for the person
+        # and "Sowerby [[A]] offered ..." for the topic (staged full9, people T1): a name with its
+        # code at the front is that code, and the topic is what follows it.
+        tagged = next((i for i, a in enumerate(args[:4]) if re.fullmatch(r"\[\[[A-Z][A-Z0-9]{0,3}\]\]", str(a).strip(" ,"))), -1)
+        if tagged >= 0 and all(re.fullmatch(r"[A-Z][\w'’-]*,?", str(a)) for a in args[:tagged]):
+            args = [str(args[tagged]).strip(" ,[]")] + list(args[tagged + 1:])
         ref = _strip_name_codes(args[0] if args else "")
         code = ref.upper() if " " not in ref else ref
-        topic = " ".join(args[1:]).strip() if len(args) > 1 else "conversation"
-        if not code:
+        # No topic is stored as none: the placeholder "conversation" filled topic and summary
+        # both (staged full9, people T5). A first value that is a spoken line ('TALK: "What
+        # brings you to my shop on this fine market morn?"') is the topic, not a person: the
+        # prose's speaker owns it (world._apply_conversations).
+        topic = " ".join(args[1:]).strip() if len(args) > 1 else ""
+        from app.conversation import _spoken_span
+
+        if ref and " " in ref and _spoken_span(ref) and not topic:
+            code, topic = "", ref
+        if not code and not topic:
             raise TurnDslError(f"TALK requires npc code on line {entry['line']}")
         if is_slot_token(topic):
             raise TurnDslError(f"TALK holds a slot word, not a topic, on line {entry['line']}")

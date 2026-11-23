@@ -22413,6 +22413,34 @@ def _talk_line_owner(summary: str, lines: list[dict[str, Any]]) -> int | None:
     return next(iter(owners)) if len(owners) == 1 else None
 
 
+def _talk_text_named(conn, text: str) -> str:
+    """Talk text with each [[CODE]] put back as the person's full name (the name words before it folded in)."""
+    text = str(text or "")
+    if "[[" not in text:
+        return text.strip()
+
+    def full(match: re.Match) -> str:
+        code = match.group("code")
+        try:
+            row = conn.execute("SELECT name FROM npcs WHERE code = ?", (code,)).fetchone()
+        except Exception:
+            row = None
+        name = str(row[0] or "").strip() if row is not None else ""
+        before = (match.group("before") or "").strip()
+        if not name:
+            return before
+        name_words, words = name.split(), before.split()
+        # The words before that are this person's name are folded in; any before them stay.
+        for cut in range(len(words) + 1):
+            tail = words[cut:]
+            if not tail or tail == name_words[-len(tail):] or tail == name_words[:len(tail)]:
+                return " ".join(words[:cut] + [name])
+        return " ".join(words + [name])
+
+    out = re.sub(r"(?P<before>(?:[A-Z][\w'’-]*\s+){0,3}?)\[\[(?P<code>[A-Z0-9]+)\]\]", full, text)
+    return re.sub(r"\s{2,}", " ", out).strip()
+
+
 def _apply_conversations(
     conn, conversations: list[dict[str, Any]], turn: int, narration: str = "", player_input: str = ""
 ) -> None:
@@ -22426,9 +22454,15 @@ def _apply_conversations(
     prose_lines, here_ids = _prose_talk_lines(conn, narration, player_input)
     speaker_ids = list(dict.fromkeys(entry["id"] for entry in prose_lines))
     for convo in conversations:
-        summary = str(convo.get("summary") or "")[:1400]
+        # Stored talk carries no codes and names people in full: "Sowerby [[A]] offered odd jobs"
+        # (staged full9, people T1) is "Kendra Sowerby offered odd jobs".
+        summary = _talk_text_named(conn, str(convo.get("summary") or ""))[:1400]
+        convo = {**convo, "topic": _talk_text_named(conn, str(convo.get("topic") or ""))}
         if not summary:
-            continue
+            if not str(convo.get("npc_code") or convo.get("npc") or "").strip():
+                continue
+            # A talk with no topic (TALK B) is stored as a talk with nothing said; the
+            # placeholder "conversation" used to stand in for both (people T5).
         # A copied slot word is a malformed line, from the DSL or a verifier patch (playtest #39).
         if is_slot_token(summary):
             continue
@@ -22450,7 +22484,7 @@ def _apply_conversations(
             turn_ledger.note("conversation", "talk_line_not_in_prose", line=summary[:160])
             continue
         npc_id = _npc_id_by_ref(conn, convo.get("npc_code") or convo.get("npc"))
-        owner = _talk_line_owner(summary, prose_lines) if prose_lines else None
+        owner = _talk_line_owner(summary, prose_lines) if prose_lines and summary else None
         if owner is not None:
             npc_id = owner
         elif npc_id is None or (npc_id not in here_ids and npc_id not in speaker_ids):
