@@ -111,6 +111,16 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   ALTER TABLE (a SQLite authorizer on the init connection; db.backup_save keeps the newest three) (TODO g13).
 - user_store._read_secrets asks is_file before reading, so a missing secrets.bin is no longer a swallowed error on
   every settings read (TODO g21).
+- Tenth full staged 8B run (docs/showcase/hermes-staged-full10-findings-2026-11-23.md, nine of ten, 49 save
+  notes) and its fixes (tests/test_staged_full10_*_2026_11_23.py): attack_intent.origin_only and
+  skill_checks._origin_phrases_out (a "from" phrase is left, not struck), _harm_to_player_in_prose skips aimed
+  blows, prose_state._act_word_is_verb, band-roll withdrawal for dropped xp / karma / item counts;
+  turn_dsl.strip_op_labels, world._known_here_told, _trade_shown_for_name, conversation rule `unknown_name`,
+  _workplace_name_for, _note_without_codes, _op_move_allowed (ops through place_guard.allow_person),
+  _fill_health_at_creation, _fold_prefix_places; quest_offers.why_not_a_job (the one job condition),
+  note offer_retold, quest_parser.pay_said_last_turn, quests._deed_is_the_step, _PAID_FOR_THE_WORK_RE split
+  from the wage reader; clerk_read.asks_a_price, clerk.stand_in_name, clerk_scene._sum_not_offered,
+  clerk._players_own_bid, world._line_is_a_trip and _line_makes.
 - Ninth full staged 8B run (docs/showcase/hermes-staged-full9-findings-2026-11-23.md, eight of ten, 43 save
   notes) and its fixes (tests/test_staged_full9_*_2026_11_23.py): clerk_read.other_doer (another's act commits
   to nothing), clerk_scene._counted (unit prices), shown_loose, priced_by_is, world._token_forms;
