@@ -2389,6 +2389,25 @@ def _stance_not_a_mood(existing: Any, attitude: str) -> str:
     return stored
 
 
+def _attitude_needs_the_scene(existing: Any, attitude: str, npc: dict[str, Any]) -> str:
+    """A person's stance changes only on a turn whose story shows them or says their name.
+
+    NPC_NEW "Venn ... attitude friendly" on a turn spent with the notary turned Venn from angry to
+    friendly, against a relationship row of affinity -82 (staged full9, items T41). The op is all
+    the cause there was. Only a player's turn read against its story carries the two marks.
+    """
+    if "_shown_here" not in npc or npc.get("_shown_here") or npc.get("_name_shown") is not False:
+        return attitude
+    try:
+        stored, name = str(existing["attitude"] or "").strip(), str(existing["name"] or "")
+    except Exception:
+        return attitude
+    if not stored or str(attitude or "").strip().lower() == stored.lower():
+        return attitude
+    turn_ledger.note("npc", "attitude_kept", name=name, kept=stored, given=attitude, why="person_not_in_scene")
+    return stored
+
+
 def _role_head(role: str) -> str:
     words = [w for w in re.findall(r"[a-z]+", str(role or "").lower()) if w not in _ATTITUDE_WARMTH]
     if not words:
@@ -18197,6 +18216,7 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
             shell_summary = str(existing["summary"] or "")
             attitude = _stance_not_a_mood(existing, attitude)
             attitude = _attitude_not_warmed_by_blows(conn, existing, attitude)
+            attitude = _attitude_needs_the_scene(existing, attitude, npc)
             if short_sum and short_sum[:40] not in shell_summary:
                 shell_summary = _merge_text(shell_summary, short_sum, 400)
             conn.execute(
@@ -18270,6 +18290,7 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
             attitude = stored_attitude
         attitude = _stance_not_a_mood(existing, attitude)
         attitude = _attitude_not_warmed_by_blows(conn, existing, attitude)
+        attitude = _attitude_needs_the_scene(existing, attitude, npc)
         if not str(npc.get("rank") or npc.get("overall_rank") or "").strip():
             rank = ""
         conn.execute(
@@ -30935,7 +30956,8 @@ def apply_turn(
         try:
             from app.conversation import bring_called_here
 
-            bring_called_here(conn, (prompt_context or {}).get("conversation_turn"), _narration_text(result))
+            bring_called_here(conn, (prompt_context or {}).get("conversation_turn"), _narration_text(result),
+                              absent=result.get("_absent_targets") or ())
         except Exception:
             pass
         try:
@@ -35730,6 +35752,14 @@ def play_turn(
         attack_target_found or (turn_attack_report or {}).get("attack_roll")
         or (input_kind == "player" and _own_blow_in_line(player_input))
     )
+    absent_target = (turn_attack_report or {}).get("absent") if isinstance(turn_attack_report, dict) else None
+    if isinstance(absent_target, dict) and str(absent_target.get("code") or "").strip() and input_kind == "player" \
+            and _own_blow_in_line(player_input):
+        # Only a blow: a line that calls someone elsewhere by name ("Marisol, is there anyone
+        # here who hires?") is also read as absent, and the prose may still bring her.
+        # The engine ruled the blow's target not here: prose that goes along with the blow does
+        # not bring them (apply_turn, conversation.bring_called_here; full9 fighting T46).
+        result["_absent_targets"] = [str(absent_target.get("code")).strip().upper()]
     if isinstance(attack_target_found, dict) and attack_target_found.get("code") and input_kind == "player" \
             and not (action_spend_pack or {}).get("blocked") \
             and not _setup_flag_enabled(_playthrough_options(context) if isinstance(context, dict) else {},

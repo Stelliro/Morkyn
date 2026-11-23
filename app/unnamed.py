@@ -1873,6 +1873,50 @@ def _focus_row_elsewhere(conn, location_id: int, kind: str, focus: Any) -> Any:
     return hits[0] if len(hits) == 1 else None
 
 
+# Going out of the scene, said after the figure's own noun: the gone words world._FIGURE_GONE_RE
+# reads, or a verb with "away"/"off" heading somewhere ("stalks away into the morning light").
+# Turning or looking away is done in place.
+_LEAVES_RE = re.compile(
+    r"\b(?:disappear\w*|vanish\w*|out\s+of\s+sight|nowhere\s+to\s+be\s+seen)\b"
+    r"|\b(?!turn|look|glanc|pull|back|step)[a-z]+\s+(?:away|off)\s+(?:into|over|down|up|toward|towards|across|through|along|"
+    r"between|among|from\s+the)\b",
+    re.I,
+)
+
+
+def _last_mention_leaves(ms: list[dict[str, Any]]) -> bool:
+    """The kind's last mention in the prose has it going: the words after its noun in that sentence."""
+    last = ms[-1]
+    if not last.get("subject"):
+        return False
+    sentence, phrase = str(last.get("sentence") or ""), str(last.get("phrase") or "")
+    at = sentence.find(phrase) if phrase else -1
+    if at < 0:
+        return False
+    after = sentence[at + len(phrase):]
+    return bool(_LEAVES_RE.search(re.sub(r'[“"][^”"]*[”"]', " ", after)))
+
+
+def _send_off(conn, row: Any, location_id: int) -> bool:
+    """Take a figure the story shows going out of the place: to the place around it, or out of the list."""
+    from app import place_guard
+
+    try:
+        parent_row = conn.execute("SELECT parent_id FROM locations WHERE id = ?", (int(location_id),)).fetchone()
+        parent = int((parent_row[0] if parent_row else 0) or 0)
+    except Exception:
+        parent = 0
+    if not place_guard.allow_person(conn, int(row["id"]), parent or -1, "unnamed._send_off", cause="story_shows_gone"):
+        return False
+    if parent:
+        conn.execute("UPDATE npcs SET location_id = ? WHERE id = ?", (parent, int(row["id"])))
+    else:
+        conn.execute("UPDATE npcs SET presence = 'nameless', shell = 1 WHERE id = ?", (int(row["id"]),))
+    turn_ledger.note("npc", "figure_shown_leaving", name=str(row["name"] or ""), code=str(row["code"] or ""),
+                     to=parent or "nameless")
+    return True
+
+
 def _group_meets_player(m: dict[str, Any], kind: str, result: dict[str, Any], verdict: dict[str, Any]) -> bool:
     """Whether a group the prose does not count is in the scene with the player, by the sentence's grammar.
 
@@ -2028,6 +2072,13 @@ def file_figures(conn, result: dict[str, Any], narration: str, location_id: int 
         # And brought back for the sketch pass (sketches._brought_back reads
         # the turn's touched ids): prose that keeps saying "the ghoul" never
         # says "Ghoul 1", and the figure faded mid-fight without this.
+        if ms and len(here) == 1 and not new and _last_mention_leaves(ms):
+            # The one here of this kind is last shown going: "The bandit glares at you, then turns
+            # and stalks away ... As the bandit disappears over a hill" left Bandit 1 filed beside
+            # the player (staged full9, skills T15). The story is the cause; the row stays, out of
+            # the scene (world._cast_off_minor_faces does the same for a CAST off).
+            if _send_off(conn, here[0], int(location_id)):
+                continue
         shown = result.setdefault("_figures_shown", []) if ms and here else []
         for row in (here if ms else []):
             _mark_present(result, str(row["code"] or ""))

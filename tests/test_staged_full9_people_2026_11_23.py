@@ -393,5 +393,99 @@ class TheFigureIsWhoThePronseNames(unittest.TestCase):
             self.assertEqual(_names(conn), ["Orabel Upcott"])
 
 
+# --------------------------------------------------------------- 5. a stance changes only in a scene with the person
+
+ITEMS_T41_OP = 'NPC_NEW: NAME Venn ROLE drover LOC here NOTE attitude friendly'
+
+
+class AStanceChangesOnlyInTheirScene(unittest.TestCase):
+
+    def _venn(self, conn):
+        venn = _person(conn, "Venn", "drover", _here(conn), sex="male")
+        conn.execute("UPDATE npcs SET attitude = 'angry' WHERE id = ?", (venn["id"],))
+        return venn
+
+    def test_venn_stays_angry_on_a_turn_with_the_notary(self):
+        """items T41: the op is the only cause; Venn is not in the story."""
+        _start()
+        with connect().closing() as conn:
+            venn = self._venn(conn)
+            world._upsert_npc(conn, {"name": "Venn", "role": "drover", "location": "here", "attitude": "friendly",
+                                     "_name_shown": False, "_shown_here": False, "_role_in_story": False,
+                                     "_player_moving": False})
+            row = conn.execute("SELECT attitude FROM npcs WHERE id = ?", (venn["id"],)).fetchone()
+            self.assertEqual(row[0], "angry")
+
+    def test_a_scene_with_venn_still_warms_him(self):
+        _start()
+        with connect().closing() as conn:
+            venn = self._venn(conn)
+            world._upsert_npc(conn, {"name": "Venn", "role": "drover", "location": "here", "attitude": "friendly",
+                                     "_name_shown": True, "_shown_here": True, "_role_in_story": False,
+                                     "_player_moving": False})
+            row = conn.execute("SELECT attitude FROM npcs WHERE id = ?", (venn["id"],)).fetchone()
+            self.assertEqual(row[0], "friendly")
+
+
+# --------------------------------------------------------------- 6. where a person is follows the engine and the story
+
+FIGHTING_T46_PROSE = (
+    "You punch Merchant 1 in the stomach. He grunts and doubles over, clutching at his middle. The other market "
+    "vendors stare, aghast at the sudden violence."
+)
+SKILLS_T15_PROSE = (
+    "You step back from the bandit with your hands open. \"Enough. Take yourself off and I will let you be,\" you "
+    "say.\nThe bandit glares at you, then turns and stalks away into the morning light.\n\nAs the bandit disappears "
+    "over a hill, you take stock of where you are. Outside Stookworth [[L3]], just west of the toll road."
+)
+
+
+class WhereAPersonIsFollowsTheEngine(unittest.TestCase):
+
+    def test_a_blow_ruled_absent_does_not_bring_merchant_1(self):
+        """fighting T46: the engine ruled @D absent; the prose's going along moves no one."""
+        from app.conversation import bring_called_here
+
+        _start()
+        with connect().closing() as conn:
+            market = _here(conn)
+            merchant = unnamed.mint(conn, market, "Merchant", role="merchant")
+            gate = _gate(conn)
+            code = str(merchant["code"])
+            moved = bring_called_here(conn, {"called": [code]}, FIGHTING_T46_PROSE.replace("Merchant 1", "Merchant 1"),
+                                      absent=[code])
+            self.assertEqual(moved, [])
+            self.assertEqual(int(conn.execute("SELECT location_id FROM npcs WHERE code = ?", (code,)).fetchone()[0]),
+                             market)
+            self.assertNotEqual(market, gate)
+
+    def test_the_bandit_shown_going_leaves_the_scene(self):
+        """skills T15."""
+        _start()
+        with connect().closing() as conn:
+            here = _here(conn)
+            conn.execute("UPDATE locations SET parent_id = 0 WHERE id = ?", (here,))
+            bandit = unnamed.mint(conn, here, "Bandit", attitude="hostile")
+            result = {"narration": SKILLS_T15_PROSE, "npcs": []}
+            before = int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM npcs").fetchone()[0])
+            unnamed.file_figures(conn, result, SKILLS_T15_PROSE, here, max_id_before=before, turn=16)
+            row = conn.execute("SELECT location_id, presence FROM npcs WHERE id = ?", (bandit["id"],)).fetchone()
+            self.assertEqual(str(row[1]), "nameless")
+            self.assertNotIn(str(bandit["code"]).upper(), (result.get("scene_cast") or {}).get("present", []))
+
+    def test_a_bandit_who_only_glares_stays(self):
+        _start()
+        with connect().closing() as conn:
+            here = _here(conn)
+            bandit = unnamed.mint(conn, here, "Bandit", attitude="hostile")
+            prose = "The bandit glares at you, then turns away and spits in the dirt."
+            result = {"narration": prose, "npcs": []}
+            before = int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM npcs").fetchone()[0])
+            unnamed.file_figures(conn, result, prose, here, max_id_before=before, turn=16)
+            row = conn.execute("SELECT location_id, presence FROM npcs WHERE id = ?", (bandit["id"],)).fetchone()
+            self.assertEqual(int(row[0]), here)
+            self.assertNotEqual(str(row[1]), "nameless")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1320,10 +1320,16 @@ _NOT_HERE_RE = re.compile(
 )
 
 
-def bring_called_here(conn, resolution: dict[str, Any] | None, narration: str) -> list[str]:
+def bring_called_here(conn, resolution: dict[str, Any] | None, narration: str, absent: Any = ()) -> list[str]:
     """Move a called NPC (resolution["called"]) to the player's location when the
     prose shows them here. The engine owns where people are; the prose only has
-    to agree. Codes moved."""
+    to agree. Codes moved.
+
+    ``absent``: codes the engine ruled not here this turn (a blow's target at
+    another place). "I punch Merchant 1 @D" with him at the market and the prose
+    going along ("He grunts and doubles over") moved him to the player's new
+    place (staged full9, fighting T46); the engine's ruling stands."""
+    ruled_absent = {str(c).strip().upper() for c in (absent or ()) if str(c).strip()}
     called = _codes((resolution or {}).get("called")) if isinstance(resolution, dict) else []
     text = re.sub(r"\s+", " ", str(narration or ""))
     if not called or not text.strip():
@@ -1337,6 +1343,12 @@ def bring_called_here(conn, resolution: dict[str, Any] | None, narration: str) -
     for code in called:
         npc = conn.execute("SELECT id, name, location_id FROM npcs WHERE code = ?", (code,)).fetchone()
         if npc is None or npc[2] == here_id:
+            continue
+        if str(code).strip().upper() in ruled_absent:
+            from app import turn_ledger
+
+            turn_ledger.note("npc", "called_not_brought", code=str(code), name=str(npc[1] or ""),
+                             why="the engine ruled them not here this turn")
             continue
         rows = [{"code": code, "name": str(npc[1] or ""), "aliases": []}]
         shown = False
