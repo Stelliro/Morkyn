@@ -5680,18 +5680,18 @@ def after_player_leaves(narration: str) -> str:
 def _walk_left_unmade(conn, movement_report: Any, player_input: str) -> bool:
     """A travel turn the engine could not resolve, and the map will not walk either: the player is where the turn began.
 
-    The map walks an unresolved travel turn only by a heading in the player's
-    own words (tile_world.plan_story_walk), never inside a town on its grid.
+    Only inside a town on its grid, where the map never walks a story turn
+    (town_moves.story_walk_skips): out in the open a scene that follows the
+    player a little way ("You climb after the clawed foot marks into the
+    rocks ... the direwolf crouched on a ledge", fantasy100 T75) is still
+    where the player stands, and the people and creatures it shows are here.
     """
     if not isinstance(movement_report, dict) or str(movement_report.get("status") or "") != "unresolved":
         return False
     try:
-        from app.tile_world import continues_on, direction_in_text, own_words
         from app.town_moves import story_walk_skips
 
-        if story_walk_skips(conn, movement_report, movement_report.get("town")):
-            return True
-        return not (direction_in_text(own_words(player_input)) or continues_on(player_input))
+        return bool(story_walk_skips(conn, movement_report, movement_report.get("town")))
     except Exception:
         return False
 
@@ -18044,6 +18044,18 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
         # player's own title: Dunstan the mole catcher became "runner" (from
         # Isk's Flat-runner) and then "local" (the default for no role) (7B run 30).
         stored_role = str(existing["role"] or "").strip()
+        given_norm = " ".join(re.findall(r"[a-z]+", role.lower()))
+        stored_norm = " ".join(re.findall(r"[a-z]+", stored_role.lower()))
+        if stored_norm and stored_norm not in _PLACEHOLDER_ROLES and role != stored_role and (
+            given_norm == stored_norm or given_norm.startswith(stored_norm + " ")
+        ):
+            # The same job, recased or with words after it, is the stored job:
+            # "porter" became "Porter" (fighting T20) and "eel fisher" "eel
+            # fisher here" (factions T1, staged run 2026-11-23 full8). Words
+            # before it (a fuller form, "spice merchant") still land below.
+            turn_ledger.note("npc", "role_kept", name=str(existing["name"] or ""), kept=stored_role, given=role,
+                             why="same_job_recased_or_trailing_words")
+            role = stored_role
         if stored_role and stored_role.lower() not in _PLACEHOLDER_ROLES and role.lower() != stored_role.lower():
             if role.lower() in _PLACEHOLDER_ROLES or _is_player_title_word(conn, role):
                 turn_ledger.note("npc", "role_kept", name=str(existing["name"] or ""), kept=stored_role, given=role)
@@ -23126,7 +23138,7 @@ def _figures_of_people_here(conn, text: str, unspoken: str, figures: list[str]) 
         prow = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
         here_id = int(prow[0] or 0) if prow else 0
         rows = conn.execute(
-            "SELECT code, name, role, pronouns FROM npcs WHERE location_id = ? AND COALESCE(died_turn, 0) = 0",
+            "SELECT * FROM npcs WHERE location_id = ? AND COALESCE(died_turn, 0) = 0",
             (here_id,),
         ).fetchall() if here_id else []
     except Exception:
@@ -23146,16 +23158,44 @@ def _figures_of_people_here(conn, text: str, unspoken: str, figures: list[str]) 
         words = [w for w in re.findall(r"[a-z]+", str(row["role"] or "").lower()) if len(w) >= 4]
         if words:
             heads.setdefault(words[-1], []).append(row)
+        # The kind a person was first filed as is theirs too: Crider, filed
+        # "Rider 1" and named after, is "the mounted rider"; the op name
+        # "Merewyn Gage" was bound to that figure and a tinker Madoc filed
+        # beside him (staged run 2026-11-23 full8, persist T3).
+        try:
+            from app.unnamed import kind_head as _kind_head
+
+            kind = _kind_head(row["kind"] if "kind" in row.keys() else "")
+        except Exception:
+            kind = ""
+        if kind and (not words or kind != words[-1]):
+            heads.setdefault(kind, []).append(row)
     for hint in figures:
         for row in rows:
             for form in forms(row):
                 f, h = re.escape(form), re.escape(hint)
-                if re.search(rf"{h}\s*,\s*{f}(?![\w'])|(?<![\w']){f}\s*,\s*{h}", flat, re.I):
+                # "the sturdy figure of Ned [[A]]" is Ned too (staged run
+                # 2026-11-23 full8, relationships T2: bound to "Hubert Thatcher").
+                if re.search(rf"{h}\s*(?:,|\s+of)\s*{f}(?![\w'])|(?<![\w']){f}\s*,\s*{h}", flat, re.I):
                     out.add(hint)
         head = (hint.lower().split() or [""])[-1]
         # "the guard" refers back to the one guard here; "a guard" may be another.
         if hint.lower().startswith("the ") and len(heads.get(head) or []) == 1:
             out.add(hint)
+        # A figure that spells out a group of a kind filed here is them: "two
+        # travelers approaching along the road - a man and woman" with Traveler
+        # 1 and 2 on the road was bound to the op name "Alaric", drawn "Annora",
+        # a third row (staged run 2026-11-23 full8, skills T17).
+        sentence = _hint_sentence(text, hint)
+        at = sentence.find(hint)
+        if at > 0:
+            from app.unnamed import singular as _singular
+
+            for word in re.findall(r"[a-z]+", sentence[:at].lower()):
+                one = _singular(word)
+                if one != word and len(heads.get(one) or []) >= 2:
+                    out.add(hint)
+                    break
     rest = [h for h in figures if h not in out]
     if len(rest) != 1:
         return out

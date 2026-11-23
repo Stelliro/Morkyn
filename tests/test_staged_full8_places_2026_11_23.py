@@ -473,5 +473,136 @@ class APlaceNeedsACause(_People):
         self.assertEqual(self._count(), before + 1)
 
 
+# ---------------------------------------------------------------------------------------------------------
+# 8. An op's new name is not bound to a figure who is someone already here
+# ---------------------------------------------------------------------------------------------------------
+
+PERSIST_T3_NARR = (
+    "“What does the River Guild need carried, and what does it pay?” you ask. Ash Road Cut [[L1]] stretches out "
+    "ahead, a worn path through the tall grass. To your left, the stone wall of Stookworth [[L2]] rises and you hear "
+    "muffled sounds from within. The mounted rider sits easily in his saddle, turning to look at you as you approach "
+    "with a group of travelers. Crider [[A]] nods.\n\nYou gesture towards the dead torch stub by the roadside. A small "
+    "tongue of flame leaps from your fingers: enough to light a fire, scorch a hand or startle a foe. Crider [[A]] "
+    "raises an eyebrow."
+)
+RELATIONSHIPS_T2_NARR = (
+    "You approach the sturdy figure of Ned [[A]], a porter in his mid-forties with a graying beard. He's been carrying "
+    "for the merchants here for years and it shows in his strong frame.\n\nHis eyes are sharp and miss nothing."
+)
+
+
+class AnOpNameIsNotSomeoneHere(_People):
+    def _shown(self, op: dict, narration: str) -> list[dict]:
+        with _notes() as ledger, connect().closing() as conn:
+            kept = world._npcs_shown_in_prose(conn, [op], narration)
+        self.ledger = ledger
+        return kept
+
+    def test_persist_t3_the_mounted_rider_is_crider_filed_as_a_rider(self):
+        road = self._row("Ash Road Cut", parent_id=self.settle)
+        self._set_here(road)
+        self._person("Crider", road, role="guard", kind="Rider", pronouns="he")
+        kept = self._shown({"code": None, "name": "Merewyn Gage", "role": "tinker", "location": "L1"},
+                           PERSIST_T3_NARR)
+        self.assertEqual([n.get("name") for n in kept], [])
+        self.assertIn("figure_is_someone_here", _decisions(self.ledger))
+
+    def test_relationships_t2_the_sturdy_figure_of_ned_is_ned(self):
+        market = self._row("Cinderford Market")
+        self._set_here(market)
+        self._person("Ned", market, role="porter", pronouns="he")
+        kept = self._shown({"code": None, "name": "Hubert Thatcher", "role": "notary", "location": "L1"},
+                           RELATIONSHIPS_T2_NARR)
+        self.assertEqual([n.get("name") for n in kept], [])
+
+    def test_skills_t17_a_man_and_woman_of_the_two_travelers_are_traveler_1_and_2(self):
+        narr = ("You hear the snap of a twig behind you and turn to see two travelers approaching along the road - a "
+                "man and woman walking side by side, their clothing travel-stained but well-made.\n\n\"Good morrow,\" "
+                "the man calls out as they near.")
+        road = self._row("Stookworth road", parent_id=0)
+        self._set_here(road)
+        for n in (1, 2):
+            self._person(f"Traveler {n}", road, role="traveler", kind="Traveler", kind_number=n)
+        kept = self._shown({"code": None, "name": "Alaric", "role": "traveler", "location": "L4"}, narr)
+        self.assertEqual([n.get("name") for n in kept], [])
+
+
+# ---------------------------------------------------------------------------------------------------------
+# 9. A child playing the dragon is one of the children
+# ---------------------------------------------------------------------------------------------------------
+
+RELATIONSHIPS_T13_NARR = (
+    "You crouch beside a group of three children. They are playing a game, one of them dressed as a knight, another "
+    "as a dragon, and the third as the princess. The knight kneels before the dragon, who paws at his chest in mock "
+    "anger.\n\n\"Hello there. That is a fine game you are playing. Which of you is the bravest knight?\" you ask.\n\n"
+    "The knight looks up at you with a grin. \"I am! I have bested three dragons and rescued princesses aplenty!\"\n\n"
+    "The dragon child snorts."
+)
+
+
+class AChildPlayingADragon(_People):
+    def test_relationships_t13_the_dragon_child_is_one_of_the_three_children(self):
+        from app import unnamed
+
+        market = self._row("Cinderford Market")
+        self._set_here(market)
+        for n in (1, 2, 3):
+            self._person(f"Child {n}", market, role="child", kind="Child", kind_number=n)
+        result = {"_unnamed_ops": {"dragon": {"kind": "Dragon", "count": 1, "attitude": "mischievous",
+                                              "role": "Dragon child"}}}
+        with _notes() as ledger, connect().closing() as conn:
+            before = int(conn.execute("SELECT MAX(id) FROM npcs").fetchone()[0])
+            unnamed.file_figures(conn, result, RELATIONSHIPS_T13_NARR, market, before, turn=14)
+            dragons = conn.execute("SELECT name FROM npcs WHERE kind = 'Dragon'").fetchall()
+            conn.commit()
+        self.assertEqual(dragons, [])
+        self.assertIn("op_figure_is_one_here_by_role", _decisions(ledger))
+
+    def test_skills_t19_a_label_kept_as_bandit_1s_alias_is_not_minted_again(self):
+        from app import unnamed
+
+        road = self._row("Stookworth road")
+        code = self._person("Bandit 1", road, role="bandit", kind="Bandit", kind_number=1)
+        with connect().closing() as conn:
+            # skills T10: NPC_NEW NAME "Bandit 2" was kept as Bandit 1's alias.
+            conn.execute("INSERT OR IGNORE INTO aliases (alias, entity_type, entity_code) VALUES ('Bandit 2', 'npc', ?)",
+                         (code,))
+            conn.commit()
+            self.assertEqual(unnamed.next_number(conn, "Bandit"), 3)
+            self.assertEqual(unnamed.next_number(conn, "Ghoul"), 1)
+
+
+# ---------------------------------------------------------------------------------------------------------
+# 10. The same job recased or with a place word after it is the stored job
+# ---------------------------------------------------------------------------------------------------------
+
+
+class TheSameJobIsKept(_People):
+    def _upsert(self, code: str, name: str, role: str) -> str:
+        with _notes(), connect().closing() as conn:
+            world._upsert_npc(conn, {"code": code, "name": name, "role": role, "_role_in_story": True,
+                                     "_shown_here": True})
+            conn.commit()
+        return self._npc(code)["role"]
+
+    def test_factions_t1_eel_fisher_here_is_the_eel_fisher(self):
+        pier = self._row("Stookworth pier", parent_id=self.settle)
+        self._set_here(pier)
+        code = self._person("Juetta", pier, role="eel fisher")
+        self.assertEqual(self._upsert(code, "Juetta", "eel fisher here"), "eel fisher")
+
+    def test_fighting_t20_porter_recased_stays_porter(self):
+        market = self._row("Cinderford Market")
+        self._set_here(market)
+        code = self._person("Ned", market, role="porter")
+        self.assertEqual(self._upsert(code, "Ned", "Porter"), "porter")
+
+    def test_a_fuller_form_still_lands(self):
+        market = self._row("Cinderford Market")
+        self._set_here(market)
+        code = self._person("Arnulf", market, role="merchant")
+        self.assertEqual(self._upsert(code, "Arnulf", "spice merchant"), "spice merchant")
+
+
 if __name__ == "__main__":
     unittest.main()

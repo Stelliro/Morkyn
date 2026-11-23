@@ -360,6 +360,17 @@ def next_number(conn, kind: str) -> int:
                 best = max(best, int(data.get("kind_number") or 0))
     except Exception:
         pass
+    # A label already standing for someone is taken: the op's NPC_NEW "Bandit
+    # 2" was kept as an alias of Bandit 1, and the next bandit met was minted
+    # "Bandit 2" too (staged run 2026-11-23 full8, skills T10 and T19).
+    try:
+        while conn.execute(
+            "SELECT 1 FROM aliases WHERE entity_type = 'npc' AND alias = ? COLLATE NOCASE",
+            (numbered(str(kind or "").strip().title() or key, best + 1),),
+        ).fetchone():
+            best += 1
+    except Exception:
+        pass
     return best + 1
 
 
@@ -1896,6 +1907,19 @@ def file_figures(conn, result: dict[str, Any], narration: str, location_id: int 
             ms = [m for m in ms if m["form"] not in {"count", "more", "ordinal"} or (
                 is_plural(m["noun"]) and m.get("stated") and m["you"])]
         here = _here(conn, int(location_id), kind)
+        if not here and op:
+            # An op whose role says it is "<kind> <one of a kind here>" is one
+            # of those here: NAME "dragon" ROLE "Dragon child" for one of the
+            # three children playing at knights filed "Dragon 1" beside Child
+            # 1-3 (staged run 2026-11-23 full8, relationships T13).
+            role_words = re.findall(r"[a-z]+", str(op.get("role") or "").lower())
+            role_kind = singular(role_words[-1]) if len(role_words) >= 2 else ""
+            if role_kind and role_kind != kind and kind in {singular(w) for w in role_words[:-1]}:
+                theirs = _here(conn, int(location_id), role_kind)
+                if theirs:
+                    turn_ledger.note("npc", "op_figure_is_one_here_by_role", kind=kind, role=str(op.get("role") or ""),
+                                     names=[str(r["name"] or "") for r in theirs])
+                    continue
         if not here and ms and not op:
             # The one the player's line names (@F, the ragged cutpurse) stands elsewhere and the
             # prose shows one of its kind here: that is them, here now, not a second "Cutpurse 1"
