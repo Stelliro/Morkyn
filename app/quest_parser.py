@@ -2914,7 +2914,37 @@ def _file_step_places(conn, item: dict[str, Any]) -> None:
 
     for step in item.get("steps") or []:
         name = str(step.get("location_name") or "").strip()
-        if step.get("location_code") or not name or not world.is_plausible_place_name(name):
+        if step.get("location_code") or not name:
+            continue
+        # A list of places is not one place: "market; Gilchrist's Lodge" was
+        # filed as one row named that (staged run 2026-11-23 full9, persist
+        # T1). Each part is looked up on record first; the first one on record
+        # is the step's place, else the first that reads as a place is made.
+        parts = [p.strip(" .") for p in re.split(r"\s*[;/|]\s*", name) if p.strip(" .")]
+        if len(parts) > 1:
+            known = None
+            for part in parts:
+                try:
+                    hit = world._match_location_by_name(conn, world.humanize_place_name(part))
+                    known = conn.execute("SELECT code, name FROM locations WHERE id = ?",
+                                         (int(hit["id"]),)).fetchone() if hit is not None else None
+                except Exception:
+                    known = None
+                if known is not None:
+                    break
+            if known is not None:
+                step["location_code"] = str(known["code"] or "")
+                step["location_name"] = str(known["name"] or "")
+                turn_ledger.note("quest", "step_place_split", place=name, chose=step["location_name"],
+                                 code=step["location_code"], on_record=True)
+                continue
+            name = next((p for p in parts if world.is_plausible_place_name(p) and not world.is_fragment_place_name(p)), "")
+            turn_ledger.note("quest", "step_place_split", place=str(step.get("location_name") or ""), chose=name,
+                             on_record=False)
+            step["location_name"] = name
+            if not name:
+                continue
+        if not world.is_plausible_place_name(name):
             continue
         if world.is_fragment_place_name(name):
             continue

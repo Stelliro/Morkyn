@@ -778,7 +778,11 @@ def is_plausible_place_name(name: str) -> bool:
     # Letters-then-digits only, plus all-caps stubs -- "Ys" and "Oz" are fine.
     if re.fullmatch(r"[A-Za-z]{1,3}\d{1,4}", n) or re.fullmatch(r"[A-Z]{1,3}", n):
         return False
-    if _NAME_VERB_RE.search(n) or _NAME_SYSTEM_RE.search(n):
+    # A verb word owned by a possessive is a noun of the name, not a sentence:
+    # "Widow's Walk Roof Edge", the start place chosen in setup, was renamed
+    # "Locale L1" (staged run 2026-11-23 full9, settings setup 2).
+    if any(not re.search(r"\w['’]s?\s+$", n[:m.start()]) for m in _NAME_VERB_RE.finditer(n)) \
+            or _NAME_SYSTEM_RE.search(n):
         return False
     if re.search(r"\b(in exchange|offering|retrieving|help with|appears?,)\b", n, re.I):
         return False
@@ -12499,6 +12503,13 @@ def _destination_untied(conn, report: dict[str, Any], patch: dict[str, Any], des
     named = _place_named_in(line, name, code)
     if named is None or named:
         return ""
+    if _story_leaves_place(narration, name, code, _kind_nouns(dest, town_plan, name)):
+        # The kept story goes in and then out again ("You slip inside ... you
+        # rise and continue on your way, heading east out of this abandoned
+        # place"): a place passed through is not where the player ends (staged
+        # run 2026-11-23 full9, skills T18: a sneak through the undergrowth
+        # filed the player in "Cabin").
+        return name
     # The whole story the player reads, quotes included: a sign or a speaker
     # naming the place is the story naming it (the shop sign "Furlong's
     # Cookshop" of live batch 4).
@@ -12549,6 +12560,78 @@ def _destination_untied(conn, report: dict[str, Any], patch: dict[str, Any], des
             row = _location_row(conn, parent)
             parent = int(venues._field(row, "parent_id", 0) or 0) if row is not None else 0
     return name
+
+
+def _story_leaves_place(narration: str, name: str, code: str, nouns: list[str]) -> bool:
+    """After the story's last mention of the place, outside speech, the player goes out again (venue_move_intent)."""
+    story = _unspoken(narration or "")
+    if not story.strip():
+        return False
+    low = story.lower()
+    last = -1
+    patterns = [re.escape(name.lower())] if name.strip() else []
+    if code:
+        patterns.append(re.escape(f"[[{code.lower()}]]"))
+    patterns += [rf"\b{re.escape(noun)}(?:s|es)?\b" for noun in nouns if len(noun) >= 3]
+    for pattern in patterns:
+        for match in re.finditer(pattern, low):
+            last = max(last, match.start())
+    if last < 0:
+        return False
+    # From the start of the sentence that mentions it last, to the end.
+    starts = [m.end() for m in re.finditer(r"[.!?][\"”’']?\s+", story[:last])]
+    rest = story[starts[-1] if starts else 0:]
+    return venue_move_intent(rest) == "exit"
+
+
+def _line_reaches_place(player_input: str, name: str, dest: Any = None) -> bool:
+    """The player's own words go to this place: they name it, or go to / into its kind of place ("to the inn")."""
+    line = _player_line(player_input)
+    named = _place_named_in(venues.strip_speech(line), name)
+    if named:
+        return True
+    _line, acts = _line_acts(player_input)
+    acts_low = str(acts or "").lower()
+    nouns = _kind_nouns(dest, None, name)
+    kind = venues.venue_kind_from_name(name)
+    if kind:
+        label = venues.kind_label(kind).lower().split()
+        if label and label[-1] not in nouns:
+            nouns.append(label[-1])
+    for noun in nouns:
+        tail = rf"\s+(?:the|a|an|that|this|some)?\s*(?:[\w'’-]+\s+){{0,3}}?{re.escape(noun)}(?:s|es)?\b"
+        if re.search(rf"\b(?:to|into|inside|toward|towards|onto|through|in\s+at|find|for){tail}", acts_low):
+            return True
+    return False
+
+
+def _move_goes_past_asked_place(player_input: str, narration: str, asked: Any, explicit_row: Any,
+                                explicit_label: str, inside_asked: bool) -> bool:
+    """The draft's MOVE names a place not on record, past the known place the line goes to, which the prose reached.
+
+    The line asked for ``asked`` (a place on record); the prose shows the player
+    reach it outside speech and then go on to a new place the line never asked
+    for. That further place is not where the player ends.
+    """
+    if asked is None or explicit_row is not None or inside_asked or not str(explicit_label or "").strip():
+        return False
+    if not str(narration or "").strip():
+        return False
+    asked_name = str(asked["name"] or "")
+    asked_code = str(asked["code"] or "")
+    asked_words = _place_words(asked_name)
+    if asked_words and all(w in _place_words(explicit_label) for w in asked_words):
+        return False  # "Stookworth Market Square": a place in the one asked for, by its own name
+    story = _unspoken(narration)
+    reached = _place_named_in(story, asked_name, asked_code)
+    if not reached:
+        return False
+    low = story.lower()
+    if _place_only_pointed_at(low, asked_name.lower()) and not (
+        asked_code and f"[[{asked_code.lower()}]]" in low and not _place_only_pointed_at(low, f"[[{asked_code.lower()}]]")
+    ):
+        return False
+    return not _line_reaches_place(player_input, explicit_label)
 
 
 def _line_goes_out_not_in(player_input: str, dest: Any, town_plan: dict[str, Any] | None) -> bool:
@@ -12788,6 +12871,30 @@ def _resolve_movement(
         shown_code = bool(explicit_code) and f"[[{explicit_code.lower()}]]" in prose_low and not _place_only_pointed_at(
             prose_low, f"[[{explicit_code.lower()}]]"
         )
+        if _move_goes_past_asked_place(player_input, narration, asked, explicit_row, explicit_label, inside_asked):
+            # The prose reached the place the line asked for and then went on to
+            # a place not on record that the line never asked for: the player
+            # ends where they asked, and the further place is the story's offer
+            # (Stell, 2026-10-24, #46/#76). Staged run 2026-11-23 full9, map T12:
+            # "walk west ... until I reach the east gate of Stookworth and go in"
+            # came back with MOVE "The Lame Mermaid", an inn down a side street,
+            # and the save stood the player in a new parentless inn four tiles
+            # past the town.
+            turn_ledger.note(
+                "movement", "model_move_past_player_destination",
+                model_destination=explicit_label, player_destination=str(asked["name"] or ""),
+            )
+            player_patch["move_to_location"] = None
+            player_patch["move_to_location_code"] = str(asked["code"])
+            result["map_walk"] = None
+            return {
+                "status": "repaired",
+                "rule": "player_named",
+                "from": current_code,
+                "destination": str(asked["name"] or ""),
+                "replaced": explicit_label,
+                "held_offer": explicit_label,
+            }
         if (
             target
             and not shown_target
@@ -15829,11 +15936,17 @@ def _town_named_by(conn, name: str) -> dict[str, Any] | None:
         ).fetchall()
     except Exception:
         return None
-    for town in towns:
+    if any(str(t["name"] or "").strip().lower() == text.lower() for t in towns):
+        return None  # the name is a settlement of its own ("Stookworth Well")
+    for town in sorted(towns, key=lambda t: -len(str(t["name"] or ""))):
         town_name = str(town["name"] or "").strip()
-        if not town_name or town_name.lower() == text.lower():
+        if not town_name:
             continue
         m = re.fullmatch(rf"(?P<head>.+?)(?:\s*,\s*|\s+(?:of|in)\s+)(?:the\s+)?{re.escape(town_name)}", text, re.I)
+        # "<town> X" / "<town>'s X" is the same: "Stookworth market square"
+        # was filed beside the town at the top level (staged run 2026-11-23
+        # full9, map T20).
+        m = m or re.fullmatch(rf"(?:the\s+)?{re.escape(town_name)}(?:['’]s)?\s+(?P<head>.+)", text, re.I)
         if m:
             return {"id": int(town["id"]), "name": town_name, "head": m.group("head").strip(" ,")}
     return None
@@ -16000,8 +16113,11 @@ _OUTBUILDING_WORDS = frozenset({
 })
 
 
+# The building word is a whole word, not the head of a hyphenated one: "The
+# Mermaid at Stookworth is well-known" filed "Mermaid at Stookworth Well"
+# (staged run 2026-11-23 full9, skills T15).
 _NAMED_BUILDING_RE = re.compile(
-    r"\b[Tt]he\s+((?:[A-Z][\w'’-]+)(?:\s+(?:and|&|of|at|in|by|on|upon)\s+[A-Z][\w'’-]+|\s+[A-Z][\w'’-]+){0,3})\s+([a-z]+(?:\s+[a-z]+)?)\b"
+    r"\b[Tt]he\s+((?:[A-Z][\w'’-]+)(?:\s+(?:and|&|of|at|in|by|on|upon)\s+[A-Z][\w'’-]+|\s+[A-Z][\w'’-]+){0,3})\s+([a-z]+(?:\s+[a-z]+)?)(?![\w'’-])"
 )
 # "the Wandering Ox Chandlery stands open": the trade is the name's own last word (7B run 8, T0).
 _NAMED_BUILDING_TITLED_RE = re.compile(
@@ -16010,7 +16126,7 @@ _NAMED_BUILDING_TITLED_RE = re.compile(
 # "the Wren's Rest, a modest inn": the trade in an apposition after the name (7B run 8, T0).
 _NAMED_BUILDING_APPOSITION_RE = re.compile(
     r"\b[Tt]he\s+((?:[A-Z][\w'’-]+)(?:\s+(?:and|&|of|at|in|by|on|upon)\s+[A-Z][\w'’-]+|\s+[A-Z][\w'’-]+){0,3}),\s+"
-    r"(?:a|an|the)\s+(?:[a-z'’-]+\s+){0,2}?([a-z]+(?:\s+[a-z]+)?)\b"
+    r"(?:a|an|the)\s+(?:[a-z'’-]+\s+){0,2}?([a-z]+(?:\s+[a-z]+)?)(?![\w'’-])"
 )
 
 
@@ -17696,6 +17812,27 @@ def _role_held_by_other_here(conn, role: str, existing: Any, location_id: Any) -
     return row is not None
 
 
+def _place_only_passed(narration: str, name: str) -> bool:
+    """Every mention of the place, outside speech, is one the player passes ("you pass a small yard")."""
+    words = _place_words(humanize_place_name(name))
+    if not words:
+        return False
+    noun = words[-1]
+    story = _unspoken(narration or "").lower()
+    mentions = [m.start() for m in re.finditer(rf"\b{re.escape(noun)}(?:s|es)?\b", story)]
+    if not mentions:
+        return False
+    passed = {
+        m.end() - len(m.group("noun"))
+        for m in re.finditer(
+            rf"\b(?:pass(?:es|ed|ing)?|past|go(?:es)?\s+by|went\s+by|walk(?:s|ed|ing)?\s+by)\s+(?:a|an|the|some|one)?\s*"
+            rf"(?:[\w'’-]+\s+){{0,3}}?(?P<noun>{re.escape(noun)}(?:s|es)?)\b",
+            story,
+        )
+    }
+    return all(at in passed for at in mentions)
+
+
 def _person_op_place(conn, loc_ref: Any, npc: dict[str, Any]) -> int:
     """The place a person's op names, found; a place not on record is made only with a cause.
 
@@ -17709,6 +17846,50 @@ def _person_op_place(conn, loc_ref: Any, npc: dict[str, Any]) -> int:
         max_before = int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM locations").fetchone()[0] or 0)
     except Exception:
         max_before = 0
+    unknown_on_move = bool(
+        npc.get("_shown_here") and npc.get("_player_moving") and str(loc_ref or "").strip()
+        and not _is_place_or_item_code(str(loc_ref))
+        and _match_location_by_name(conn, humanize_place_name(str(loc_ref))) is None
+    )
+    draft_move = str(npc.get("_draft_move_to") or "").strip()
+    if unknown_on_move and draft_move and _same_place_name(humanize_place_name(str(loc_ref)), draft_move):
+        # A person the story shows on a turn the player moves, whose op names
+        # the draft's MOVE, a place not on record: the movement rules decide
+        # whether that place is made and where the player ends, never the
+        # person's op (staged run 2026-11-23 full9, map T12: Dorcas Draper's LOC
+        # "The Lame Mermaid" made a parentless inn the player was then filed
+        # in, past the town the line went to). Filed where the player stands
+        # now, they stand where the player ends (_stand_new_people_at_arrival).
+        here = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+        here_id = int((here[0] if here else 0) or 0)
+        if here_id:
+            npc["_arrive_with_move"] = True
+            turn_ledger.note("place", "person_place_waits_for_move", name=str(npc.get("name") or ""),
+                             place=str(loc_ref)[:80], filed_at=here_id,
+                             why="the op's place is the draft's move and not on record")
+            return here_id
+    if unknown_on_move and npc.get("_op_place_passed"):
+        # The op's place is one the story only passes on the way ("You pass a
+        # small yard where a dog barks"): not made; the person is filed in the
+        # settlement the walk set out through (staged run 2026-11-23 full9, map
+        # T6: "The Yard" made inside Stookworth for a woman glimpsed in passing).
+        start = int(npc.get("_turn_start_place") or 0)
+        if not start:
+            here = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+            start = int((here[0] if here else 0) or 0)
+        filed = start
+        seen: set[int] = set()
+        while filed and filed not in seen:
+            seen.add(filed)
+            row = _location_row(conn, filed)
+            parent = int(venues._field(row, "parent_id", 0) or 0) if row is not None else 0
+            if not parent:
+                break
+            filed = parent
+        if filed:
+            turn_ledger.note("place", "person_place_passed_not_made", name=str(npc.get("name") or ""),
+                             place=str(loc_ref)[:80], filed_at=filed, why="the story only passes the place")
+            return filed
     if not npc.get("_shown_here") or npc.get("_player_moving") or not str(loc_ref or "").strip():
         return _find_location_id(conn, loc_ref)
     try:
@@ -29957,10 +30138,27 @@ def apply_turn(
                     npc["_role_in_story"] = _role_in_story(conn, npc, narration)
                     ppatch = result.get("player") if isinstance(result.get("player"), dict) else {}
                     npc["_player_moving"] = bool(ppatch.get("move_to_location") or ppatch.get("move_to_location_code")
-                                                 or result.get("map_walk"))
+                                                 or result.get("map_walk") or (
+                                                     isinstance(movement_report, dict)
+                                                     and str(movement_report.get("status") or "") in {"model", "repaired"}))
+                    # The draft's own MOVE, before the movement rules, and the
+                    # place the turn began: where a person's op may file them
+                    # on a moving turn (_person_op_place).
+                    npc["_draft_move_to"] = model_move
+                    npc["_turn_start_place"] = int(here_at_start or 0)
+                    op_place = npc.get("location") or npc.get("location_code") or npc.get("place")
+                    npc["_op_place_passed"] = bool(op_place) and _place_only_passed(narration, str(op_place))
                 except Exception:
                     pass
             upserted_id = _upsert_npc(conn, npc)
+            if isinstance(npc, dict) and npc.pop("_arrive_with_move", False) and str(npc.get("name") or "").strip():
+                # Filed where the player stands until the move is made (_person_op_place):
+                # they stand where the player ends (_stand_new_people_at_arrival).
+                arrive = result.get("_arrive_with_player")
+                if not isinstance(arrive, list):
+                    arrive = []
+                    result["_arrive_with_player"] = arrive
+                arrive.append(str(npc.get("name") or ""))
             _store_figure_aliases(conn, npc, upserted_id)
             if isinstance(npc, dict) and npc.get("_creature_kind"):
                 # A creature an op named (stage1 T11, "Serpent of Saltmarrow" over "a large serpent

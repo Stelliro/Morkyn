@@ -355,11 +355,54 @@ def _write_tiles(conn, data: dict[str, list[int]]) -> None:
     )
 
 
+def _side_of_outside_row(conn, row: Any) -> str:
+    """The side of town an "Outside <town>" row is serving now (town_moves.outside_side_swap's record), or ""."""
+    import json
+
+    from app import where_ended
+
+    if not str(row["name"] or "").startswith(where_ended.OUTSIDE_PREFIX):
+        return ""
+    try:
+        found = conn.execute("SELECT value FROM settings WHERE key = 'outside_sides'").fetchone()
+        sides = json.loads(found[0]) if found is not None else {}
+    except Exception:
+        return ""
+    side = str((sides or {}).get(str(row["code"] or "")) or "") if isinstance(sides, dict) else ""
+    return side if side in {"north", "south", "east", "west"} else ""
+
+
 def _along_row(conn, row_id: int, *, create: bool) -> int:
-    """The row people left on ``row_id``'s open ground stand on: "<row name>, along the road" (made once)."""
-    row = conn.execute("SELECT name FROM locations WHERE id = ?", (int(row_id),)).fetchone()
+    """The row people left on ``row_id``'s open ground stand on (made once).
+
+    For "Outside <town>" it is the row of the side of town the player is on,
+    "Outside <town>, <side> side", the same row town_moves.outside_side_swap
+    keeps that side's people on: one outside row per side, not a second one
+    beside it (staged run 2026-11-23 full9, map T7: "Outside Stookworth, along
+    the road" beside "Outside Stookworth"). Any other open ground: "<row name>,
+    along the road".
+    """
+    row = conn.execute("SELECT name, code FROM locations WHERE id = ?", (int(row_id),)).fetchone()
     if row is None:
         return 0
+    side = _side_of_outside_row(conn, row)
+    if side:
+        from app import where_ended
+
+        town = str(row["name"] or "")[len(where_ended.OUTSIDE_PREFIX):]
+        name = f"{row['name']}, {side} side"
+        found = conn.execute("SELECT id FROM locations WHERE LOWER(name) = LOWER(?)", (name,)).fetchone()
+        if found is not None:
+            return int(found["id"])
+        if not create:
+            return 0
+        from app.world import _next_code
+
+        cur = conn.execute(
+            "INSERT INTO locations (code, name, summary, visit_count, parent_id) VALUES (?, ?, ?, 1, 0)",
+            (_next_code(conn, "locations", "L"), name, f"Open ground on the {side} side of {town}."),
+        )
+        return int(cur.lastrowid)
     name = f"{row['name']}{ALONG_SUFFIX}"
     found = conn.execute("SELECT id FROM locations WHERE LOWER(name) = LOWER(?)", (name,)).fetchone()
     if found is not None:

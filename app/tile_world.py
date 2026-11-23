@@ -3475,6 +3475,38 @@ def _settlement_match(map_data: dict[str, Any], names: list[str], px: int, py: i
     return best[1], best[2]
 
 
+def _settlement_named_in(map_data: dict[str, Any], text: str, px: int, py: int) -> tuple[int, int] | None:
+    """The nearest settlement within the horizon whose whole name the text says, when the marker is not in it."""
+    low = str(text or "").lower()
+    if not low.strip():
+        return None
+    best: tuple[int, int, int] | None = None
+    for settlement in list_settlements(map_data):
+        label = str(settlement.get("name") or "").strip().lower()
+        if len(label) < 4 or label in _GENERIC_PLACE_LABELS:
+            continue
+        if not re.search(rf"(?<![a-z0-9]){re.escape(label)}(?![a-z0-9])", low):
+            continue
+        bbox = settlement.get("bbox")
+        if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+            try:
+                x0, y0, x1, y1 = (int(v) for v in bbox)
+            except (TypeError, ValueError):
+                x0 = y0 = x1 = y1 = None
+            if x0 is not None and x0 <= px <= x1 and y0 <= py <= y1:
+                return None  # already in it
+        try:
+            sx, sy = int(settlement.get("x")), int(settlement.get("y"))
+        except (TypeError, ValueError):
+            continue
+        cheb = max(abs(sx - px), abs(sy - py))
+        if cheb == 0 or cheb > SETTLEMENT_HORIZON:
+            continue
+        if best is None or cheb < best[0]:
+            best = (cheb, sx, sy)
+    return (best[1], best[2]) if best else None
+
+
 def _nearest_other_settlement(map_data: dict[str, Any], px: int, py: int) -> tuple[int, int] | None:
     found = _nearest_settlement_info(map_data, px, py)
     return (found[0], found[1]) if found else None
@@ -3819,6 +3851,13 @@ def plan_story_walk(
         settlement = _settlement_match(map_data, names, px, py)
         if settlement is not None:
             return {"action": "toward", "x": settlement[0], "y": settlement[1], "reason": "outdoor_anchor"}
+        # A walk the line takes to a town ("walk west ... until I reach the
+        # east gate of Stookworth") ends at that town, never a compass walk past
+        # it (staged run 2026-11-23 full9, map T12: four tiles west, through
+        # and beyond a two-cell town).
+        line_town = _settlement_named_in(map_data, own_words(player_input), px, py)
+        if line_town is not None:
+            return {"action": "toward", "x": line_town[0], "y": line_town[1], "reason": "line_town"}
         direction = _direction_from_inputs(player_input, report, dest)
         if direction:
             return {"action": "steps", "direction": direction, "steps": _steps_for(explicit, direction),
