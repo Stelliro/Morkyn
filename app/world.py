@@ -23696,8 +23696,18 @@ def _npcs_shown_in_prose(conn, npcs: list[dict[str, Any]], narration: str) -> li
             role_elsewhere = any(
                 re.search(rf"\b{re.escape(stem)}\w*", unspoken.replace(figure_sentence, " "), re.I) for stem in role_stems
             ) if role_stems else False
-            if not (other_trade and other_trade.group(1) not in role_words) and not (other_job and role_elsewhere):
+            # A figure the prose gives a trade of its own ("A nearby guard steps over ... she asks") is not
+            # someone the op files in another trade the prose never says: NPC_NEW "Alaric Tapley" ROLE
+            # "stable lad", a name from the turn's cast options, was bound to the guard and filed (staged
+            # full9, fighting T28). A general word for a worker ("the nearest worker") still binds.
+            own_trade = bool(figure_job - _GENERAL_WORKER_NOUNS) and bool(role_stems)
+            if not (other_trade and other_trade.group(1) not in role_words) and not (
+                other_job and (role_elsewhere or own_trade)
+            ):
                 match = free[0]
+            elif other_job and own_trade and not role_elsewhere:
+                turn_ledger.note("npc", "figure_has_another_trade", name=npc_name, role=str(npc.get("role") or ""),
+                                 figure=free[0])
         if match is None and len(unshown) == 1 and len(free) > 1:
             # Of several, the one shown once the player is inside: NPC_NEW "Lars"
             # ROLE "tallyman" for "push inside. Inside, ... A man in a soot-stained
@@ -23889,6 +23899,8 @@ _FIGURE_JOB_NOUNS = frozenset({
     "boatman", "ferryman", "wherryman", "net-mender", "labourer", "laborer", "carter", "carpenter", "shipwright",
     "recruiter", "recruiters", "tallyman", "reeve", "priest", "beggar", "urchin", "sentry", "watchman", "stevedore",
 })
+# The words of that list that name no trade of their own: "the nearest worker" may be anyone's hand.
+_GENERAL_WORKER_NOUNS = frozenset({"worker", "workers", "labourer", "laborer", "loader"})
 
 
 def _store_figure_aliases(conn, npc: dict[str, Any], npc_id: int | None) -> None:
@@ -24664,9 +24676,17 @@ def _ensure_npcs_from_narration(
     # into existence: "New target detected."', cc87dd29 T2) seeds no stranger.
     for quote in entity_kinds.quote_not_spoken(result):
         if quote in unattributed:
-            unattributed = unattributed.replace(quote, " ")
+            # With its quote marks: left behind, the marks pair up across the gap
+            # ('"Mines". The plaque reads: "') and read as a new line.
+            unattributed = re.sub(r"[“\"]\s*" + re.escape(quote) + r"\s*[”\"]", " ", unattributed).replace(quote, " ")
             turn_ledger.note("npc", "quote_seeds_no_one", quote=quote[:80])
-    has_dialogue = bool(re.search(r'[“"][^”"]{8,}[”"]', unattributed))
+    # Only a quote shaped as speech (a clause, or a line ending on its own
+    # mark): a sign's "Sylvan Lake" or "Cragmont Mines" is a name on a board,
+    # and seeded "Bertram, weaver" on an empty forest edge (staged full9,
+    # settings setup 2).
+    from app.conversation import _spoken_span
+
+    has_dialogue = any(_spoken_span(q) for q in re.findall(r'[“"]([^”"]{8,})[”"]', unattributed))
     # Lines with a speaker the engine cannot place are not a stranger's when
     # the prose names someone known, wherever their record sits, or gives the
     # line to a name (Saltmarrow #73): Tam's lines on the roof seeded

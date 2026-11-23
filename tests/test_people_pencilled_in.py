@@ -90,6 +90,16 @@ def _mint(name, role, place_id, summary=""):
     return before
 
 
+def _leave_docks():
+    """The player walks to a place apart from the docks (not the town around them)."""
+    from app.db import connect
+
+    with connect().closing() as conn:
+        conn.execute("INSERT OR IGNORE INTO locations (code, name, summary) VALUES ('L92', 'The Moor Road', '')")
+        road = int(conn.execute("SELECT id FROM locations WHERE code = 'L92'").fetchone()[0])
+        conn.execute("UPDATE player SET current_location_id = ? WHERE id = 1", (road,))
+
+
 def _settle(turn, narration, before=None, **kw):
     from app import sketches
     from app.db import connect
@@ -215,6 +225,7 @@ class AFadedPersonComesBack(unittest.TestCase):
     def test_a_name_said_of_someone_absent_does_not_bring_them_back(self):
         before = _mint("Rolf Joliffe", "fisher", self.docks)
         _settle(5, "Rolf Joliffe waves.", before)
+        _leave_docks()  # a sketch named in the player's scene is kept while the player stays (staged full9)
         for turn in (6, 7, 8, 9, 10):
             _settle(turn, "There is no sign of Rolf Joliffe. You call out for Rolf Joliffe and no one answers.")
         self.assertNotIn("Rolf Joliffe", _people())
@@ -243,6 +254,7 @@ class AFadedPersonComesBack(unittest.TestCase):
     def test_a_title_is_not_a_first_name(self):
         before = _mint("Captain Ysolde Marr", "captain", self.docks)
         _settle(5, "Captain Ysolde Marr studies the tide.", before)
+        _leave_docks()
         for turn in (6, 7, 8, 9, 10):
             _settle(turn, "Captain Odo shouts from the quay.")
         self.assertNotIn("Captain Ysolde Marr", _people())
@@ -437,6 +449,7 @@ class ThroughApplyTurn(unittest.TestCase):
         self._turn("Bennet Harrow, a bargeman, leans on his pole and watches you.",
                    [{"name": "Bennet Harrow", "role": "bargeman", "location": "L91"}])
         self.assertGreater(_people()["Bennet Harrow"]["sketch_turn"], 0)
+        _leave_docks()  # named in the player's scene: kept while the player stays (staged full9)
         self._turn("The tide turns. Gulls wheel over the pilings.")
         self._turn("Rain needles the water. The pilings creak.")
         self._turn("Fog rolls in off the harbour mouth.")

@@ -649,6 +649,34 @@ def _ends_multiword(token: str, flag_keys: set[str]) -> bool:
     return bool(_LOCATION_CODE_RE.match(token)) or token.lower() in _NPC_ATTITUDES
 
 
+def _unglue_field_labels(raw: str) -> str:
+    """A line whose field labels are glued onto their values, with the quotes thrown around them, read as labels.
+
+    'NPC_NEW: "NAME"Alaric Tapley"" "ROLEstable lad"" "LOCThe Ladle\\'s Rest"' (staged full9, fighting T28)
+    stored the role 'ROLEstable lad LOCThe Ladle\\'s Rest"': the op's raw text as a field. When one of the
+    op's own labels (capitals, from the op list) runs straight into a word ("ROLEstable", "LOCThe"), the
+    line's quoting is broken: its quotes are dropped and each label stands apart, so the unquoted
+    "KEY value" reading below takes each field to the next label. A line with no glued label is unchanged.
+    """
+    head = re.match(r"^\s*([A-Za-z_]+)\s*:?", raw)
+    if not head:
+        return raw
+    fields = _OP_FIELDS.get(normalize_opcode(head.group(1)), frozenset())
+    if not fields:
+        return raw
+    labels = "|".join(sorted((re.escape(f) for f in fields), key=len, reverse=True))
+    glued = re.compile(r"(?<![A-Za-z])[\"“”]*(" + labels + r")[\"“”]*(?=[a-z]|[A-Z][a-z])")
+    body = raw[head.end():]
+    if not glued.search(body):
+        return raw
+    body = glued.sub(lambda m: f" {m.group(1)} ", body)
+    body = re.sub(r"[\"“”]", " ", body)
+    from app import turn_ledger
+
+    turn_ledger.note("ops", "glued_field_labels_split", line=raw[:160])
+    return raw[: head.end()] + " " + re.sub(r"\s+", " ", body).strip()
+
+
 def _tokenize_line(line: str) -> tuple[str, list[str], dict[str, str]]:
     """
     Tokenize an opcode line into:
@@ -658,6 +686,7 @@ def _tokenize_line(line: str) -> tuple[str, list[str], dict[str, str]]:
     raw = line.strip()
     if not raw or raw.startswith("#"):
         return "", [], {}
+    raw = _unglue_field_labels(raw)
 
     strings: list[str] = []
 

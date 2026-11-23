@@ -168,11 +168,59 @@ def settle(
             evidence = _brought_back(conn, row, turn, narration, unspoken, player_line, touched)
         elif not evidence and _talked_with(conn, int(row["id"]), turn):
             evidence = "conversation"
+        elif not evidence and made == turn and _named_here_when_made(conn, row, narration, unspoken):
+            conn.execute("UPDATE npcs SET sketch_named = 1 WHERE id = ?", (int(row["id"]),))
         if evidence:
             _confirm(conn, row, turn, evidence, unspoken, report, ask)
         elif made < turn and turn - made >= FADE_AFTER:
+            if _sketch_named(row) and _at_players_place(conn, row):
+                # Named in the scene with the player: kept while the player is still there. Once
+                # the player is elsewhere they fade as any sketch does, and come back by name.
+                if turn - made == FADE_AFTER:
+                    turn_ledger.note("npc", "named_sketch_kept", name=str(row["name"] or ""), made=made)
+                continue
             _fade(conn, row, turn, report)
     return report
+
+
+def _at_players_place(conn, row: Any) -> bool:
+    """The person stands where the player is (the place, the one around it, or one inside it)."""
+    try:
+        here = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+        here_id = int((here[0] if here else 0) or 0)
+    except Exception:
+        return False
+    return bool(here_id) and int(row["location_id"] or 0) in _places_near(conn, here_id)
+
+
+def _sketch_named(row: Any) -> bool:
+    try:
+        return int(row["sketch_named"] or 0) == 1
+    except (KeyError, IndexError, TypeError, ValueError):
+        return False
+
+
+def _named_here_when_made(conn, row: Any, narration: str, unspoken: str) -> bool:
+    """Whether the prose that made this person names them as present where the player is.
+
+    Such a sketch is marked (npcs.sketch_named) and does not fade for going unmentioned:
+    Edith Nettles, "She introduces herself as Edith Nettles [[C]]" in the opening, faded at T5
+    while she stood at the well, and came back only when spoken to (staged full9, relationships
+    T5). She stays a sketch, so a later turn that brings her back still runs the identity check
+    (_confirm). Fading stays for the rest: a still-numbered figure, a name only an op gave
+    (never in the prose), or someone named somewhere else.
+    """
+    from app import unnamed, world
+
+    if unnamed.still_numbered(row) or not _at_players_place(conn, row):
+        return False
+    name = str(row["name"] or "").strip()
+    code = str(row["code"] or "").strip()
+    pattern = r"(?<![\w'])" + re.escape(name) + r"(?![\w'])"
+    if name[:1].isupper() and world._named_as_present(unspoken, pattern):
+        return True
+    return bool(name and code and re.search(re.escape(name) + r"\s*\[\[" + re.escape(code) + r"\]\]",
+                                            str(narration or "")))
 
 
 def _talked_with(conn, npc_id: int, turn: int) -> bool:

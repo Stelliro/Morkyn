@@ -356,29 +356,47 @@ def speaker_prompt(paragraph: str, quote: str) -> str:
     return f"Text: {paragraph}\n{SPEAKER_QUESTION.format(quote=quote)}"
 
 
+MAX_SPEAKER_ASKS = 3
+
+
 def _check_speaker(result: dict[str, Any], narration: str, unspoken: str, trace, usage) -> None:
-    """Ask whether a person says the first quoted line no known person says."""
-    m = _QUOTE_RE.search(unspoken)
-    if not m:
-        return
-    quote = m.group(1).strip()
-    paragraph = _paragraph_with(narration, quote)
-    if not paragraph:
-        return
-    try:
-        reply = _call(YES_NO_SYSTEM, speaker_prompt(paragraph, quote), SPEAKER_PHASE, YES_NO_MAX_TOKENS, trace, usage)
-    except Exception as exc:
-        turn_ledger.note("npc", "speaker_ask_failed", quote=quote[:80], error=f"{type(exc).__name__}: {exc}"[:160])
-        return
-    said = read_yes_no(reply)
-    if said is None:
-        turn_ledger.note("npc", "speaker_unread", quote=quote[:80], reply=str(reply or "")[:80])
-        return
-    if said:
-        turn_ledger.note("npc", "quote_said_by_a_person", quote=quote[:80])
-        return
-    turn_ledger.note("npc", "quote_not_said_by_a_person", quote=quote[:80])
-    result["_quotes_not_spoken"] = quote_not_spoken(result) + [quote]
+    """Ask, quote by quote, whether a person says a quoted line no known person says.
+
+    Each quoted line is asked about in order until one is a person's (that one
+    seeds the face) or MAX_SPEAKER_ASKS are spent. Only the first used to be
+    asked: a signpost's "The Village of Marlow" was no one's, and the plaque's
+    "Welcome travelers! ..." after it, never asked, seeded "Bertram, weaver"
+    on a forest edge with no one there (staged full9, settings setup 2).
+    """
+    from app.conversation import _spoken_span
+
+    asked: set[str] = set()
+    for m in _QUOTE_RE.finditer(unspoken):
+        quote = m.group(1).strip()
+        # A name on a board ("Sylvan Lake") is no line anyone says, and seeds no one (world, has_dialogue).
+        if not quote or quote in asked or not _spoken_span(quote):
+            continue
+        if len(asked) >= MAX_SPEAKER_ASKS:
+            turn_ledger.note("npc", "speaker_not_asked", quote=quote[:80], reason="ask limit")
+            return
+        paragraph = _paragraph_with(narration, quote)
+        if not paragraph:
+            continue
+        asked.add(quote)
+        try:
+            reply = _call(YES_NO_SYSTEM, speaker_prompt(paragraph, quote), SPEAKER_PHASE, YES_NO_MAX_TOKENS, trace, usage)
+        except Exception as exc:
+            turn_ledger.note("npc", "speaker_ask_failed", quote=quote[:80], error=f"{type(exc).__name__}: {exc}"[:160])
+            return
+        said = read_yes_no(reply)
+        if said is None:
+            turn_ledger.note("npc", "speaker_unread", quote=quote[:80], reply=str(reply or "")[:80])
+            return
+        if said:
+            turn_ledger.note("npc", "quote_said_by_a_person", quote=quote[:80])
+            return
+        turn_ledger.note("npc", "quote_not_said_by_a_person", quote=quote[:80])
+        result["_quotes_not_spoken"] = quote_not_spoken(result) + [quote]
 
 
 # ------------------------------------------------- places by reference (#152)

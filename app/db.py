@@ -955,6 +955,9 @@ def _migrate_columns(conn: sqlite3.Connection) -> None:
         # People pencilled in (app/sketches.py): the turn a person was made on,
         # until a later turn brings them back; 0 = a known person.
         ("sketch_turn", "INTEGER NOT NULL DEFAULT 0"),
+        # 1 when the prose that made the sketch named them as present where the player was
+        # (sketches._named_here_when_made): a named person seen in the scene does not fade.
+        ("sketch_named", "INTEGER NOT NULL DEFAULT 0"),
         # The turn the interpreter recorded this person dead (app/interpreter.py, #154);
         # 0 = alive. A later "returned" event sets it back to 0.
         ("died_turn", "INTEGER NOT NULL DEFAULT 0"),

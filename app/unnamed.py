@@ -1435,7 +1435,13 @@ def settle(result: dict[str, Any], narration: str, conn, *, ask: bool, call, tra
         if spoken["by"] != "pronoun" or not kind or kind in people:
             continue
         verdict = verdicts.get(kind) or ({"figure": True, "hostile": None, "by": "record"} if kind in stored or kind in ops else None)
-        if not verdict or not verdict.get("figure") or "speaks" in verdict:
+        # A noun the kind ask turned down that the prose then gives a line ('A lamplighter pushes
+        # through the crowd ... "Excuse me," he says', staged full9, settings setup 1) is asked the
+        # one question that settles it: are these words the lamplighter's? A yes makes it a figure,
+        # so the face seeded for the line is numbered as the lamplighter, not drawn as "Payne, freight
+        # agent". The two asks disagreeing is the case; the line is the evidence.
+        declined = bool(verdict) and verdict.get("by") == "ask" and not verdict.get("figure")
+        if not verdict or (not verdict.get("figure") and not declined) or "speaks" in verdict:
             continue
         if speak_asks >= MAX_SPEAK_ASKS:
             turn_ledger.note("npc", "figure_speaks_not_asked", kind=kind, reason="ask limit")
@@ -1444,6 +1450,10 @@ def settle(result: dict[str, Any], narration: str, conn, *, ask: bool, call, tra
         said = _ask_yes_no(call, YES_NO_SYSTEM, speaks_prompt(spoken["text"], kind, spoken["quote"]), SPEAKS_PHASE,
                            kind, trace, usage)
         verdict["speaks"] = bool(said)
+        if declined and said:
+            verdict["figure"] = True
+            verdict["by"] = "speaks"
+            turn_ledger.note("npc", "speaker_is_a_figure", kind=kind)
         verdicts[kind] = verdict
         turn_ledger.note("npc", "figure_speaks" if said else "figure_does_not_speak", kind=kind, reply=said)
     if verdicts:
@@ -1659,7 +1669,8 @@ def _number_fresh(conn, row: Any, kind: str, attitude: str, result: dict[str, An
         # speak: it is the creature now, minted as one would be (reviewer: Raider 1 had become
         # a human scribe).
         updates["race"] = "unknown"
-        updates["role"] = "local"
+        # Its kind is its role, as mint gives one (a lamplighter's drawn "freight agent" is dropped too).
+        updates["role"] = str(kind or "").strip().lower() or "local"
     conn.execute(f"UPDATE npcs SET {', '.join(k + ' = ?' for k in updates)} WHERE id = ?",
                  (*updates.values(), int(row["id"])))
     code = str(row["code"] or "")
@@ -1862,6 +1873,27 @@ def _focus_row_elsewhere(conn, location_id: int, kind: str, focus: Any) -> Any:
     return hits[0] if len(hits) == 1 else None
 
 
+def _group_meets_player(m: dict[str, Any], kind: str, result: dict[str, Any], verdict: dict[str, Any]) -> bool:
+    """Whether a group the prose does not count is in the scene with the player, by the sentence's grammar.
+
+    It acts (a verb that is no bare "is"/"are": "Bandits are always on alert" is a state, not
+    figures doing something), and the player is in it: the sentence has the player in it ("Ghouls
+    lunge at you", "you see raiders"), the player's own line acts on or names that kind, or the
+    hostility ask said the group threatens the player (file_figures also counts a group whose kind
+    stands hostile here: more of a fight already on). A crowd going about its business in a
+    sentence without the player is the place's background.
+    """
+    if not m.get("acts", True):
+        return False
+    if m.get("you_sentence") or m.get("you") and not m.get("subject", True):
+        return True
+    line_kinds_ = {singular(str(k).lower()) for k in (result.get("_figure_objects") or ())}
+    line_kinds_ |= {singular(str(k).lower()) for k in (result.get("_figure_named") or ())}
+    if singular(kind) in line_kinds_:
+        return True
+    return bool(verdict.get("hostile"))
+
+
 def file_figures(conn, result: dict[str, Any], narration: str, location_id: int | None,
                  max_id_before: int | None = None, turn: int = 0, focus: Any = ()) -> list[dict[str, Any]]:
     """Resolve each figure the prose shows to the rows here, and mint the rest numbered per kind.
@@ -1960,6 +1992,16 @@ def file_figures(conn, result: dict[str, Any], narration: str, location_id: int 
                       for m in ms)
         rolled: tuple[dict[str, Any], dict[str, Any]] | None = None
         for m in ms:
+            if m["form"] == "count" and not m.get("stated", True) and not _group_meets_player(m, kind, result, verdict) \
+                    and not any(str(r["attitude"] or "").strip().lower() == "hostile" for r in here):
+                # A group the prose does not count is rolled only when it is in the scene with the
+                # player (CLAUDE.md, "a plural with no count is rolled": "Ghouls lunge at you"). "As
+                # merchants hawk their wares to the noonday crowd" on a pack look (staged full9, items
+                # T42) and "Bandits are always on alert when traveling alone" (skills T18) are the
+                # market and the world in general: nothing is rolled or filed for them.
+                turn_ledger.note("npc", "uncounted_group_not_in_scene", kind=kind, phrase=str(m.get("phrase") or ""),
+                                 sentence=str(m.get("sentence") or "")[:160])
+                continue
             if m["form"] == "count" and not m.get("stated", True) and rolled is None and not counted and len(here) < 2:
                 # The prose does not say how many: the engine rolls it, once, and keeps to it.
                 rolled = (m, roll_count(conn, kind, turn))
