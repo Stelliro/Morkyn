@@ -111,6 +111,17 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   ALTER TABLE (a SQLite authorizer on the init connection; db.backup_save keeps the newest three) (TODO g13).
 - user_store._read_secrets asks is_file before reading, so a missing secrets.bin is no longer a swallowed error on
   every settings read (TODO g21).
+- Eighth full staged 8B run (docs/showcase/hermes-staged-full8-findings-2026-11-23.md, nine of ten) and its fixes
+  (tests/test_staged_full8_*_2026_11_23.py), rule "a save write needs a cause on record":
+  world._health_loss_cause and _harm_to_player_in_prose, _checks_without_unprovoked_defense,
+  kind_acts.judges_person (tone `may_be_rude`), turn_dsl._attitude_for_player, _apply_unfought_blow_standing,
+  _rest_refused_in_fight; world._line_ties_town_walk, map report `place_undone`, place_guard.allow_person,
+  world._new_place_has_cause, _town_named_by, _person_op_place, unnamed.next_number skips alias labels, role_kept;
+  quest_offers.put_to_player, players_own_deed, task_not_named, quest_parser.bare_accept_not_to_giver,
+  line_person_codes and advance_without_sum, list_open_offers carries giver_code;
+  clerk_scene._bought_from and _trim_participle, file_proposals `price_asked`, world._clerk_sum_quoted_for_other,
+  _clerk_settled_away, _clerk_settle_take_on_find, clerk.number_forms / singular_form, clerk._drunk_from,
+  note clerk_counter_unanchored.
 - Seventh full staged 8B run (docs/showcase/hermes-staged-full7-findings-2026-11-23.md) and its fixes
   (tests/test_staged_full7_*_2026_11_23.py): world._health_gain_cause in resolve_turn_bands,
   skill_not_minted_without_gain, world._withdraw_band_rolls, player_resources.REST_PURPOSE_RE,
