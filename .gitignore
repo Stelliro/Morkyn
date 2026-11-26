@@ -102,3 +102,6 @@ package-lock.json
 # Claude Code agent worktrees and saved agent patches (local only)
 .claude/worktrees/
 _worktree_patches/
+
+# Promo video work: tools, models and media stay local for now
+/video/
