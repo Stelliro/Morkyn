@@ -14,5 +14,10 @@ tell me where you would have chosen differently and I will change it.
 | 7 | People do not age yet (a child stays a child). Build ageing with the apprentices slice? | Planned for the last slice. |
 | 8 | Which names each people gets in a fantasy world: humans and smallfolk the medieval list, elves a soft invented sound, dwarves a hard one, orcs and scaled folk a third, deep and dark folk a fourth; spacers their own in a future world. Right? | Used as written. |
 | 9 | The setup style "space frontier salvage" with no tech level is read by the older era code as pre-industrial, so its people get far-future names but medieval trades. Fix the era reading for that style? | Not fixed yet; on the list. |
+| 10 | An outsider (traveller, raider) gets a numbered row only: "Traveller 1". Should one get a real name from the registries when the story names them? | Numbered only. |
+| 11 | Strangers can appear at inns, taverns, markets, gates and stables. Should a plain town street allow them too? | Not on a plain street. |
+| 12 | A person talking with you, named by you, or fighting you stays put while you stay, even if their day says to leave. When the story takes someone away they are out of their routine for 4 hours. Right lengths? | As written. |
+| 13 | Up to eight people in a place are handed to the narrator in detail; the rest as "22 others drinking: 6 residents, 1 carter, ...". Is eight the right number? | Eight. |
+| 14 | A first name that matches someone living elsewhere is still treated as wrong for this scene (nearly every first name belongs to someone somewhere); a full name of a real person elsewhere is left alone. Agree? | As written. |
 
 More are added below as they come up.
