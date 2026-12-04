@@ -25334,6 +25334,75 @@ def drop_unshown_check_injuries(checks: list[Any], narration: str) -> list[Any]:
     return out
 
 
+def hold_prose_to_checks(
+    result: dict[str, Any], checks: list[Any], ask: Any = None, player_input: str = ""
+) -> list[dict[str, Any]]:
+    """A check that did not succeed is not shipped as a success (#129; app/check_outcome.py).
+
+    For each rolled non-social, non-attack check that failed or only partly
+    worked (at most check_outcome.MAX_CHECKS), check_outcome.tells_opposite
+    reads the prose against the roll; on a confirmed success the sentences it
+    picked are cut (the scene's first sentence and the player's quoted words
+    stay). ``ask`` is the model call; None asks nothing. Each reviewed check
+    gets ``prose_review`` (the engine's held answer), and every outcome is
+    noted in the turn ledger. Returns the reviews.
+    """
+    from app import check_outcome
+    from app.narration_pipeline import player_quotes
+
+    reviews: list[dict[str, Any]] = []
+    if ask is None:
+        return reviews
+    quotes = player_quotes(_player_line(player_input)) if player_input else []
+    reviewed = 0
+    for check in checks or []:
+        if reviewed >= check_outcome.MAX_CHECKS:
+            break
+        if not check_outcome.needs_review(check):
+            continue
+        reviewed += 1
+        text = _narration_text_of(result)
+        report: dict[str, Any] = {"asks": [], "player_quotes": quotes}
+        read = check_outcome.tells_opposite(text, check, ask, report)
+        record: dict[str, Any] = {
+            "skill": check_outcome.skill_code(check),
+            "outcome": read["outcome"],
+            "attempt": read["attempt"],
+            "told": read["told"],
+            "opposite": read["opposite"],
+        }
+        asks = [{k: a.get(k) for k in ("phase", "reply", "error") if a.get(k) is not None} for a in report["asks"]]
+        if read["opposite"] is None:
+            turn_ledger.note("check", "outcome_unread", **record, unconfirmed=read.get("unconfirmed"), asks=asks)
+        elif not read["opposite"]:
+            turn_ledger.note("check", "outcome_held", **record)
+        else:
+            fixed, done = check_outcome.cut_sentences(text, read["sentences"])
+            said = [s.strip()[:200] for _a, _b, s in read["sentences"]][:6]
+            if done:
+                _set_narration_text(result, fixed)
+                record["cut"] = len(read["sentences"])
+                turn_ledger.note("check", "unearned_success_cut", **record, sentences=said)
+            else:
+                # Nothing picked, or the cut would leave too little: the prose
+                # stands and the roll is marked for the checker that comes later.
+                record["unrepaired"] = True
+                turn_ledger.note("check", "unearned_success_unrepaired", **record, sentences=said, asks=asks)
+        check["prose_review"] = record
+        reviews.append(record)
+    return reviews
+
+
+def _check_outcome_ask(result: dict[str, Any]) -> Any:
+    """The ask for hold_prose_to_checks: a test's override, else the turn's model when the model wrote the turn."""
+    from app import check_outcome
+
+    override = check_outcome.override_ask()
+    if override is not None:
+        return override
+    return check_outcome.model_ask(result)
+
+
 def strip_rule_text_from_result(result: dict[str, Any]) -> list[str]:
     """The engine's own check sentences taken out of the turn's prose, each noted in the ledger (F193).
 
@@ -36511,6 +36580,13 @@ def play_turn(
                 mechanics_context.get("death")
             )
             if not downed_now and not used_fallback:
+                # A check that failed is not shipped as a success (#129,
+                # app/check_outcome.py). Before the injury reader, so it reads
+                # the prose that ships.
+                try:
+                    hold_prose_to_checks(result, skill_check_results, _check_outcome_ask(result), player_input)
+                except Exception as exc:
+                    turn_ledger.note("check", "outcome_review_crashed", error=f"{type(exc).__name__}: {exc}"[:200])
                 skill_check_results[:] = drop_unshown_check_injuries(
                     skill_check_results, str(result.get("narration") or "")
                 )
