@@ -6,7 +6,7 @@ Go top-down. Send one item at a time (“send him in” = implement that id).
 
 | Id | Item | Notes |
 |----|------|--------|
-| p0 | Everyone made before the game starts | First. Held until Stell says go ("hold off"); a short design comes before any build. Procedural people from the seed and setup: homes, trades, schedules, travel times; the model never creates, renames, re-genders or re-employs a person. See CLAUDE.md, Design decisions. |
+| p0 | Everyone made before the game starts | First (Stell, 2026-12-05: "we work on the top two on the todo list first"). Design in docs/PremadePeople.md, waiting on Stell's check before slice A. Procedural people from the seed and setup: homes, trades, schedules, travel times; the model never creates, renames, re-genders or re-employs a person. See CLAUDE.md, Design decisions. |
 | L1 | The staged 8B play / fix loop | Second. Runs 4-11 are in docs/showcase/hermes-staged-full*-findings-2026-11-23.md; run 11 (eight of ten, 41 save notes) has no fixes yet. Sonnet plays, Opus sub-agents write the fixes. |
 | p11 | Relationship changes rolled, remembered per act | The kind-act numbers (+3 words, +6 help, +5 gift, -3 rude) are the base; charisma rolls on them; the outcome is stored on the person per act (`item-gift: @I<item> = accept / reject, strength, time since, count`) and shapes the next try. See CLAUDE.md. |
 | p12 | Personality traits | Traits such as a kind facade over ill will, shown by acts or an intelligence check, that change how the narrator has a person speak. See CLAUDE.md. |
