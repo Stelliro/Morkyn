@@ -1,6 +1,6 @@
 # People made before the game (design, 2026-12-05)
 
-Status: Stell's notes of 2026-12-05 are folded in (marked "Stell:"). Slice A (app/cast.py) is built, not wired. Todo id p0 (docs/TODO_NEXT.md).
+Status: Stell's notes of 2026-12-05 are folded in (marked "Stell:"). Slice A (app/cast.py, app/census.py) is built, not wired. Slice B (app/day_plan.py: day plans, who is where, street meetings) is built behind AI_RPG_CENSUS and not read by the narrator yet. Todo id p0 (docs/TODO_NEXT.md).
 
 Stell: "should we make all npcs before the game starts? that way its literally impossible for the
 llm to change someones gender because the llm can never create an npc ... the llm can never

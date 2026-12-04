@@ -12,6 +12,7 @@ expires on its own.
 """
 from __future__ import annotations
 
+import functools
 import json
 import re
 from typing import Any
@@ -78,8 +79,11 @@ def job_of(role: Any) -> str:
     return _STATE_PREFIX.sub("", text).strip()
 
 
+# Pure in the job's words; cached because the day plans (app/day_plan.py) ask it
+# for every working person of a town tile at once.
+@functools.lru_cache(maxsize=4096)
 def _template(job: str) -> tuple[tuple[tuple[int, int], ...], str] | None:
-    text = re.sub(r"[^a-z' -]+", " ", job.lower()).replace("-", " ")
+    text =re.sub(r"[^a-z' -]+", " ", job.lower()).replace("-", " ")
     text = re.sub(r"\s+", " ", text).strip()
     if text in _NOT_JOBS:
         return None

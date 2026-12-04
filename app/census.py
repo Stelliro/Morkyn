@@ -18,6 +18,10 @@ rng ... not an event queue". So:
     player's met people (npc_id != 0) are never picked.
   * Readers for the later slices: by tile, by plot, by id, the tile's numbers
     and the history since a day.
+  * Saves and rewinds: a slot carries what play changed (``export_slot`` /
+    ``import_slot``; the rest is the generator's answer again), and a rewound
+    turn that crossed a day takes that day's rolls back (``on_rewind``,
+    ``rewind_to_day``, from cast_history).
 
 Identity is locked (4.2): name, sex, pronouns, trade, workplace and home are
 written here once and nothing in this module changes them afterwards; a death
@@ -34,6 +38,7 @@ import json
 import math
 import os
 import random
+import re
 import time
 from typing import Any, Callable, Iterable
 
@@ -279,6 +284,10 @@ def write_world(
                 conn.execute(f"PRAGMA synchronous = {int(old_sync)}")
             except Exception:
                 pass
+    if cells_written:
+        # New originals: the slot fingerprint is worked out again when next asked.
+        conn.execute("DELETE FROM cast_meta WHERE key = ?", (_FINGERPRINT_KEY,))
+        conn.commit()
     return {"cells": cells_written, "people": people, "seconds": round(time.perf_counter() - t0, 2)}
 
 
@@ -739,6 +748,256 @@ def on_day_change(conn, upto_day: int) -> dict[str, Any] | None:
         return result
     except Exception as exc:
         turn_ledger.note("census", "census_roll_failed", error=f"{exc.__class__.__name__}: {exc}"[:200])
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Save slots: the census rides as what differs from the generator
+# ---------------------------------------------------------------------------
+#
+# A slot is JSON; a few hundred thousand rows do not fit it. write_world is a
+# pure function of the world record, so a slot carries only what play changed:
+# the people born since creation (whole rows), the originals who died or were
+# met (id, died_day, npc_id), and the small tables (cast_tiles, cast_history,
+# cast_meta) whole. Loading re-makes the generator's census for that world
+# (or, when the census in the save is already that world's, takes its changes
+# back) and applies the slot's changes on top.
+
+SLOT_FORMAT = "census-diff-v1"
+_TILE_COLS = ("city_id", "cx", "cy", "population", "born", "died", "danger", "density", "last_day")
+_HISTORY_COLS = ("id", "day", "city_id", "cx", "cy", "kind", "person_id", "note")
+_CHANGED_WHERE = "born_day != 0 OR died_day != 0 OR npc_id != 0"
+_FINGERPRINT_KEY = "fingerprint"
+
+
+def _ensure_changed_index(conn) -> None:
+    # A partial index over the few rows play changed, so a save reads them without scanning everyone.
+    conn.execute(f"CREATE INDEX IF NOT EXISTS cast_changed ON cast (id) WHERE {_CHANGED_WHERE}")
+
+
+def fingerprint(conn, *, recompute: bool = False) -> str:
+    """The generator's census of this save in one word: how many original people and a CRC of their ids.
+
+    Kept in cast_meta once worked out (the originals never change; births are
+    not originals), so a save reads it for free.
+    """
+    import zlib
+
+    if not recompute:
+        found = _meta(conn).get(_FINGERPRINT_KEY)
+        if found:
+            return found
+    crc, count = 0, 0
+    for (pid,) in conn.execute("SELECT id FROM cast WHERE born_day = 0 ORDER BY id"):
+        crc = zlib.crc32(str(pid).encode("ascii", "replace") + b"\n", crc)
+        count += 1
+    value = f"{count}:{crc:08x}"
+    if _meta(conn).get("world"):
+        _set_meta(conn, {_FINGERPRINT_KEY: value})
+    return value
+
+
+def export_slot(conn) -> dict[str, Any] | None:
+    """What a save slot carries of the census (SLOT_FORMAT), or None when there is no census."""
+    meta = _meta(conn)
+    if not meta.get("world"):
+        return None
+    _ensure_changed_index(conn)
+    fp = fingerprint(conn)
+    born: list[list[Any]] = []
+    changed: list[list[Any]] = []
+    cols = ", ".join(_PERSON_COLS)
+    i_born, i_died, i_npc = _PERSON_COLS.index("born_day"), _PERSON_COLS.index("died_day"), _PERSON_COLS.index("npc_id")
+    for row in conn.execute(f"SELECT {cols} FROM cast WHERE {_CHANGED_WHERE} ORDER BY id"):
+        row = list(row)
+        if int(row[i_born]) != 0:
+            born.append(row)
+        else:
+            changed.append([row[0], int(row[i_died]), int(row[i_npc])])
+    tiles = [list(r) for r in conn.execute(f"SELECT {', '.join(_TILE_COLS)} FROM cast_tiles ORDER BY city_id, cx, cy")]
+    history = [list(r) for r in conn.execute(f"SELECT {', '.join(_HISTORY_COLS)} FROM cast_history ORDER BY id")]
+    return {
+        "format": SLOT_FORMAT,
+        "meta": {k: v for k, v in sorted(_meta(conn).items())},
+        "fingerprint": fp,
+        "columns": list(_PERSON_COLS),
+        "born": born,
+        "changed": changed,
+        "tile_columns": list(_TILE_COLS),
+        "tiles": tiles,
+        "history_columns": list(_HISTORY_COLS),
+        "history": history,
+    }
+
+
+def _world_chart(conn, key: str) -> dict[str, Any] | None:
+    """The world record a census key names (a stored map's id)."""
+    if not key or key.startswith("seed:"):
+        return None
+    from app.tile_world import get_map
+
+    return get_map(key, conn=conn)
+
+
+def import_slot(conn, data: dict[str, Any], world: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """Put the census back as a slot saved it (export_slot). Commits. Never raises; a failure is noted.
+
+    ``world`` is the world record when the caller has it; otherwise the map
+    the census names is read from the save (a slot restores its map first).
+    """
+    from app import turn_ledger
+
+    if not isinstance(data, dict) or data.get("format") != SLOT_FORMAT:
+        turn_ledger.note("census", "census_slot_unknown_format", format=str((data or {}).get("format") or "")[:40])
+        return None
+    t0 = time.perf_counter()
+    try:
+        meta_in = {str(k): str(v) for k, v in (data.get("meta") or {}).items()}
+        key = meta_in.get("world") or ""
+        cols = list(data.get("columns") or _PERSON_COLS)
+        if cols != list(_PERSON_COLS):
+            turn_ledger.note("census", "census_slot_columns_differ", columns=cols[:30])
+            return None
+        current = _meta(conn)
+        regenerated = False
+        if current.get("world") == key and key and fingerprint(conn) == data.get("fingerprint"):
+            # The save already holds this world's census: take its own changes back.
+            conn.execute("DELETE FROM cast WHERE born_day != 0")
+            conn.execute("UPDATE cast SET died_day = 0, npc_id = 0 WHERE died_day != 0 OR npc_id != 0")
+        else:
+            chart = world if world is not None else _world_chart(conn, key)
+            if not chart:
+                turn_ledger.note("census", "census_slot_no_world", world=key)
+                return None
+            clear(conn)
+            conn.commit()
+            write_world(conn, chart, meta_in.get("era") or "", meta_in.get("culture") or "common",
+                        meta_in.get("magic") or "")
+            regenerated = True
+            made = fingerprint(conn, recompute=True)
+            if made != data.get("fingerprint"):
+                turn_ledger.note("census", "census_slot_fingerprint_differs", saved=data.get("fingerprint"), made=made)
+        conn.execute("DELETE FROM cast_tiles")
+        conn.execute("DELETE FROM cast_history")
+        conn.execute("DELETE FROM cast_meta")
+        conn.executemany(
+            f"INSERT INTO cast_tiles ({', '.join(_TILE_COLS)}) VALUES ({', '.join('?' for _ in _TILE_COLS)})",
+            [tuple(r) for r in data.get("tiles") or []])
+        conn.executemany(
+            f"INSERT INTO cast_history ({', '.join(_HISTORY_COLS)}) VALUES ({', '.join('?' for _ in _HISTORY_COLS)})",
+            [tuple(r) for r in data.get("history") or []])
+        _set_meta(conn, meta_in)
+        conn.executemany(_INSERT_PERSON.replace("INSERT OR IGNORE", "INSERT OR REPLACE"),
+                         [tuple(r) for r in data.get("born") or []])
+        conn.executemany("UPDATE cast SET died_day = ?, npc_id = ? WHERE id = ?",
+                         [(int(r[1]), int(r[2]), str(r[0])) for r in data.get("changed") or []])
+        _ensure_changed_index(conn)
+        conn.commit()
+    except Exception as exc:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        turn_ledger.note("census", "census_slot_load_failed", error=f"{exc.__class__.__name__}: {exc}"[:200])
+        return None
+    _clear_plans()
+    result = {"born": len(data.get("born") or []), "changed": len(data.get("changed") or []),
+              "regenerated": regenerated, "seconds": round(time.perf_counter() - t0, 3)}
+    turn_ledger.note("census", "census_slot_loaded", **result)
+    return result
+
+
+def _clear_plans() -> None:
+    try:
+        from app import day_plan
+
+        day_plan.clear_caches()
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Rewind: undo the rolls of the days a rewound turn crossed
+# ---------------------------------------------------------------------------
+
+_CATCHUP_RE = re.compile(r"catch-up days (\d+)-(\d+): (\d+) births, (\d+) deaths")
+
+
+def rewind_to_day(conn, day: int) -> dict[str, Any]:
+    """Take back every tile roll after ``day``: births removed, deaths restored, numbers and history back.
+
+    Derived from cast_history, newest first. An aggregate catch-up that began on
+    or before ``day`` cannot be cut in two, so its tile goes back to the day
+    before it and is rolled forward to ``day`` again (seeded, so the same
+    world gives the same days). Writes on ``conn`` without committing.
+    """
+    target = int(day)
+    tiles = {(str(r[0]), int(r[1]), int(r[2])): {"population": int(r[3]), "born": int(r[4]), "died": int(r[5]),
+                                                 "last_day": int(r[6])}
+             for r in conn.execute("SELECT city_id, cx, cy, population, born, died, last_day FROM cast_tiles "
+                                   "WHERE last_day > ?", (target,)).fetchall()}
+    if not tiles:
+        return {"tiles": 0, "undone": 0, "rerolled": 0}
+    cut = {key: target for key in tiles}
+    for r in conn.execute("SELECT city_id, cx, cy, note FROM cast_history WHERE kind = 'catchup' AND day > ?",
+                          (target,)).fetchall():
+        key = (str(r[0]), int(r[1]), int(r[2]))
+        m = _CATCHUP_RE.search(str(r[3] or ""))
+        if key in cut and m and int(m.group(1)) <= target:
+            cut[key] = min(cut[key], int(m.group(1)) - 1)
+    low = min(cut.values())
+    undone: list[int] = []
+    for r in conn.execute("SELECT id, day, city_id, cx, cy, kind, person_id, note FROM cast_history WHERE day > ? "
+                          "ORDER BY id DESC", (low,)).fetchall():
+        key = (str(r[2]), int(r[3]), int(r[4]))
+        if key not in cut or int(r[1]) <= cut[key]:
+            continue
+        tile = tiles[key]
+        kind, pid, note = str(r[5]), str(r[6]), str(r[7] or "")
+        if kind == "birth":
+            conn.execute("DELETE FROM cast WHERE id = ? AND born_day = ?", (pid, int(r[1])))
+            tile["population"] -= 1
+            tile["born"] -= 1
+        elif kind == "death":
+            conn.execute("UPDATE cast SET died_day = 0 WHERE id = ? AND died_day = ?", (pid, int(r[1])))
+            if not note.endswith("; catch-up"):
+                tile["population"] += 1
+                tile["died"] -= 1
+        elif kind == "catchup":
+            m = _CATCHUP_RE.search(note)
+            if m:
+                b, d = int(m.group(3)), int(m.group(4))
+                tile["population"] -= b - d
+                tile["born"] -= b
+                tile["died"] -= d
+        undone.append(int(r[0]))
+    conn.executemany("DELETE FROM cast_history WHERE id = ?", [(i,) for i in undone])
+    for key, tile in tiles.items():
+        conn.execute("UPDATE cast_tiles SET population = ?, born = ?, died = ?, last_day = ? "
+                     "WHERE city_id = ? AND cx = ? AND cy = ?",
+                     (tile["population"], tile["born"], tile["died"], cut[key]) + key)
+    rerolled = 0
+    if any(c < target for c in cut.values()):
+        rerolled = int(roll_days(conn, None, target).get("tiles") or 0)
+    return {"tiles": len(tiles), "undone": len(undone), "rerolled": rerolled}
+
+
+def on_rewind(conn) -> dict[str, Any] | None:
+    """After a rewind restored the clock: the census goes back to the restored day. Never raises."""
+    if not enabled():
+        return None
+    from app import turn_ledger
+
+    try:
+        row = conn.execute("SELECT value FROM pacing WHERE key = 'world_day'").fetchone()
+        day = max(1, int(float(row[0]))) if row else 1
+        result = rewind_to_day(conn, day)
+        if result.get("tiles"):
+            turn_ledger.note("census", "census_rewound", day=day, **result)
+        _clear_plans()
+        return result
+    except Exception as exc:
+        turn_ledger.note("census", "census_rewind_failed", error=f"{exc.__class__.__name__}: {exc}"[:200])
         return None
 
 

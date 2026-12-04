@@ -442,5 +442,226 @@ class SwitchTests(unittest.TestCase):
                 conn.commit()
 
 
+def _census_state(conn) -> dict:
+    """Every census row, for an exact before/after comparison."""
+    return {
+        "cast": [tuple(r) for r in conn.execute("SELECT * FROM cast ORDER BY id")],
+        "tiles": [tuple(r) for r in conn.execute("SELECT * FROM cast_tiles ORDER BY city_id, cx, cy")],
+        "history": [tuple(r) for r in conn.execute("SELECT * FROM cast_history ORDER BY id")],
+        "meta": sorted(tuple(r) for r in conn.execute("SELECT key, value FROM cast_meta")),
+    }
+
+
+def _new_game() -> None:
+    from app import world
+    from app.db import init_db
+    from app.tile_world import generate_scaled_world
+
+    init_db()
+    generate_scaled_world(preset_id="ash_plain", seed=4, density_percent=20, notice_percent=0)
+    world.start_playthrough({"player_name": "Isk", "start_location": "Saltmarrow", "special_ability_origin": "none"})
+
+
+class RewindToDayTests(unittest.TestCase):
+    def test_days_rolled_after_a_day_are_taken_back_exactly(self):
+        from app import census
+
+        world = _world()
+        with _fresh_db() as conn:
+            census.write_world(conn, world, "preindustrial", "common", "")
+            census.roll_days(conn, world, 30)
+            conn.commit()
+            before = _census_state(conn)
+            census.roll_days(conn, world, 75)
+            conn.commit()
+            self.assertNotEqual(_census_state(conn), before)
+            result = census.rewind_to_day(conn, 30)
+            conn.commit()
+            self.assertGreater(result["undone"], 0)
+            self.assertEqual(_census_state(conn), before)
+            # Rolled forward again, the same days come out.
+            census.roll_days(conn, world, 75)
+            conn.commit()
+            again = _census_state(conn)
+            census.rewind_to_day(conn, 30)
+            census.roll_days(conn, world, 75)
+            conn.commit()
+            self.assertEqual(_census_state(conn)["cast"], again["cast"])
+
+    def test_an_aggregate_catch_up_is_taken_back_whole_and_rolled_again(self):
+        from app import census
+
+        world = _world(5, (1, 1), "town")
+        strip = lambda s: {**s, "history": [h[1:] for h in s["history"]]}  # noqa: E731 (ids of re-rolled rows move on)
+        with _fresh_db() as conn:
+            census.write_world(conn, world, "preindustrial", "common", "")
+            census.roll_days(conn, world, 500)
+            conn.commit()
+            at_500 = _census_state(conn)
+            census.roll_days(conn, world, 1200)  # 501..800 in one aggregate step, then day by day
+            conn.commit()
+            self.assertTrue(any(h["kind"] == "catchup" and h["day"] == 800 for h in census.history_since(conn, 501)))
+            census.rewind_to_day(conn, 500)
+            conn.commit()
+            self.assertEqual(_census_state(conn), at_500)
+            # A day inside the aggregate: back to before it, then day by day to the day asked.
+            census.roll_days(conn, world, 1200)
+            census.rewind_to_day(conn, 600)
+            conn.commit()
+            inside = strip(_census_state(conn))
+        with _fresh_db() as conn:
+            census.write_world(conn, world, "preindustrial", "common", "")
+            census.roll_days(conn, world, 500)
+            census.roll_days(conn, world, 600)
+            conn.commit()
+            self.assertEqual(strip(_census_state(conn)), inside)
+
+
+class SlotTests(unittest.TestCase):
+    def test_a_slot_carries_the_census_and_loading_puts_it_back_exactly(self):
+        import json
+
+        from app import census, world
+        from app.db import connect
+
+        small = _world()
+        with mock.patch.dict(os.environ, {"AI_RPG_CENSUS": "on"}):
+            _new_game()
+            with connect().closing() as conn:
+                day = world.get_world_time(conn)["day"]
+                census.write_world(conn, small, "preindustrial", "common", "", start_day=day)
+                first = conn.execute("SELECT id FROM cast ORDER BY id LIMIT 1").fetchone()[0]
+                conn.execute("UPDATE cast SET npc_id = 5 WHERE id = ?", (first,))
+                world.advance_world_time(conn, 60 * 24 * 60)
+                conn.commit()
+                self.assertGreater(_count(conn, "SELECT COUNT(*) FROM cast WHERE born_day != 0"), 0)
+                self.assertGreater(_count(conn, "SELECT COUNT(*) FROM cast WHERE died_day != 0"), 0)
+            payload = world.export_world()
+            carried = payload["census"]
+            self.assertEqual(carried["format"], census.SLOT_FORMAT)
+            size = len(json.dumps(carried))
+            with connect().closing() as conn:
+                people = _count(conn, "SELECT COUNT(*) FROM cast")
+            # Only the changes ride: far smaller than the people themselves.
+            self.assertLess(size, people * 20, (size, people))
+            world.save_campaign_slot("census-slot")
+            with connect().closing() as conn:
+                saved = _census_state(conn)
+                world.advance_world_time(conn, 50 * 24 * 60)
+                conn.execute("UPDATE cast SET npc_id = 9 WHERE id = (SELECT id FROM cast ORDER BY id DESC LIMIT 1)")
+                conn.commit()
+                self.assertNotEqual(_census_state(conn), saved)
+            world.load_campaign_slot("census-slot")
+            with connect().closing() as conn:
+                self.assertEqual(_census_state(conn), saved)
+                # The census gone (another world's census, a fresh data dir): made again from the world.
+                census.clear(conn)
+                conn.commit()
+            with mock.patch.object(census, "_world_chart", return_value=small) as chart:
+                world.load_campaign_slot("census-slot")
+                self.assertTrue(chart.called)
+            with connect().closing() as conn:
+                self.assertEqual(_census_state(conn), saved)
+                census.clear(conn)
+                conn.commit()
+
+    def test_with_the_switch_off_a_slot_has_no_census(self):
+        from app import world
+
+        os.environ.pop("AI_RPG_CENSUS", None)
+        _new_game()
+        self.assertNotIn("census", world.export_world())
+
+
+class TurnTests(unittest.TestCase):
+    @staticmethod
+    def _turn(narration: str) -> dict:
+        return {
+            "scene_plan": {"goal": "talk", "focus_points": []},
+            "narration_segments": [{"label": "scene", "text": narration}],
+            "narration": narration,
+            "player": {},
+            "self_check": {"passed": True, "issues_found": [], "corrections_made": []},
+            "turn_summary": "a beat",
+            "scene_focus": "dialogue",
+        }
+
+    def _play(self, line: str, during=None) -> None:
+        from app import world
+
+        scene = " ".join(["The square is quiet and the light lies low on the stones."] * 12)
+        original = world._write_turn_summary
+
+        def summary_then(conn, *args, **kwargs):
+            if during:
+                during(conn)
+            return original(conn, *args, **kwargs)
+
+        with mock.patch.object(world, "generate_turn", return_value=self._turn(scene)), \
+                mock.patch.object(world, "_write_turn_summary", side_effect=summary_then):
+            world.play_turn(line)
+
+    def test_undoing_a_turn_that_crossed_days_undoes_their_rolls(self):
+        from app import census, world
+        from app.db import connect
+
+        small = _world()
+        with mock.patch.dict(os.environ, {"AI_RPG_CENSUS": "on"}):
+            _new_game()
+            with connect().closing() as conn:
+                census.clear(conn)
+                census.write_world(conn, small, "preindustrial", "common", "",
+                                   start_day=world.get_world_time(conn)["day"])
+                conn.commit()
+            self._play("I look around.")
+            with connect().closing() as conn:
+                before = _census_state(conn)
+                day_before = world.get_world_time(conn)["day"]
+            self._play("I wait for the season to turn.",
+                       during=lambda conn: world.advance_world_time(conn, 45 * 24 * 60))
+            with connect().closing() as conn:
+                self.assertGreaterEqual(world.get_world_time(conn)["day"], day_before + 45)
+                self.assertNotEqual(_census_state(conn), before)
+            world.rewind_last_turn()
+            with connect().closing() as conn:
+                self.assertEqual(world.get_world_time(conn)["day"], day_before)
+                self.assertEqual(_census_state(conn), before)
+                census.clear(conn)
+                conn.commit()
+
+    def test_writes_after_the_day_roll_are_still_in_the_turns_write_log(self):
+        from app import census, turn_ledger, world
+        from app.db import connect
+
+        small = _world(3, (1, 1), "town")
+        with mock.patch.dict(os.environ, {"AI_RPG_CENSUS": "on"}):
+            _new_game()
+            with connect().closing() as conn:
+                census.clear(conn)
+                census.write_world(conn, small, "preindustrial", "common", "",
+                                   start_day=world.get_world_time(conn)["day"])
+                conn.commit()
+            ledger = turn_ledger.Ledger("census-test")
+            token = turn_ledger._CURRENT.set(ledger)
+            try:
+                with connect().closing() as conn:
+                    world.advance_world_time(conn, 30 * 24 * 60)
+                    self.assertGreater(_count(conn, "SELECT COUNT(*) FROM cast_history"), 0)
+                    conn.execute("INSERT INTO settings (key, value) VALUES ('census_ledger_probe', '1') "
+                                  "ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+                    conn.commit()
+            finally:
+                turn_ledger._CURRENT.reset(token)
+            tables = [w["table"] for w in ledger.writes]
+            self.assertTrue(any(w["table"] == "settings" and "census_ledger_probe" in w["sql"] for w in ledger.writes),
+                            tables)
+            # The roll's own hundreds of rows stay out of the log; one note carries them.
+            self.assertFalse({"cast", "cast_history", "cast_tiles"} & set(tables), tables)
+            self.assertTrue(any(n["decision"] == "census_days_rolled" for n in ledger.notes), ledger.notes)
+            with connect().closing() as conn:
+                census.clear(conn)
+                conn.commit()
+
+
 if __name__ == "__main__":
     unittest.main()

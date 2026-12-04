@@ -159,13 +159,14 @@ SLOT_EXCLUDED_TABLES = {
     "tile_image_run_disable": "image cache",
     # SQLite's own counter table.
     "sqlite_sequence": "sqlite internal",
-    # The census (app/census.py, AI_RPG_CENSUS=on only, not yet read by play): a few
-    # hundred thousand rows, too many for a JSON slot. Not carried until the
-    # census is read by turns; a slot's world is re-censused at its next Start.
-    "cast": "census, not carried yet",
-    "cast_tiles": "census, not carried yet",
-    "cast_history": "census, not carried yet",
-    "cast_meta": "census, not carried yet",
+    # The census (app/census.py, AI_RPG_CENSUS=on only): a few hundred thousand
+    # rows, too many for a JSON slot. Not exported as tables: a slot carries the
+    # census as what play changed (export_world's "census", census.export_slot),
+    # and loading re-makes the rest from the world (census.import_slot).
+    "cast": "census, carried as a diff",
+    "cast_tiles": "census, carried as a diff",
+    "cast_history": "census, carried as a diff",
+    "cast_meta": "census, carried as a diff",
 }
 # Slots written before a table joined the export do not name it. Loading one
 # must not wipe rows that slot never stored. An empty list still replaces:
@@ -7041,11 +7042,22 @@ def export_world() -> dict[str, Any]:
             pass
         if "settings" in tables:
             tables["settings"] = _scrub_settings_rows(list(tables.get("settings") or []))
-        return {
+        payload = {
             "format": "ai-rpg-world-v1",
             "tables": tables,
             "history_summaries": history_summary_path().read_text(encoding="utf-8") if history_summary_path().exists() else "",
         }
+        # The census rides as what play changed (app/census.py export_slot), AI_RPG_CENSUS=on only.
+        from app import census
+
+        if census.enabled():
+            try:
+                found = census.export_slot(conn)
+                if found:
+                    payload["census"] = found
+            except Exception as exc:
+                turn_ledger.note("census", "census_slot_export_failed", error=f"{exc.__class__.__name__}: {exc}"[:200])
+        return payload
 
 
 def _restore_world(data: dict[str, Any]) -> None:
@@ -7142,6 +7154,12 @@ def _restore_world(data: dict[str, Any]) -> None:
         except Exception:
             conn.rollback()
             raise
+    # The census the slot carried (app/census.py import_slot), after the map it names is back.
+    from app import census
+
+    if census.enabled() and isinstance(data.get("census"), dict):
+        with connect().closing() as conn:
+            census.import_slot(conn, data["census"])
     text = str(data.get("history_summaries") or "")
     history_summary_path().parent.mkdir(parents=True, exist_ok=True)
     history_summary_path().write_text(text, encoding="utf-8")
@@ -15487,6 +15505,10 @@ def rewind_last_turn(snapshot_id: int | None = None) -> dict[str, Any]:
             history_summary_path().write_text(str(snapshot.get("history_summaries") or ""), encoding="utf-8")
         else:
             _restore_world(snapshot)
+        # The census's tile rolls of the days the rewound turns crossed (AI_RPG_CENSUS=on only).
+        from app import census
+
+        census.on_rewind(conn)
         # The world marker is not rewound; town_position is (docs/TownGrid.md 9).
         try:
             from app.town_moves import reconcile_marker
