@@ -81,6 +81,7 @@ for _name in sorted(getattr(sys, "stdlib_module_names", ())):
 
 datas = [
     (str(ROOT / "app" / "comfy_workflows"), "app/comfy_workflows"),
+    (str(ROOT / "app" / "names"), "app/names"),
 ]
 datas += _shared_datas
 binaries = []
