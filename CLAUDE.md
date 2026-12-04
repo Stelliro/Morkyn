@@ -194,8 +194,12 @@ belong to, with the date).
   out a crowd is low level enguagement"; a crowd is real people, with numbered blank slates ("crowd npc 1,
   crowd npc 2") where more are needed. Street meetings "factor in affinity ... an avoidance factor". A body
   "should not stay in cities and should disappear after a couple of in game months", but the death stays
-  reachable at its place ("for instance: ressurection"). Open: whether the model may name a person at first
-  meeting ("maybe let the llm name them on first meet and have a check"), then locked.
+  reachable at its place ("for instance: ressurection").
+  Same day, later: the engine names everyone ("the engine, we should write and download large name
+  registries for different time periods and different themes"). "try writing everyone at world creation."
+  Render distance is "what the llm can reference"; the whole world still runs out of sight, and "not an
+  event queue ... generalized tile events through rng": each tile rolls its births and deaths a day from
+  its population, "density and danger", and a birth or death is one person made or picked.
 - **Energy in a fight is adrenaline** (2026-12-05): "faster at the start, but slower as time goes on,
   think about adrenaline, and then eventually as the player gets more experienced and stats go up, the
   player can become more calm in a fight, which means lower adrenaline, longer times fighting with less
