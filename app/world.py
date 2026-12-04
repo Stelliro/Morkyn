@@ -167,6 +167,9 @@ SLOT_EXCLUDED_TABLES = {
     "cast_tiles": "census, carried as a diff",
     "cast_history": "census, carried as a diff",
     "cast_meta": "census, carried as a diff",
+    # Identity writes the census lock put back (app/db.py npcs_identity_lock), read
+    # into the turn's ledger and emptied by census_play.refusals_to_ledger.
+    "npc_identity_refusals": "per-turn refusal log, emptied each turn",
 }
 # Slots written before a table joined the export do not name it. Loading one
 # must not wipe rows that slot never stored. An empty list still replaces:
@@ -2257,6 +2260,28 @@ def create_shell_npc(
     """
     presence = presence if presence in {"nameless", "background", "event_worthy"} else "nameless"
     sex = sex if sex in {"female", "male"} else ""
+    # Where the census made the people (AI_RPG_CENSUS=on; app/census_play.py), a
+    # figure the prose or an encounter brings is someone the engine made: bound
+    # to a census person here, numbered as an outsider, or not filed ({}).
+    from app import census as _census_switch
+
+    if _census_switch.enabled() and location_id:
+        from app import census_play
+
+        if not census_play.minting():
+            generic_roles = {"passerby", "bystander", "local", ""}
+            answer = census_play.bind_figure(
+                conn, int(location_id), role="" if str(role or "").strip().lower() in generic_roles else str(role),
+                kind=str(kind or ""), sex=sex, name=str(name or ""), source="shell",
+            )
+            if answer is not None:
+                if answer.get("bound"):
+                    bound = conn.execute("SELECT * FROM npcs WHERE id = ?", (int(answer["bound"]),)).fetchone()
+                    return row_to_dict(bound) if bound else {}
+                if answer.get("outsider"):
+                    kind, name = census_play.outsider_kind(str(answer["outsider"])), ""
+                else:
+                    return {}
     wanted = str(name or "").strip()
     if wanted and (
         not is_plausible_person_name(wanted)
@@ -5273,10 +5298,25 @@ def get_state(include_hidden: bool = False) -> dict[str, Any]:
                     stamp_duty(duty_conn, [npc for npc in npcs if npc.get("location_id") == current_location["id"]])
             except Exception:
                 pass
+        census_extras: dict[str, Any] = {}
+        if current_location:
+            # The census people here (AI_RPG_CENSUS=on; app/census_play.py): what each is
+            # doing, whose name the player has not heard, and the count of the rest.
+            from app import census as _census
+
+            if _census.enabled():
+                try:
+                    from app import census_play
+
+                    census_play.stamp_context(conn, census_extras, npcs, location_id=int(current_location["id"]))
+                except Exception as exc:
+                    turn_ledger.note("census", "context_stamp_failed", error=f"{type(exc).__name__}: {exc}"[:200])
             # What can be walked into from right here, and whether it is open at this
             # hour. Without this the model has no way to know a shop exists, so it
             # invents one -- which is how an apothecary appeared in a hamlet.
             current_location = dict(current_location)
+            if census_extras:
+                current_location.update(census_extras)
             inside_id = int(current_location.get("parent_id") or 0)
             # The places this one stands in, nearest first (the narrator's
             # "player_is_in" line, #33): the context's place list is a slice.
@@ -7302,8 +7342,10 @@ def _save_snapshot(
     pre_rows: dict[str, list[dict[str, Any]]] | None = None,
 ) -> None:
     rows: dict[str, list[dict[str, Any]]] = {}
-    # Rows play_turn changed before this point go in first; _snapshot_row
-    # keeps the first copy of a row, so these win over the current values.
+    # People the census seated before this point (app/census_play.py) are new
+    # rows of this turn: the rewind drops every npcs row above the id they began at.
+    census_max = (pre_rows or {}).get("__census_max_npcs__")
+    pre_rows = {k: v for k, v in (pre_rows or {}).items() if k != "__census_max_npcs__"}
     for table, found in (pre_rows or {}).items():
         if isinstance(found, list):
             rows[table] = [dict(row) for row in found if isinstance(row, dict)]
@@ -7428,6 +7470,10 @@ def _save_snapshot(
         _snapshot_row(conn, "npcs", "code = ?", (target_code,), rows)
 
     max_ids = {table: _max_id(conn, table) for table in AUTOINC_TABLES}
+    if isinstance(census_max, list) and census_max and isinstance(census_max[0], dict):
+        for table, before in census_max[0].items():
+            if table in max_ids:
+                max_ids[table] = min(int(max_ids[table]), int(before or 0))
     snapshot = {
         "format": "ai-rpg-delta-v1",
         "turn": turn,
@@ -8169,6 +8215,20 @@ def bind_venue_keeper(conn, venue_id: int, exclude: Any = ()) -> int:
     existing = int(venues._field(row, "keeper_npc_id", 0) or 0)
     if existing and conn.execute("SELECT 1 FROM npcs WHERE id = ?", (existing,)).fetchone():
         return existing
+    # A plotted venue's keeper is the census keeper of its plot (AI_RPG_CENSUS=on;
+    # app/census_play.py), seated; a venue with no census plot keeps today's rule.
+    from app import census as _census_switch
+
+    if _census_switch.enabled():
+        from app import census_play
+
+        try:
+            census_keeper = census_play.venue_keeper(conn, int(venue_id))
+        except Exception as exc:
+            turn_ledger.note("census", "venue_keeper_failed", venue=int(venue_id), error=f"{type(exc).__name__}: {exc}"[:160])
+            census_keeper = None
+        if census_keeper is not None:
+            return int(census_keeper)
     skip = {int(x) for x in exclude or () if x}
     kind = str(row["kind"] or "")
     era = _world_era(conn)
@@ -9188,6 +9248,14 @@ def plan_npc_workplace(conn, npc_id: int) -> int:
     npc = conn.execute("SELECT * FROM npcs WHERE id = ?", (int(npc_id),)).fetchone()
     if npc is None:
         return 0
+    # A census person works where the census put them (app/census_play.py): their
+    # own plot, never one claimed by role.
+    if str(venues._field(npc, "cast_id", "") or ""):
+        from app import census_play
+
+        own = census_play.census_workplace(conn, npc)
+        if own is not None:
+            return int(own)
     current = int(venues._field(npc, "workplace_id", 0) or 0)
     if current and _location_row(conn, current) is not None:
         return current
@@ -15509,6 +15577,10 @@ def rewind_last_turn(snapshot_id: int | None = None) -> dict[str, Any]:
         from app import census
 
         census.on_rewind(conn)
+        # A census person whose row the rewind took away is unseated again (app/census_play.py).
+        from app import census_play
+
+        census_play.on_rewind(conn)
         # The world marker is not rewound; town_position is (docs/TownGrid.md 9).
         try:
             from app.town_moves import reconcile_marker
@@ -18154,6 +18226,83 @@ def _person_op_place(conn, loc_ref: Any, npc: dict[str, Any]) -> int:
     return found
 
 
+def _census_bind_proposal(
+    conn, npc: dict[str, Any], name: str, role: str, location_id: Any, attitude: str, rank: str,
+    stat_profile: dict[str, Any], skill_profile: dict[str, Any], trust_delta: int, known_fact: str,
+) -> int | None:
+    """A new person an op proposes, where the census made the people (AI_RPG_CENSUS=on; app/census_play.py).
+
+    None: the switch is off or the place is in no census tile (today's rules).
+    0: refused, nothing filed. Otherwise the row id of the census person bound
+    (or the numbered outsider made); the op's name, sex and trade are not
+    written, its attitude, trust, fact and stats are (stats clamped as for a
+    new row: no apex rank).
+    """
+    from app import census as _census_switch
+
+    if not _census_switch.enabled() or not location_id:
+        return None
+    from app import census_play
+
+    shown_as = str(npc.get("_figure_pronouns") or npc.get("pronouns") or "").lower()
+    sex = {"he": "male", "she": "female"}.get(shown_as, "")
+    asked_role = str(npc.get("role") or "")
+    if asked_role.strip().lower() in _PLACEHOLDER_ROLES:
+        asked_role = ""
+    try:
+        answer = census_play.bind_figure(conn, int(location_id), role=asked_role, sex=sex, name=name,
+                                         attitude=attitude, source="npc_op")
+    except Exception as exc:
+        turn_ledger.note("census", "bind_failed", name=name, error=f"{type(exc).__name__}: {exc}"[:160])
+        return None
+    if answer is None:
+        return None
+    if answer.get("refused"):
+        return 0
+    if answer.get("outsider"):
+        from app import unnamed
+
+        with census_play.minting_outsider():
+            shell = unnamed.mint(conn, int(location_id), census_play.outsider_kind(str(answer["outsider"])),
+                                 attitude=attitude if attitude.strip().lower() != "neutral" else "",
+                                 role=asked_role)
+        if not shell:
+            return 0
+        row_id = int(shell["id"])
+    else:
+        row_id = int(answer["bound"])
+    row = conn.execute("SELECT * FROM npcs WHERE id = ?", (row_id,)).fetchone()
+    if row is None:
+        return 0
+    npc["name"], npc["code"], npc["role"] = str(row["name"] or ""), str(row["code"] or ""), str(row["role"] or "")
+    facts = _json(row["known_facts"] or "[]", [])
+    if known_fact and known_fact not in facts:
+        facts.append(known_fact[:350])
+    fresh = str(row["stat_profile"] or "{}") in {"", "{}"}
+    rank_given = str(rank or "").upper()
+    if rank_given in {"S", "SS", "SSS"}:
+        rank_given = "C"
+    conn.execute(
+        """
+        UPDATE npcs SET attitude = COALESCE(NULLIF(?, ''), attitude), trust = ?, known_facts = ?,
+            stat_profile = CASE WHEN ? THEN COALESCE(NULLIF(?, '{}'), stat_profile) ELSE stat_profile END,
+            skill_profile = CASE WHEN ? THEN COALESCE(NULLIF(?, '{}'), skill_profile) ELSE skill_profile END,
+            rank = CASE WHEN ? AND ? != '' THEN ? ELSE rank END
+        WHERE id = ?
+        """,
+        (
+            attitude if attitude.strip().lower() not in {"", "neutral"} else "",
+            clamp(int(row["trust"] or 0) + int(trust_delta or 0), -100, 100),
+            json.dumps(facts),
+            1 if fresh else 0, json.dumps(stat_profile or {}, ensure_ascii=True),
+            1 if fresh else 0, json.dumps(skill_profile or {}, ensure_ascii=True),
+            1 if fresh else 0, rank_given, rank_given,
+            row_id,
+        ),
+    )
+    return row_id
+
+
 def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
     if not isinstance(npc, dict):
         return None
@@ -18591,6 +18740,13 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
         )
         return int(existing["id"])
 
+    # The model does not create people where the census made them (AI_RPG_CENSUS=on;
+    # app/census_play.py, docs/PremadePeople.md 4.5): the proposal is bound to
+    # someone the engine made, an outsider is numbered, or nothing is filed.
+    census_bound = _census_bind_proposal(conn, npc, name, role, location_id, attitude, rank, stat_profile,
+                                         skill_profile, trust_delta, known_fact)
+    if census_bound is not None:
+        return census_bound or None
     new_code = _next_alpha_code(conn, "npcs")
     if npc.pop("_recoded", False):
         npc["code"] = new_code  # the turn's entry must not keep pointing at someone else
@@ -35476,6 +35632,22 @@ def play_turn(
     action_spend_pack: dict[str, Any] | None = None
     # Rows this function changes before apply_turn takes the rewind snapshot.
     pre_snapshot_rows: dict[str, list[dict[str, Any]]] = {}
+    # The census in play (AI_RPG_CENSUS=on; app/census_play.py, docs/PremadePeople.md
+    # 4.4): the people at the player's place now are seated from the census before
+    # anything reads the place, so the narrator is handed them like anyone on record.
+    from app import census as _census_switch
+
+    census_on = _census_switch.enabled()
+    if census_on and input_kind in {"player", "continue"}:
+        try:
+            from app import census_play
+
+            with connect().closing() as c_seat:
+                seated_now = census_play.seat_turn(c_seat, pre_rows=pre_snapshot_rows)
+            if seated_now:
+                context = get_state(include_hidden=True)
+        except Exception as exc:
+            turn_ledger.note("census", "seating_crashed", error=f"{type(exc).__name__}: {exc}"[:200])
     # Who this line is said to (playtest #6/#7). Decided here, once, by the
     # engine; the draft, verify, paragraph and consolidation passes all read
     # context["conversation_turn"], and apply_turn moves the target after.
@@ -36813,6 +36985,16 @@ def play_turn(
     # (resolve_turn_bands, full7 fighting T21).
     if isinstance(result, dict) and ability_use_pack and ability_use_pack.get("ok") and not ability_use_pack.get("blocked"):
         result["_ability_cast"] = str(ability_use_pack.get("ability") or True)
+    # A name the narrator wrote for nobody here (AI_RPG_CENSUS=on; app/name_repair.py,
+    # docs/PremadePeople.md 6.1): found by lookup, one pick asked, that sentence
+    # filled in with the person's name or cut.
+    if census_on and input_kind == "player" and not used_fallback and isinstance(result, dict):
+        try:
+            from app import name_repair
+
+            name_repair.repair_turn(result, actual_player_input, prompt_context)
+        except Exception as exc:
+            turn_ledger.note("name_repair", "crashed", error=f"{type(exc).__name__}: {exc}"[:200])
     # Where the prose leaves the player, asked and checked on every player turn
     # (#46, #76; app/where_ended.py). Asked here, outside apply_turn's write
     # block; apply_turn acts on a confirmed answer after the movement rules.
@@ -36837,6 +37019,20 @@ def play_turn(
         input_kind=input_kind,
         prompt_context=prompt_context,
     )
+    # The census after the turn (app/census_play.py): who the player is with stays,
+    # names told are known, a move seats the new place, and one ledger note.
+    if census_on and input_kind in {"player", "continue"}:
+        try:
+            from app import census_play
+
+            with connect().closing() as c_after:
+                census_play.after_turn(
+                    c_after, player_input=actual_player_input, narration=_narration_text_of(result)
+                    if isinstance(result, dict) else "", result=result if isinstance(result, dict) else None,
+                    turn=_turn_value(c_after),
+                )
+        except Exception as exc:
+            turn_ledger.note("census", "after_turn_crashed", error=f"{type(exc).__name__}: {exc}"[:200])
     # People this turn created did not exist when the pin above ran, so their
     # first scene never pinned them (7B run 7: Oriel was "his voice" on T1 and
     # "she" from T2). Pin them from the prose that shipped.

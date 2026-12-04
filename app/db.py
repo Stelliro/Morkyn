@@ -1050,6 +1050,9 @@ def _migrate_columns(conn: sqlite3.Connection) -> None:
         # docs/Clerk.md). NULL until the first time they are asked to pay: the
         # clerk then rolls one from the role's band (seeded) and stores it.
         ("purse_units", "INTEGER"),
+        # The census person this row is (app/census_play.py, docs/PremadePeople.md 4.2):
+        # their id in `cast`; '' = a person the census did not make. Set once, when seated.
+        ("cast_id", "TEXT NOT NULL DEFAULT ''"),
     ):
         if column not in npc_columns:
             conn.execute(f"ALTER TABLE npcs ADD COLUMN {column} {definition}")
@@ -1066,6 +1069,44 @@ def _migrate_columns(conn: sqlite3.Connection) -> None:
             # A save from before the 0/1 state: its dead are the rows with a death turn.
             if column == "dead":
                 conn.execute("UPDATE npcs SET dead = 1 WHERE died_turn > 0")
+    # A census person's identity is locked at the writer (docs/PremadePeople.md 4.2,
+    # app/census_play.py): for a row with a cast_id, a write that changes the name,
+    # pronouns, role or workplace plot is put back and recorded here, whichever code
+    # path issued it; census_play.refusals_to_ledger turns each into a ledger note.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS npc_identity_refusals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            npc_id INTEGER NOT NULL,
+            cast_id TEXT NOT NULL,
+            field TEXT NOT NULL,
+            kept TEXT NOT NULL DEFAULT '',
+            given TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS npcs_identity_lock
+        AFTER UPDATE OF name, pronouns, role, workplace_plot ON npcs
+        WHEN OLD.cast_id != '' AND NEW.cast_id = OLD.cast_id AND (
+            NEW.name IS NOT OLD.name OR NEW.pronouns IS NOT OLD.pronouns
+            OR NEW.role IS NOT OLD.role OR NEW.workplace_plot IS NOT OLD.workplace_plot)
+        BEGIN
+            INSERT INTO npc_identity_refusals (npc_id, cast_id, field, kept, given)
+                SELECT OLD.id, OLD.cast_id, 'name', OLD.name, NEW.name WHERE NEW.name IS NOT OLD.name;
+            INSERT INTO npc_identity_refusals (npc_id, cast_id, field, kept, given)
+                SELECT OLD.id, OLD.cast_id, 'pronouns', OLD.pronouns, NEW.pronouns WHERE NEW.pronouns IS NOT OLD.pronouns;
+            INSERT INTO npc_identity_refusals (npc_id, cast_id, field, kept, given)
+                SELECT OLD.id, OLD.cast_id, 'role', OLD.role, NEW.role WHERE NEW.role IS NOT OLD.role;
+            INSERT INTO npc_identity_refusals (npc_id, cast_id, field, kept, given)
+                SELECT OLD.id, OLD.cast_id, 'workplace_plot', OLD.workplace_plot, NEW.workplace_plot
+                WHERE NEW.workplace_plot IS NOT OLD.workplace_plot;
+            UPDATE npcs SET name = OLD.name, pronouns = OLD.pronouns, role = OLD.role,
+                workplace_plot = OLD.workplace_plot WHERE id = OLD.id;
+        END
+        """
+    )
 
     player_columns = table_columns["player"]
     if "karma" not in player_columns:

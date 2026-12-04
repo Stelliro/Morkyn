@@ -912,9 +912,19 @@ def _place_view(context: dict[str, Any]) -> dict[str, Any] | None:
         # Told the player's name on screen (playtest #78); absent means not told.
         if int(npc.get("knows_player_name") or 0):
             entry["knows_your_name"] = True
+        # The census people here (AI_RPG_CENSUS=on, app/census_play.py): what they
+        # are doing, where someone crossing the street is heading, and false when
+        # the player has not heard their name. Absent for everyone else.
+        for key in ("doing", "passing", "name_known"):
+            if key in npc:
+                entry[key] = npc[key]
         people.append(entry)
     if people:
         place["people"] = people
+    # The census people here not handed one by one: a count by trade.
+    others = str(current.get("others_here") or source.get("others_here") or "").strip()
+    if others:
+        place["others_here"] = others
     # The dead leave a body (app/interpreter.hold_context, 2026-10-24): here, not someone here.
     bodies = [
         {"name": str(b.get("name") or ""), "code": str(b.get("code") or ""), "body": str(b.get("body") or "lies")}

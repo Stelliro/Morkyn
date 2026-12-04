@@ -109,7 +109,9 @@ def pencil_in(conn, max_id_before: int, turn: int) -> list[int]:
     """Mark everyone made this turn (id above ``max_id_before``) as a sketch of ``turn``."""
     try:
         rows = conn.execute(
-            "SELECT id, name FROM npcs WHERE id > ? AND COALESCE(sketch_turn, 0) = 0", (int(max_id_before),)
+            # A census person (cast_id, app/census_play.py) is made by the engine, never a sketch.
+            "SELECT id, name FROM npcs WHERE id > ? AND COALESCE(sketch_turn, 0) = 0 AND COALESCE(cast_id, '') = ''",
+            (int(max_id_before),)
         ).fetchall()
     except Exception:
         return []
