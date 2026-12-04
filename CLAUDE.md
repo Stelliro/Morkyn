@@ -188,6 +188,14 @@ belong to, with the date).
   and where they dont"). A new figure in the prose is drawn from the people already in or around that
   building, not from a shop not yet identified. Stats are still made by the model with the engine. New
   apprentices come with time. NPC-to-NPC relationships are a later job (docs/TODO_NEXT.md p1).
+  Stell (2026-12-05, notes in docs/PremadePeople.md): no longer held, "we work on the top two on the todo
+  list first" and "do all five" slices. "every house should be filled ... i'd love to give it a try", made
+  "on world creation" (measured: 219,000 to 380,000 people a world, 13 to 26 s). No faceless crowd: "pointing
+  out a crowd is low level enguagement"; a crowd is real people, with numbered blank slates ("crowd npc 1,
+  crowd npc 2") where more are needed. Street meetings "factor in affinity ... an avoidance factor". A body
+  "should not stay in cities and should disappear after a couple of in game months", but the death stays
+  reachable at its place ("for instance: ressurection"). Open: whether the model may name a person at first
+  meeting ("maybe let the llm name them on first meet and have a check"), then locked.
 - **Energy in a fight is adrenaline** (2026-12-05): "faster at the start, but slower as time goes on,
   think about adrenaline, and then eventually as the player gets more experienced and stats go up, the
   player can become more calm in a fight, which means lower adrenaline, longer times fighting with less

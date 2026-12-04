@@ -1,6 +1,6 @@
 # People made before the game (design, 2026-12-05)
 
-Status: design for Stell to check. Nothing is built. Todo id p0 (docs/TODO_NEXT.md).
+Status: Stell's notes of 2026-12-05 are folded in (marked "Stell:"). Slice A (app/cast.py) is built, not wired. Todo id p0 (docs/TODO_NEXT.md).
 
 Stell: "should we make all npcs before the game starts? that way its literally impossible for the
 llm to change someones gender because the llm can never create an npc ... the llm can never
@@ -9,8 +9,14 @@ routes and all, how long it takes them to do things, what time they will likely 
 
 ## 1. The rule
 
-The engine makes every person. The model never creates, renames, re-genders or re-employs one.
+The engine makes every person. The model never creates, re-genders or re-employs one.
 The model picks who is in a scene from a list the engine hands it, and writes what they say and do.
+
+Names. Stell: "this one is a bit difficult to agree on, maybe let the llm name them on first meet and
+have a check for first meet, this way the 'never renames' stays true". Open, see section 6: the
+engine's generator already gives everyone a name; the other way is that a person has no name until
+first met, the model proposes one then, a check accepts it (not already used in this town, fits the
+world's naming, a name and not a thing), and from then on it is locked. Either way nobody is renamed.
 
 ## 2. Why it is worth it
 
@@ -34,20 +40,32 @@ round patched the matching of prose to rows. With no free-text people there is n
 
 ### 4.1 Who is made, and when
 
-A town can hold 80,000 people, so not every head gets a row. Three tiers:
+Stell: "every house should be filled, though im not sure if its possible, im not sure what the cost
+would be, i'd love to give it a try", and on when: "i think we should do it on world creation".
 
-1. **The cast**: every shop, inn, temple, guard post and guild plot gets its keeper and staff
-   (1 to 4 by kind); every house plot near a street the player can reach gets a household (1 to 4).
-   Each has a name, sex and pronouns, age band, trade, workplace plot, home plot, and traits.
-2. **The crowd**: everyone else. Never rows. The narrator may describe a crowd; nobody in it can be
-   spoken to by name. Speaking to "a woman in the crowd" makes the engine draw a cast member who
-   could be on that street at that hour.
-3. **Outsiders**: travellers, bandits, creatures. The engine spawns them from the road, the region
-   and the hour (as app/unnamed.py numbers them today). Still never the model.
+Measured 2026-12-05 with app/cast.py on three generated worlds: 41 to 50 settlements, 120 to 201
+town cells, **219,000 to 380,000 people**, 13 to 26 seconds to generate, about 360 bytes a person
+(roughly 80 to 140 MB if all are stored). So it is possible. What it must not do is put 300,000 rows
+in `npcs`, the table every turn reads and matches against.
 
-A person is a pure function of the seed and their plot, the way plots are. So they "exist" from
-the first turn; their row is written when the player's town cell is first entered (the start town
-at setup). That keeps the save small and the rule true.
+So two stores:
+
+1. **The census**: everyone in every house and shop of the world, made at world creation into a
+   table of their own (`cast`): id, name, sex, pronouns, age band, trade, workplace, home, traits.
+   Read by place and hour, never scanned whole.
+2. **The met**: a person moves into `npcs` (with stats, attitude, memory) the first time the player
+   meets them. Their identity is copied from the census and locked.
+
+There is no faceless crowd. Stell: "the point of the game is supposed to feel like the player is in
+another world ... pointing out a crowd is low level enguagement ... if the player is to cause harm
+upon these crowds ... they will be getting attacked by 'crowd' ... will both break the immersion".
+A crowd is the census people whose day puts them on that street at that hour, so anyone in it can
+be spoken to, robbed or fought as a real person with a home and a trade. Where the census has too
+few (a road, a fair, a camp) the engine adds numbered throwaways ("we can always make a bunch of
+blank slates, crowd npc 1, crowd npc 2"), the way app/unnamed.py numbers Raider 1 and Ghoul 2.
+
+**Outsiders**: travellers, bandits, creatures. The engine spawns them from the road, the region
+and the hour. Still never the model.
 
 ### 4.2 Identity is locked
 
@@ -64,7 +82,9 @@ is: in a plot, or on a street between two plots. Nothing is simulated in the bac
 position is computed from the clock when asked.
 
 A meeting on the street is a roll when the player's walk crosses a person's path in the same
-minutes. The narrator is told who it is and where they are heading.
+minutes. The narrator is told who it is and where they are heading. Stell: "we should factor in
+affinity, if high, higher chance, if low, lower chance. an avoidance factor": someone who likes the
+player is more likely to cross their path, someone who dislikes them steers away.
 
 ### 4.4 What the narrator is given
 
@@ -87,25 +107,50 @@ row is replaced by the bound person's name, or the sentence is cut (noted in the
 
 ### 4.6 Time
 
-Apprentices arrive and finish on the calendar. People age, die (a body stays), and shops change
-hands by engine events. NPC-to-NPC relationships are todo p1, after this.
+Apprentices arrive and finish on the calendar. People age and die, and shops change hands by engine
+events. A body stays where the person died; in a city it is gone after a couple of in-game months.
+Stell: "the ability to go back to the location that someone had died and select them to interact
+with should stay (for instance: ressurection)": the death is kept as a record at that place after
+the body is gone. NPC-to-NPC relationships are todo p1, after this.
 
 ## 5. Build order
 
 | Slice | What | Seen by the player |
 |---|---|---|
-| A | Generator: cast for a town cell from seed and plots; rows written on entry; identity locked at the writer | Shopkeepers exist before you walk in |
+| A | Generator: cast for a town cell from seed and plots (built: app/cast.py). Then the census table filled at world creation; identity locked at the writer | Everyone exists before you walk in |
 | B | Whereabouts from the clock: day plans, "who is here now", street meetings | People are where their day puts them |
 | C | Narrator context (4.4) and slot binding (4.5); NPC_NEW from the model refused | No invented people |
-| D | Remove the prose-to-person matching the fix rounds added, where the roster replaces it | Nothing; less code |
+| D | Remove the code that guesses people from the story's words (see below), where the census replaces it | Nothing; less code |
 | E | Outsiders by engine spawn; apprentices and time | Travellers and change over time |
 
-Each slice gets unit tests, then a staged 8B run. Old saves keep the people they have; the cast
-is generated around them and a met person is bound to a cast seat where one fits.
+Stell: "do all five". Each slice gets unit tests, then a staged 8B run. Old saves keep the people
+they have; the census is generated around them and a met person is bound to a census seat where one
+fits.
 
-## 6. For Stell to decide
+Slice D in plain words: today the model writes "a baker named Tom wipes his hands" and the engine
+has to work out from those words whether Tom is new, or the baker it already has, or not a person
+at all. Most person faults of runs 7 to 11 are that guess going wrong, and each fix round added
+more guessing rules. Once the engine hands the model the people, those rules have nothing left to
+do and are taken out.
 
-1. **Three tiers** (cast, crowd, outsiders): right, or should every house on the map be filled?
-2. **Rows on entry to a town cell**, not all at world creation: fine?
-3. **A name the model invents is replaced or cut**: right, or should the turn be re-asked once?
-4. **Start small**: slice A and B for the start town only, test, then the rest?
+## 6. Decided, and still open
+
+Decided by Stell (2026-12-05): every house filled; made at world creation; no faceless crowd;
+affinity moves the chance of a street meeting; city bodies go after a couple of months but the
+death stays reachable; all five slices.
+
+Open:
+
+1. **Who names a person.** (a) The engine, from the world's name lists, at world creation: nothing
+   for the model to get wrong, and a letter or a rumour can name someone the player has not met.
+   (b) The model at first meeting, checked, then locked (Stell's idea): names with more colour, but
+   the person is nameless until met and the 8B's odd or repeated names come back through the check.
+   Recommended: (a), with (b) allowed for outsiders, who have no census entry.
+2. **A name in the story that belongs to nobody.** Say the engine handed the model the baker, Tom,
+   and the model writes "Old Garrick the baker". Three ways: swap "Old Garrick" for "Tom" in the
+   text; cut that sentence; or ask the model to write the turn again once (30 to 80 s on the 8B,
+   and it often returns the same thing). Recommended: swap when it is clear which person was meant,
+   cut when it is not, never re-ask.
+3. **Two stores** (census table for everyone, `npcs` for the met): fine?
+4. **Small name lists.** Six cultures have about 30 given names a sex, so dense towns run out and
+   fall back to "Ivan of Mill Street". The lists need to grow before those worlds read well.
