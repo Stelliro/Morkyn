@@ -152,6 +152,29 @@ belong to, with the date).
 
 ## Design decisions
 
+- **Relationship changes are rolled, remembered per act, and wear with repeats** (2026-12-05). The
+  kind-act numbers (+3 kind words, +6 help, +5 gift, -3 rude) "should use those as a base and roll with
+  charisma, the outcome should be remembered, if the action is the same or very similar as previously
+  attempted, outcome should be less". The first gift of a kind sets that item's base for that person,
+  stored on the NPC, in Stell's form: "item-gift: @Ipenut_butter = reject -high -14d7h12m (only needs to
+  be refreshed the next time the player interacts with the npc) -x2", meaning rejected with high emotion,
+  given twice before, last tried 14 days 7 hours 12 minutes ago.
+  - A reject makes the next charisma roll for that gift much harder ("they 'hate' penut butter").
+  - An accept also raises the bar each time ("it should get harder and harder to hit"); a very high
+    accept lowers it a little first, then it climbs slowly.
+  - The same gift twice in one day (the span may vary) is rolled at the plain accept bar.
+  - Time brings the bar back toward the base check: "the more time that passes, the closer the bar gets
+    to the base skillcheck ... you can detemine this freely, possibly based on afinity".
+  - "a failed skill check shouldnt always give negative afinity based on the npcs kindness".
+  Not built yet (docs/TODO_NEXT.md p11).
+- **People have traits that shape how they speak; some are a facade** (2026-12-05): "some people should
+  have a evil kindness trait and we should add similar and differering traits to alter how the llm should
+  apprach and talk to the player ... the evil kindness is the like a facade, not visible through
+  interaction but rather actions or rolling an intelligence check". Not built yet (p12).
+- **Work order** (2026-12-05): pre-made people is first on the todo list but held ("hold off"); the
+  staged play / fix loop is second; "both high priority". In play loops "opus should do the re-write as
+  a sub agent" and Sonnet plays.
+
 - **Everyone is made before the game starts; the model never creates a person** (2026-12-05, proposed by
   Stell as a question, recommended by Claude, to confirm before building): "should we make all npcs
   before the game starts? that way its literally impossible for the llm to change someones gender because
