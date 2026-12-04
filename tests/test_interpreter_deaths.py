@@ -790,5 +790,53 @@ class TestTheEngineHoldsTheRecord(unittest.TestCase):
         self.assertEqual(out[0]["reason"], "no such person")
 
 
+class TestTheEngineHoldsADestroyedPlace(unittest.TestCase):
+    """cc87dd29 T5 end to end: the clinic the prose burns is a fact the engine holds (#154, #157c).
+
+    Ported from the old status-facts work (ac9552a): played through apply_turn,
+    the place row is written destroyed, the next turn is told so through
+    facts_to_keep, a second destruction is refused, and a rewind stands it again.
+    """
+
+    def setUp(self):
+        _fresh_world()
+        with db.connect().closing() as conn:
+            self.code = "L90"
+            conn.execute("INSERT INTO locations (code, name) VALUES (?, ?)", (self.code, "Ashfen Clinic"))
+            conn.commit()
+        self.burned = (
+            f"You storm into the Ashfen Clinic [[{self.code}]]. Smoke billows from the ruins of the Ashfen Clinic "
+            f"[[{self.code}]], now reduced to smoldering rubble. The acrid smell of charred wood fills the night. "
+        ) * 3
+
+    def _destroyed_turn(self) -> int:
+        with db.connect().closing() as conn:
+            return int(conn.execute("SELECT destroyed_turn FROM locations WHERE code = ?", (self.code,)).fetchone()["destroyed_turn"])
+
+    def test_t5_burned_clinic_recorded_told_next_turn_and_rewound(self):
+        _play(_turn("The yard is quiet. " * 20), "I look around")
+        _play(_turn(self.burned, pending=True), "i burn the clinic down", FakeModel(destroyed={"Ashfen Clinic"}))
+        turn = self._destroyed_turn()
+        self.assertGreater(turn, 0)
+        context = world.build_prompt_context(world.get_state(), "i look at the clinic")
+        self.assertIn(f"Ashfen Clinic [[{self.code}]] was destroyed in turn {turn}.", facts_to_keep(context))
+        world.rewind_last_turn()
+        self.assertEqual(self._destroyed_turn(), 0)
+
+    def test_a_place_the_check_finds_still_standing_is_not_recorded(self):
+        _play(_turn(self.burned, pending=True), "i burn the clinic down",
+              FakeModel(destroyed={"Ashfen Clinic"}, still_standing={"Ashfen Clinic"}))
+        self.assertEqual(self._destroyed_turn(), 0)
+
+    def test_a_second_destruction_is_refused(self):
+        _play(_turn(self.burned, pending=True), "i burn the clinic down", FakeModel(destroyed={"Ashfen Clinic"}))
+        first = self._destroyed_turn()
+        with db.connect().closing() as conn:
+            out = I.apply_events(conn, first + 5, [I._event("destroyed", "place", {"code": self.code, "name": "Ashfen Clinic"}, "again")])
+        self.assertEqual(out[0]["status"], "refused")
+        self.assertEqual(out[0]["reason"], "already destroyed")
+        self.assertEqual(self._destroyed_turn(), first)
+
+
 if __name__ == "__main__":
     unittest.main()
