@@ -31358,6 +31358,15 @@ def apply_turn(
                 # The clerk's settled and refused forms (stage 3): the engine's line goes in where
                 # the draft leaves one out or says otherwise (app/clerk_line.py, beside show_attacks).
                 records["clerk"] = result.get("_clerk") if isinstance(result.get("_clerk"), dict) else None
+                # Who the scene has here: someone the player's line names is asked whether they died
+                # when the prose leaves them unnamed (#154, interpreter.line_people), unless away.
+                from app.interpreter import scene_codes
+
+                records["present"] = scene_codes(
+                    (prompt_context or {}).get("conversation_turn") if isinstance(prompt_context, dict) else None,
+                    result.get("scene_cast"),
+                    (prompt_context or {}).get("current_location") if isinstance(prompt_context, dict) else None,
+                )
                 result = _run_interpreter(
                     result,
                     player_input if input_kind == "player" else "",
@@ -34577,7 +34586,13 @@ def _attack_check_for_line(
             error=report.get("error") or "",
             seconds=report.get("seconds"),
             people=report.get("people") or [],
+            # The pronoun read by the pinned pronouns (attack_intent.pronoun_owner): the line the asks saw.
+            named_lines=report.get("named_lines") or [],
+            pronoun_pin=report.get("pronoun_pin") or "",
         )
+    if report.get("dead_could_be_meant"):
+        # "i kick his corpse" with a dead man here: the pronoun is no blow at the one living person.
+        turn_ledger.note("check", "attack_pronoun_dead_could_be_meant", code=report.get("dead_could_be_meant"))
     return check
 
 
@@ -35122,6 +35137,159 @@ def _dead_talk_outcome(
     return outcome
 
 
+# Tests set ABSENT_ASK_OVERRIDE[0] to a scripted ask; the game leaves it None.
+ABSENT_ASK_OVERRIDE: list[Any] = [None]
+# The conversation rules where the line itself picked who it is said to (app/conversation.resolve).
+_LINE_PICKED_RULES = frozenset({"tag", "name", "chosen", "group"})
+
+
+def _absent_target_outcome(
+    context: dict[str, Any],
+    model_input: str,
+    *,
+    usage: list[dict[str, Any]] | None = None,
+    trace: list[dict[str, Any]] | None = None,
+    ask: Any = None,
+) -> dict[str, Any] | None:
+    """The engine's answer when the player's line talks to or attacks someone the records place elsewhere, or None.
+
+    #164 generalised (integ-r4 T3/T4/T6, live): the player outside, Dr.
+    Vasilis in the clinic. 'i shoot Dr. Vasilis' became a shooting test with
+    someone else at an airfield; 'i walk up to Dr. Vasilis ... and i rip him
+    in half' rolled nothing and the prose killed 'the doctor'; 'i say hi to
+    Dr. Vasilis' rolled persuasion against Tessa, the one person outside. Like
+    talk to the dead, the engine answers the act before the prose, through
+    act_outcome: 'Vasilis [[B]] is not here.', and nothing is rolled at them.
+    Candidates and asks are interpreter.absent_target's: the records, a blow
+    the engine's grammar reads at them (attack_intent.absent_named, no ask),
+    then the measured talk ask and attack pair. Left alone: someone the scene
+    has present, a line that goes somewhere this turn or reaches into their
+    place (the movement and the prose decide), a call to them (conversation
+    rule "called", #31: the prose may walk them in), and talk the line itself
+    aims at someone here (talk about them, not to them).
+    """
+    own = re.split(r"\n\s*\n", _player_line(model_input), maxsplit=1)[0].strip()
+    if not own:
+        return None
+    from app import attack_intent, interpreter
+
+    present = interpreter.scene_codes(context.get("conversation_turn"), None, context.get("current_location"))
+    with connect().closing() as conn:
+        records = interpreter.load_records(conn)
+        match = interpreter.Matcher(records.get("people"), records.get("places"))
+        named = [
+            row for row in match.named(interpreter.line_text(own), [r for r in match.people if not interpreter.is_dead(r)],
+                                       records.get("player_names"))
+            if interpreter.away(row, records, present)
+        ]
+        if not named:
+            return None
+        named_codes = {str(r.get("code") or "").upper() for r in named}
+        skip: set[str] = set()
+        contract = context.get("movement_contract") if isinstance(context.get("movement_contract"), dict) else {}
+        primary, secondary = _turn_intent(own)
+        if (
+            venue_move_intent(own) or _goes_to_a_place_word(own) or travel_intent(own) or contract.get("travel_intent")
+            or primary == "travel" or "travel" in secondary
+        ):
+            # The line goes somewhere this turn (in, out, to a place, up to someone): the walk may
+            # bring them together, and the movement rules decide where it ends ('i enter the clinic
+            # and shoot Dr. Vasilis', 'i walk over to Dr. Vasilis and say hi').
+            skip = set(named_codes)
+        else:
+            # A line that reaches into their place (its name, or "inside"):
+            # 'i knock on the clinic door and ask Dr. Vasilis for help'.
+            skip = {str(r.get("code") or "").upper() for r in named if interpreter.reaches_their_place(own, r, records)}
+            try:
+                rows = conn.execute("SELECT id, code, name, parent_id, kind FROM locations ORDER BY id").fetchall()
+                here = conn.execute(
+                    "SELECT COALESCE(l.name, '') AS name FROM player p LEFT JOIN locations l ON l.id = p.current_location_id "
+                    "WHERE p.id = 1"
+                ).fetchone()
+                dest = _movement_destination_from_input(rows, own, str((here["name"] if here else "") or ""))
+            except Exception:
+                dest = None
+            if dest is not None:
+                # The movement readers found a place the line goes to: a going too.
+                skip = set(named_codes)
+    if skip:
+        turn_ledger.note("check", "absent_goes_there", codes=sorted(skip))
+    try:
+        from app.skill_checks import infer_check_from_action
+
+        inferred = infer_check_from_action(model_input, context)
+    except Exception:
+        inferred = None
+    reads = [inferred, (inferred or {}).get("also_check") if isinstance(inferred, dict) else None]
+    talk = any(isinstance(item, dict) and item.get("social") for item in reads)
+    # The conversation engine read the line first. When the line itself picked someone here to talk
+    # to, it is talk about the absent one ('i ask Tessa about Dr. Vasilis'), not to them.
+    conv = context.get("conversation_turn") if isinstance(context.get("conversation_turn"), dict) else {}
+    addressed = [str(c or "").upper() for c in conv.get("addressed") or [] if str(c or "").strip()]
+    if talk and conv.get("rule") in _LINE_PICKED_RULES and any(c not in named_codes for c in addressed):
+        talk = False
+    called = {str(c or "").upper() for c in conv.get("called") or []} & named_codes
+    if called:
+        turn_ledger.note("check", "absent_called", codes=sorted(called))
+        skip |= called
+    # A blow the engine's own grammar reads at the absent person (attack_intent): no ask needed.
+    struck: list[str] = []
+    try:
+        if attack_intent.own_blow_at_someone(own):
+            found = attack_intent.absent_named(own, context)
+            if isinstance(found, dict) and str(found.get("code") or "").upper() in named_codes:
+                struck = [str(found.get("code") or "").upper()]
+    except Exception:
+        struck = []
+
+    def model_ask(phase: str, prompt: str, max_tokens: int) -> str:
+        from app.llm import _chat_text
+
+        return _chat_text(interpreter.SYSTEM_PROMPT, prompt, timeout=45, usage=usage, phase=phase,
+                          max_tokens=max_tokens, trace=trace, temperature=0.0)
+
+    report: dict[str, Any] = {"asks": []}
+    chosen = ask or ABSENT_ASK_OVERRIDE[0] or model_ask
+    row, how = interpreter.absent_target(own, records, chosen, report, talk=talk, present=present, skip=skip,
+                                         struck=struck)
+    if row is None:
+        if report["asks"] or report.get("absent"):
+            turn_ledger.note("check", "absent_not_acted_on", codes=report.get("absent") or [], asks=report["asks"],
+                             unconfirmed=report.get("unconfirmed") or [])
+        return None
+    outcome = interpreter.absent_outcome(row, own, how)
+    if how == "talk" and conv.get("rule") not in {*_LINE_PICKED_RULES, "called"}:
+        # The conversation engine aimed the talk at someone here by default (integ-r4 T6: rule
+        # "only_present" put Tessa as addressed for 'i say hi to Dr. Vasilis'). The line did not pick
+        # them, so a social roll aimed at them is the greeting meant for the absent one: not rolled.
+        outcome["by_default"] = [c for c in addressed if c not in named_codes]
+    turn_ledger.note("check", "absent_target", code=str(row.get("code") or ""), how=how, means=outcome["means"],
+                     asks=report["asks"], by_grammar=bool(struck), by_default=outcome.get("by_default") or [])
+    return outcome
+
+
+def _aimed_at_absent(item: dict[str, Any], code: str, how: str, by_default: Any = ()) -> bool:
+    """A pending check that would roll the act at the absent person ``code`` (see _absent_target_outcome).
+
+    ``by_default``: the people here the conversation engine addressed only by
+    default (no tag, name or choice in the line); a social roll aimed at them
+    for talk meant for the absent one is that talk's roll.
+    """
+    ref = str((item.get("npc_ref") or {}).get("code") or "").strip().upper()
+    target = str((item.get("attack") or {}).get("code") or "").strip().upper()
+    if code and code in (ref, target):
+        return True
+    if how == "talk" and ref and ref in {str(c).upper() for c in by_default or ()}:
+        return bool(item.get("social") and not item.get("act"))
+    if ref or target:
+        return False  # aimed at someone else: it stands
+    if how == "attack":
+        from app.attack_intent import ATTACK_SKILLS
+
+        return str(item.get("skill_code") or "") in ATTACK_SKILLS
+    return bool(item.get("social") and not item.get("act"))
+
+
 @turn_ledger.recorded("turn")
 @_turn_start_record
 @_in_world_currency
@@ -35563,7 +35731,18 @@ def play_turn(
         except Exception as exc:
             turn_ledger.note("check", "dead_talk_failed", error=f"{type(exc).__name__}: {exc}"[:200])
             dead_talk = None
+        # An act at someone the records place elsewhere gets the same kind of
+        # answer (#164 generalised): they are not here, nothing is rolled at them.
+        if dead_talk is None:
+            try:
+                dead_talk = _absent_target_outcome(context, model_input, usage=pre_usage, trace=pre_trace)
+            except Exception as exc:
+                turn_ledger.note("check", "absent_target_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+                dead_talk = None
     dead_talk_code = str((dead_talk or {}).pop("dead", "") or "").upper()
+    absent_code = str((dead_talk or {}).pop("absent", "") or "").upper()
+    absent_how = str((dead_talk or {}).pop("how", "") or "")
+    absent_by_default = list((dead_talk or {}).pop("by_default", None) or [])
 
     # Pre-resolve action checks so the LLM must honor social rolls / DCs.
     skill_check_results: list[dict[str, Any]] = []
@@ -35712,7 +35891,7 @@ def play_turn(
             # Talk the engine answered (#164) rolls nothing: no one alive is
             # its other side, so its social roll is not made. A roll against
             # someone else the line also talks to stands.
-            if dead_talk:
+            if dead_talk and dead_talk_code:
                 pending = [
                     item for item in pending
                     if not (
@@ -35720,6 +35899,15 @@ def play_turn(
                         and str((item.get("npc_ref") or {}).get("code") or dead_talk_code).upper() == dead_talk_code
                     )
                 ]
+            elif dead_talk and absent_code:
+                # Nothing is rolled at someone not here: a roll aimed at them, and
+                # a roll of the act's kind (talk, or a blow) aimed at nobody.
+                dropped = [item for item in pending
+                           if isinstance(item, dict) and _aimed_at_absent(item, absent_code, absent_how, absent_by_default)]
+                if dropped:
+                    turn_ledger.note("check", "absent_roll_dropped", code=absent_code, how=absent_how,
+                                     skills=[str(i.get("skill_code") or "") for i in dropped])
+                pending = [item for item in pending if not any(item is d for d in dropped)]
             ask_ratings = _rate_persuasion_asks(pending, context, _player_line(player_input))
             # The d20 is seeded like every other server roll: an unseeded
             # Random() made a rewind + regenerate of the same input roll a
@@ -35971,7 +36159,8 @@ def play_turn(
         mechanics_context = dict(context.get("mechanics_context") or {})
         if mechanics_context.get("act_outcome"):
             # The dice decided an act in the same line; that outcome stands.
-            turn_ledger.note("check", "dead_talk_beside_act", code=dead_talk_code)
+            turn_ledger.note("check", "absent_beside_act" if absent_code else "dead_talk_beside_act",
+                             code=dead_talk_code or absent_code)
         else:
             mechanics_context["act_outcome"] = dead_talk
             context["mechanics_context"] = mechanics_context

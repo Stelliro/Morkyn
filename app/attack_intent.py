@@ -37,6 +37,14 @@ import re
 import time
 from typing import Any, Callable
 
+from app.narration_pipeline import _TITLE_ABBREVIATIONS  # it imports nothing of the app's
+
+# A full stop after a title is no clause end: "i shoot Dr. Vasilis" was split into "i shoot Dr" and
+# "Vasilis", so the blow named nobody, absent_named missed the man in the clinic and the roll went
+# to the one person outside (integ-r4 T3 replayed on main). The sentence splitter's own list.
+_NOT_AFTER_TITLE = "".join(rf"(?<!\b{t})" for t in _TITLE_ABBREVIATIONS)
+_STOP = rf"{_NOT_AFTER_TITLE}\."
+
 # One ask: (phase, prompt, max_tokens) -> raw reply text (the interpreter's shape).
 Ask = Callable[[str, str, int], str]
 
@@ -299,8 +307,11 @@ def _ask(ask: Ask, report: dict[str, Any], phase: str, prompt: str, code: str) -
 
 
 def find_target(line: str, people: list[dict[str, Any]], ask: Ask, report: dict[str, Any],
-                here: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
-    """The first person the line attacks: yes to the attack ask (about them, not someone else in ``here``), then no to the peaceful ask."""
+                here: list[dict[str, Any]] | None = None, owner: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """The first person the line attacks: yes to the attack ask (about them, not someone else in ``here``), then no to the peaceful ask.
+
+    ``owner``: the one person here the line's pronoun is by the pinned pronouns (pronoun_owner); their
+    asks read the line with the pronoun as their name ('i slit Jory's throat', pronoun_named)."""
     everyone = [*(people or []), *[p for p in here or [] if p not in (people or [])]]
     if not str(line or "").strip():
         return None
@@ -323,7 +334,12 @@ def find_target(line: str, people: list[dict[str, Any]], ask: Ask, report: dict[
         name = labels.get(code.upper()) if code.upper() in tagged else ask_label(person, people)
         if not name:
             continue
-        if _ask(ask, report, PHASE_ATTACK, ask_attack(name, line), code) is not True:
+        shown = line
+        if isinstance(owner, dict) and str(owner.get("code") or "").upper() == code.upper():
+            shown = pronoun_named(line, person, name)
+            if shown != line:
+                report.setdefault("named_lines", []).append({"code": code, "line": shown})
+        if _ask(ask, report, PHASE_ATTACK, ask_attack(name, shown), code) is not True:
             continue
         other = reply_about_another(str(report["asks"][-1].get("reply") or ""), person, everyone)
         if other:
@@ -331,7 +347,7 @@ def find_target(line: str, people: list[dict[str, Any]], ask: Ask, report: dict[
             # about someone else, so it does not answer the question about this one.
             report["unconfirmed"].append({"code": code, "why": "reply_about_another", "other": other})
             continue
-        peaceful = _ask(ask, report, PHASE_ATTACK_CHECK, ask_attack_check(name, line), code)
+        peaceful = _ask(ask, report, PHASE_ATTACK_CHECK, ask_attack_check(name, shown), code)
         if peaceful is False:
             return person
         report["unconfirmed"].append({"code": code, "peaceful": peaceful})
@@ -431,7 +447,7 @@ def declared_blows(line: str) -> list[dict[str, Any]]:
         return []
     text = plain(line)
     found: list[dict[str, Any]] = []
-    for sentence in re.split(r"[.;!?]", text):
+    for sentence in re.split(rf"[;!?]|{_STOP}", text):
         clauses = [c.strip() for c in _LINE_CLAUSE_RE.split(sentence) if c and c.strip()]
         for i, clause in enumerate(clauses):
             if not _blow_clause(clause):
@@ -553,7 +569,7 @@ def _own_clauses(line: str) -> list[str]:
         pass
     text = plain(text)
     out: list[str] = []
-    for sentence in re.split(r"[.;!?\n]", text):
+    for sentence in re.split(rf"[;!?\n]|{_STOP}", text):
         owner = None
         for raw in _LINE_CLAUSE_RE.split(sentence):
             clause = " ".join(str(raw or "").split())
@@ -653,6 +669,157 @@ def pronoun_target(line: str, here: list[dict[str, Any]], context: dict[str, Any
     conv = ctx.get("conversation_turn") if isinstance(ctx.get("conversation_turn"), dict) else {}
     addressed = [str(c or "").upper() for c in conv.get("addressed") or [] if str(c or "").upper() in by_code]
     return by_code[addressed[0]] if addressed else None
+
+
+# Every pronoun that can point at a person, subject forms too, by the key the engine pins
+# (npcs.pronouns: he / she / they): a line whose pronouns are of two keys points at two people.
+_ANY_PRONOUN_RE = re.compile(
+    r"(?<![A-Za-z'’])(he|him|his|himself|she|her|hers|herself|they|them|their|theirs|themselves)(?![A-Za-z'’])", re.I)
+_ANY_KEY = {"he": "he", "him": "he", "his": "he", "himself": "he", "she": "she", "her": "she", "hers": "she",
+            "herself": "she", "they": "they", "them": "they", "their": "they", "theirs": "they", "themselves": "they"}
+# A noun phrase opened by a determiner ("the guard", "a nurse") or a name (a capital word not
+# opening the line, not "I") before the pronoun: something it can point back to. Grammar, not meaning.
+_DETERMINER_NP_RE = re.compile(
+    r"(?<![A-Za-z'’])(?:the|a|an|this|that|these|those|another|some|each|every|one)\s+[A-Za-z]", re.I)
+_NAME_WORD_RE = re.compile(r"(?<![A-Za-z'’@\[])[A-Z][a-z'’]+")
+
+
+def pinned_key(person: dict[str, Any]) -> str:
+    """The person's pinned pronoun key (npcs.pronouns: "he", "she", "they"), or "" when none is pinned."""
+    word = str((person or {}).get("pronouns") or "").strip().lower()
+    for key in ("she", "he", "they"):
+        if word.startswith(key):
+            return key
+    return ""
+
+
+def _unquoted(line: str) -> str:
+    return re.sub(r"\"[^\"]*\"|“[^”]*”", " ", str(line or ""))
+
+
+def _line_pronouns(line: str) -> list[re.Match[str]]:
+    """The pronouns of the player's own words (speech left out), as matches over _unquoted(line)."""
+    return list(_ANY_PRONOUN_RE.finditer(_unquoted(line)))
+
+
+def _other_reference(text: str, first_pronoun_at: int) -> bool:
+    """The line points at someone other than by its pronoun: a code anywhere, a name anywhere, or a noun phrase
+    before the first pronoun ('i grab the guard and slit his throat', 'i stab the nurse in her neck')."""
+    if re.search(r"\[\[[A-Z]{1,3}\]\]|@[A-Z]{1,3}(?![A-Za-z0-9_])", text):
+        return True
+    opening = len(text) - len(text.lstrip())  # the line's first word may be capitalised
+    if any(m.start() != opening and m.group(0) != "I" for m in _NAME_WORD_RE.finditer(text)):
+        return True
+    return bool(_DETERMINER_NP_RE.search(text[:first_pronoun_at]))
+
+
+def blow_by_pronoun(line: str, person: dict[str, Any]) -> bool:
+    """The player's own blow points at this person only by a pronoun: its object opens on one, and the line does
+    not name them."""
+    firsts = [o.split()[0].lower().strip(".,;:!?\"'") for o in own_blow_objects(line) if o.split()]
+    return any(w in _PERSON_POSSESSIVES for w in firsts) and not line_names_person(line, person)
+
+
+def dead_here(context: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The dead the context has at the player's place (the_dead, and the place's rows with a death turn)."""
+    ctx = context if isinstance(context, dict) else {}
+    here = ctx.get("current_location") if isinstance(ctx.get("current_location"), dict) else {}
+    here_id = here.get("id")
+    pool = [*(here.get("npcs") or [])]
+    for location in ctx.get("locations") or []:
+        if isinstance(location, dict) and here_id is not None and location.get("id") == here_id:
+            pool.extend(location.get("npcs") or [])
+    out: dict[str, dict[str, Any]] = {}
+    for npc in pool:
+        try:
+            if isinstance(npc, dict) and int(npc.get("died_turn") or 0) > 0:
+                out.setdefault(str(npc.get("code") or npc.get("name") or id(npc)), npc)
+        except (TypeError, ValueError):
+            continue
+    found = ctx.get("the_dead") if isinstance(ctx.get("the_dead"), dict) else {}
+    for person in found.get("people") or []:
+        if isinstance(person, dict):
+            out.setdefault(str(person.get("code") or person.get("name") or id(person)), person)
+    return list(out.values())
+
+
+def dead_could_be_meant(line: str, context: dict[str, Any] | None) -> bool:
+    """A dead person here the line's pronoun can point at: pinned to the pronoun's key, or not pinned."""
+    keys = {_ANY_KEY[m.group(1).lower()] for m in _line_pronouns(line)}
+    if not keys:
+        return False
+    return any(not pinned_key(p) or pinned_key(p) in keys for p in dead_here(context))
+
+
+def pronoun_by_pin(line: str, here: list[dict[str, Any]], context: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The one living person here the player's own blow at a bare pronoun means by the pinned pronouns
+    ("i punch him" with Jory (he) and Kessa (she) here): pronoun_owner, when the blow's object opens on it."""
+    firsts = [o.split()[0].lower().strip(".,;:!?\"'") for o in own_blow_objects(line) if o.split()]
+    if not any(w in _PERSON_POSSESSIVES for w in firsts):
+        return None
+    return pronoun_owner(line, here, context)
+
+
+def pronoun_owner(line: str, here: list[dict[str, Any]], context: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The one living person here the line's pronoun can mean by the engine's pinned pronouns (npcs.pronouns), or None.
+
+    'i slit his throat' with Jory (he) and Kessa (she) here: "his" is Jory's.
+    Only when every pronoun in the line is of one key (he or she), the line
+    names nobody, has no code and no noun phrase before the pronoun it could
+    point back to, nobody here is unpinned (they could be anyone), exactly one
+    person here is pinned to that key, and no dead person here could be meant
+    ('i kick his corpse').
+    """
+    pronouns = _line_pronouns(line)
+    keys = {_ANY_KEY[m.group(1).lower()] for m in pronouns}
+    if len(keys) != 1:
+        return None
+    key = next(iter(keys))
+    if key not in ("he", "she"):
+        return None
+    if _other_reference(_unquoted(line), pronouns[0].start()):
+        return None
+    people = [p for p in here or [] if isinstance(p, dict) and p.get("code")]
+    if not people or any(not pinned_key(p) for p in people) or any(line_names_person(line, p) for p in people):
+        return None
+    fits = [p for p in people if pinned_key(p) == key]
+    if len(fits) != 1 or dead_could_be_meant(line, context):
+        return None
+    return fits[0]
+
+
+# Grammar, not meaning: "her" before one of these (or at the end) is the object ("i push her down"),
+# before any other word the possessive ("i slit her throat"). A closed class of small words.
+_AFTER_OBJECT = frozenset(
+    "a an the and or but nor so then to with in on at into onto off out up down over by from for of again back "
+    "away until before after as while if through across against around once now too".split()
+)
+
+
+def pronoun_named(line: str, person: dict[str, Any], name: str) -> str:
+    """The line with the pronoun that is ``person``'s (pronoun_owner) written as ``name``, for the attack ask only.
+
+    The ask missed 'i slit his throat' on Hermes 3 8B (3 of 3, live round 3)
+    while it caught every line that named the person: "his" becomes "Jory's",
+    "him" "Jory". The player's words go on unchanged.
+    """
+    key = pinned_key(person)
+    text = str(line or "")
+    if not text or not name or key not in ("he", "she"):
+        return text
+    forms = {"he": ("him", "his"), "she": ("her",)}[key]
+
+    def swap(m: re.Match[str]) -> str:
+        word = m.group(1).lower()
+        if word == "his":
+            return f"{name}'s"
+        if word == "her":
+            after = re.match(r"\s*([A-Za-z]+)", text[m.end():])
+            if after and after.group(1).lower() not in _AFTER_OBJECT:
+                return f"{name}'s"
+        return name
+
+    return re.sub(rf"(?<![A-Za-z'’])({'|'.join(forms)})(?![A-Za-z'’])", swap, text, flags=re.I)
 
 
 def own_blow_at(line: str, person: dict[str, Any], people: list[dict[str, Any]] | None = None) -> bool:
@@ -1083,7 +1250,7 @@ def _content_words(words: list[str]) -> set[str]:
 
 _DETERMINER_WORDS = frozenset(_DETERMINERS.split("|")) - {r"\d+"}
 # Where one act of the line ends and another begins (grammar, as app/unnamed.player_objects splits).
-_LINE_CLAUSE_RE = re.compile(r"[,;:.!?]|\b(?:and|then|but)\b", re.I)
+_LINE_CLAUSE_RE = re.compile(rf"[,;:!?]|{_STOP}|\b(?:and|then|but)\b", re.I)
 
 
 # Where a blow lands on a body: after "in/on/into/across the", a body part is the place hit, never the
@@ -2332,10 +2499,21 @@ def decide(
         # A person the player's own clause strikes by grammar is the target, with no ask
         # (full2 fighting T10/T11: "I punch Elsabet @A in the stomach" asked, and the ask said "No.").
         struck = [p for p in people if own_blow_at(line, p, here)]
+        if len(struck) == 1 and blow_by_pronoun(line, struck[0]) and dead_could_be_meant(line, ctx):
+            # "i kick his corpse" with Oren dead here and Jory the one living man: the pronoun may be
+            # the dead man's, so it is no blow at Jory by grammar (round-5 skeptic, probe5).
+            report["dead_could_be_meant"] = struck[0].get("code")
+            struck = []
         if len(struck) != 1 and not claimed:
             # "punch him hard in the face" with no one the line names: the pronoun is the current foe,
             # else the person being talked to (full3 items T24, fighting).
             whom = pronoun_target(line, here, ctx)
+            if whom is None:
+                # "i slit his throat" with Jory (he) and Kessa (she) here: the pinned pronouns make
+                # "his" Jory's alone (missed 3 of 3 by the ask live, round 3).
+                whom = pronoun_by_pin(line, here, ctx)
+                if whom is not None:
+                    report["pronoun_pin"] = whom.get("code")
             if whom is not None:
                 struck = [whom]
                 report["pronoun"] = whom.get("code")
@@ -2371,7 +2549,7 @@ def decide(
             if noun:
                 report["unknown_noun"] = noun
             return None, report
-        target = find_target(line, people, ask, report, here)
+        target = find_target(line, people, ask, report, here, owner=pronoun_owner(line, here, ctx))
         if target is None:
             return None, report
         if claimed:

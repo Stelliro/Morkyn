@@ -21,6 +21,12 @@ Clinic" names the clinic, not the town). A name two rows share, living or
 dead, names neither of them; a living row that shares a dead person's name is
 never asked about (the "NAME: Beth" duplicate row, live run).
 
+The people the player's own line names are candidates too when the prose
+does not name them (integ-r4 T4 killed 'the doctor'), but only when the line
+acts against them (an attack roll on them, or the measured attack pair) and
+the records do not place them away; their passage is the line and the whole
+scene (line_people, line_passage).
+
 Each fact is one plain question about only the paragraphs that name the
 candidate, and a second, differently worded question checks it before the
 engine acts (CLAUDE.md 2026-10-18):
@@ -212,8 +218,15 @@ def load_records(conn) -> dict[str, Any]:
     except Exception:
         pass
     try:
-        for row in conn.execute("SELECT code, name, destroyed_turn FROM locations").fetchall():
-            places.append({"code": str(row["code"] or ""), "name": clean_name(row["name"]), "destroyed_turn": int(row["destroyed_turn"] or 0)})
+        # id and parent_id say which places are one scene's reach (away: a town and its clinic).
+        for row in conn.execute("SELECT * FROM locations").fetchall():
+            keys = set(row.keys())
+            places.append({
+                "code": str(row["code"] or ""), "name": clean_name(row["name"]), "destroyed_turn": int(row["destroyed_turn"] or 0),
+                "id": int((row["id"] if "id" in keys else 0) or 0),
+                "parent_id": int((row["parent_id"] if "parent_id" in keys else 0) or 0),
+                "kind": str((row["kind"] if "kind" in keys else "") or ""),
+            })
     except Exception:
         pass
     try:
@@ -222,7 +235,16 @@ def load_records(conn) -> dict[str, Any]:
             player_names = [str(row["name"] or ""), str(row["public_name"] or "")]
     except Exception:
         pass
-    return {"people": people, "places": places, "player_names": [n for n in player_names if n.strip()], "here_id": here_id}
+    party: list[str] = []
+    try:
+        party = [
+            str(r["code"] or "").upper()
+            for r in conn.execute("SELECT n.code FROM party_members p JOIN npcs n ON n.id = p.npc_id").fetchall()
+        ]
+    except Exception:
+        pass
+    return {"people": people, "places": places, "player_names": [n for n in player_names if n.strip()], "here_id": here_id,
+            "party": party}
 
 
 def called(row: dict[str, Any], people: list[dict[str, Any]] | None = None, *, prose: bool = False) -> str:
@@ -266,6 +288,91 @@ def body_state(value: Any) -> str:
 def clean_name(value: Any) -> str:
     """The roster name without an op label left in it ("NAME: Beth" -> "Beth")."""
     return _LABEL_RE.sub("", str(value or "").strip()).strip()
+
+
+_AT_CODE_RE = re.compile(r"@([A-Z]{1,3})(?![A-Za-z0-9_])")
+
+
+def line_text(line: Any) -> str:
+    """The player's line with its @ references as the codes the Matcher reads ("@B" -> "[[B]]")."""
+    return _AT_CODE_RE.sub(lambda m: f"[[{m.group(1)}]]", str(line or ""))
+
+
+def away(row: dict[str, Any], records: dict[str, Any], present: Any = ()) -> bool:
+    """True only when the records place this person somewhere the player is not.
+
+    Here is the player's place, the place that holds it and the places inside
+    it (a town and its clinic are one scene's reach); a party member, someone
+    the scene has present (``present``: the conversation's and the place's
+    codes, so someone who walked in is here) and a person with no place on
+    record are never away.
+    """
+    code = str(row.get("code") or "").upper()
+    where = int(row.get("location_id") or 0)
+    here = int(records.get("here_id") or 0)
+    if not where or not here or where == here:
+        return False
+    if code and (code in {str(c).upper() for c in records.get("party") or []}
+                 or code in {str(c).upper() for c in present or ()}):
+        return False
+    parent = {int(p.get("id") or 0): int(p.get("parent_id") or 0) for p in records.get("places") or [] if isinstance(p, dict)}
+    parent.pop(0, None)
+    if not parent:
+        return False  # no places on record: nothing to say they are apart
+    return parent.get(here) != where and parent.get(where) != here
+
+
+def scene_codes(conversation: Any, scene_cast: Any = None, here: Any = None) -> list[str]:
+    """The codes the turn has in the scene: the conversation's addressed, present and listening, the cast's present
+    and interacting, the place's people and keeper."""
+    out: list[str] = []
+    conv = conversation if isinstance(conversation, dict) else {}
+    cast = scene_cast if isinstance(scene_cast, dict) else {}
+    for value in [*(conv.get(k) or [] for k in ("addressed", "present", "listening")),
+                  *(cast.get(k) or [] for k in ("present", "interacting"))]:
+        for item in value if isinstance(value, list) else []:
+            code = str((item.get("code") if isinstance(item, dict) else item) or "").strip().upper()
+            if code and code not in out:
+                out.append(code)
+    place = here if isinstance(here, dict) else {}
+    for npc in [*(place.get("npcs") or []), place.get("keeper")]:
+        code = str((npc or {}).get("code") or "").strip().upper() if isinstance(npc, dict) else ""
+        if code and code not in out:
+            out.append(code)
+    return out
+
+
+# Place adverbs that point into a building from outside it: a closed class of
+# grammar words ("back inside, i say hi to ...").
+_INTO_ADVERB_RE = re.compile(r"(?<![A-Za-z])(?:inside|indoors|within)(?![A-Za-z])", re.I)
+
+
+def reaches_their_place(line: str, row: dict[str, Any], records: dict[str, Any]) -> bool:
+    """True when the player's line points at the place the records put this person in.
+
+    Round-5 skeptic, on integ-r4's save (the player outside, Vasilis in the
+    Radiation Fenced Sanctuary Clinic): 'i open the clinic door and say hi',
+    'i knock on the clinic door and ask Dr. Vasilis for help', 'back inside, i
+    say hi to Dr. Vasilis'. The line reaches into the place next door, which
+    is the prose's to tell, not 'not here'. The records decide it: a word of
+    their place's own name or kind (one the player's place name does not
+    share, so "Sanctuary" outside the Sanctuary's clinic is not it), or a
+    place adverb that points inside.
+    """
+    text = str(line or "")
+    if _INTO_ADVERB_RE.search(text):
+        return True
+    places = {int(p.get("id") or 0): p for p in records.get("places") or [] if isinstance(p, dict)}
+    theirs = places.get(int(row.get("location_id") or 0))
+    if not theirs:
+        return False
+    here = places.get(int(records.get("here_id") or 0)) or {}
+    shared = set(re.findall(r"[a-z]+", str(here.get("name") or "").lower()))
+    words = set(re.findall(r"[a-z]+", f"{theirs.get('name') or ''} {theirs.get('kind') or ''}".lower()))
+    for word in words - shared:
+        if len(word) >= 4 and re.search(r"(?<![A-Za-z])" + re.escape(word) + r"(?:s|es)?(?![A-Za-z])", text, re.I):
+            return True
+    return False
 
 
 def is_dead(row: Any) -> bool:
@@ -717,6 +824,94 @@ def dead_talk_outcome(row: dict[str, Any], line: str, here: bool = False) -> dic
 
 
 # ---------------------------------------------------------------------------
+# An act aimed at someone who is not here (#164 generalised): the same answer
+# ---------------------------------------------------------------------------
+
+PHASE_ABSENT_TALKED_TO = "interpreter_absent_talked_to"
+PHASE_ABSENT_ATTACK = "interpreter_absent_attack"
+PHASE_ABSENT_ATTACK_CHECK = "interpreter_absent_attack_check"
+MAX_ABSENT = 2
+
+
+def _attacks(ask: Ask, report: dict[str, Any], name: str, line: str, phases: tuple[str, str], code: str = "") -> bool:
+    """The measured attack pair (app/attack_intent.py's wording): yes to hurt or kill, then no to peaceful."""
+    from app.attack_intent import ask_attack, ask_attack_check
+
+    if yes_no(_ask(ask, report, phases[0], ask_attack(name, line))) is not True:
+        return False
+    peaceful = yes_no(_ask(ask, report, phases[1], ask_attack_check(name, line)))
+    if peaceful is False:
+        return True
+    report.setdefault("unconfirmed", []).append({"kind": "attack", "code": code, "peaceful": peaceful})
+    return False
+
+
+def absent_target(
+    line: str, records: dict[str, Any], ask: Ask, report: dict[str, Any] | None = None, *,
+    talk: bool = False, present: Any = (), skip: Any = (), struck: Any = (),
+) -> tuple[dict[str, Any] | None, str]:
+    """The living person the player's own line acts on who is not here, and how ("talk" / "attack"), or (None, "").
+
+    integ-r4 T4 (live, Hermes 3 8B): the player outside, Dr. Vasilis in the
+    clinic, 'i walk up to Dr. Vasilis ... and i rip him in half': nobody here
+    to roll against, nothing was rolled, and the prose killed 'the doctor'.
+    Candidates are the records' living that the line names (code, @ reference
+    or a full name only that row has; the Matcher) and that the records place
+    away from the player (``away``). ``skip``: codes the caller has reason to
+    leave out (the line goes to where they are, or calls them). ``struck``:
+    codes the engine's own grammar reads a blow at (attack_intent), taken as
+    the attack with no ask. Else, for each, the measured asks about the line
+    alone: "Is the player talking to X?" when the engine reads the line as
+    talk (``talk``), then the attack pair. One yes there, and for the attack
+    the pair's "no" to peaceful, makes it the act's target.
+    """
+    report = report if report is not None else {"asks": []}
+    report.setdefault("asks", [])
+    text = line_text(line).strip()
+    if not text:
+        return None, ""
+    match = Matcher(records.get("people"), records.get("places"))
+    living = [row for row in match.people if not is_dead(row)]
+    skipped = {str(c).upper() for c in skip or ()}
+    blows = {str(c).upper() for c in struck or ()}
+    candidates = [
+        row for row in match.named(text, living, records.get("player_names"))
+        if away(row, records, present) and str(row.get("code") or "").upper() not in skipped
+    ][:MAX_ABSENT]
+    report["absent"] = [str(r.get("code") or "") for r in candidates]
+    shown = plain(text)
+    for row in candidates:
+        name = called(row, match.people)
+        code = str(row.get("code") or "")
+        if not name:
+            continue
+        if code.upper() in blows:
+            return row, "attack"
+        if talk and yes_no(_ask(ask, report, PHASE_ABSENT_TALKED_TO, ask_talked_to(name, shown), max_tokens=4)) is True:
+            return row, "talk"
+        if _attacks(ask, report, name, shown, (PHASE_ABSENT_ATTACK, PHASE_ABSENT_ATTACK_CHECK), code):
+            return row, "attack"
+    return None, ""
+
+
+def absent_outcome(row: dict[str, Any], line: str, how: str = "") -> dict[str, Any]:
+    """The engine's outcome for an act at someone not here, in the act_outcome shape (as dead_talk_outcome)."""
+    name = _opening(called(row, prose=True))
+    code = str(row.get("code") or "").strip()
+    label = f"{name} [[{code}]]" if code else name
+    return {
+        "act": str(line or "").strip()[:100],
+        "skill": "",
+        "proficiency": "",
+        "outcome": "not here",
+        "degree": "no roll",
+        "means": f"{label} is not here.",
+        "absent": code,
+        "how": how,
+    }
+
+
+# ---------------------------------------------------------------------------
 # The pass
 # ---------------------------------------------------------------------------
 
@@ -761,13 +956,69 @@ def _confirmed(ask: Ask, report: dict[str, Any], phase: str, prompt: str, row: d
     return False
 
 
-def interpret(text: str, records: dict[str, Any], ask: Ask, report: dict[str, Any], matcher: Matcher | None = None) -> list[dict[str, Any]]:
+PHASE_LINE_ATTACK = "interpreter_line_attack"
+PHASE_LINE_ATTACK_CHECK = "interpreter_line_attack_check"
+MAX_LINE_PEOPLE = 2
+
+
+def line_passage(line: str, text: str) -> str:
+    """The player's line, then the whole scene (codes removed): the passage for someone only the line names."""
+    scene = gold_passage(text, PASSAGE_CHARS)
+    shown = plain(line_text(line))[:600].strip()
+    return f'The player wrote: "{shown}"\n\n{scene}' if shown and scene else ""
+
+
+def line_people(
+    text: str, records: dict[str, Any], ask: Ask, report: dict[str, Any], match: Matcher,
+    turn_result: dict[str, Any] | None = None, skip: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """The living people the player's own line acts against whom the prose does not name (#154, integ-r4 T4).
+
+    'i ... rip him in half' at Dr. Vasilis, and the prose killed 'the doctor'
+    without his name, so nobody was asked about. Candidates: the people the
+    line names (code, @ reference or a full name only that row has), who are
+    not named by the prose (they are asked about the usual way), and whom the
+    records do not place away from the player (``away``). A person talked
+    about is no candidate: the line must act against them, on the records (an
+    attack roll aimed at them this turn) or by the measured attack pair asked
+    here. A name in the line alone is not enough to ask whether they died.
+    """
+    line = str(records.get("player_line") or "")
+    if not line.strip():
+        return []
+    living = [row for row in match.people if not is_dead(row)]
+    dead_names = {_key(row) for row in match.people if is_dead(row)}
+    named_in_prose = {id(row) for row in skip or []}
+    out: list[dict[str, Any]] = []
+    for row in match.named(line_text(line), living, records.get("player_names")):
+        if len(out) >= MAX_LINE_PEOPLE:
+            break
+        if id(row) in named_in_prose or match.names(text, row) or _key(row) in dead_names:
+            continue
+        if away(row, records, records.get("present") or ()):
+            report.setdefault("line_people_away", []).append(str(row.get("code") or ""))
+            continue
+        name = called(row, match.people)
+        code = str(row.get("code") or "")
+        if not name:
+            continue
+        rolled = attack_rolls({"subject": {"code": code, "name": str(row.get("name") or "")}}, turn_result, line)
+        if rolled or _attacks(ask, report, name, plain(line_text(line)), (PHASE_LINE_ATTACK, PHASE_LINE_ATTACK_CHECK), code):
+            out.append(row)
+    return out
+
+
+def interpret(
+    text: str, records: dict[str, Any], ask: Ask, report: dict[str, Any], matcher: Matcher | None = None,
+    turn_result: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     """The deaths and destructions the prose shows: one ask per named candidate, a second to confirm."""
     match = matcher or Matcher(records.get("people"), records.get("places"))
     events: list[dict[str, Any]] = []
     dead_names = {_key(row) for row in match.people if is_dead(row)}
     living = [row for row in match.people if not is_dead(row) and _key(row) not in dead_names]
-    for row in match.named(text, living, records.get("player_names"))[:MAX_PEOPLE]:
+    in_prose = match.named(text, living, records.get("player_names"))[:MAX_PEOPLE]
+    for row in in_prose:
         name = str(row.get("name") or "").strip()
         passage = passage_for(text, row, matcher=match)
         if not name or not passage:
@@ -777,6 +1028,20 @@ def interpret(text: str, records: dict[str, Any], ask: Ask, report: dict[str, An
             ask, report, PHASE_DIED_CHECK, ask_died_check(asked, passage), row, KIND_DIED
         ):
             events.append(_event(KIND_DIED, "npc", row, passage))
+    # Someone only the player's line names, when the line acts against them (#154):
+    # the same two asks over the line and the whole scene.
+    for row in line_people(text, records, ask, report, match, turn_result, in_prose):
+        passage = line_passage(str(records.get("player_line") or ""), text)
+        if not passage:
+            continue
+        asked = called(row, match.people)
+        report.setdefault("line_people", []).append(str(row.get("code") or ""))
+        if yes_no(_ask(ask, report, PHASE_DIED, ask_died(asked, passage))) is True and _confirmed(
+            ask, report, PHASE_DIED_CHECK, ask_died_check(asked, passage), row, KIND_DIED
+        ):
+            event = _event(KIND_DIED, "npc", row, passage)
+            event["from"] = "line"
+            events.append(event)
     standing = [row for row in match.places if int(row.get("destroyed_turn") or 0) == 0]
     for row in match.named(text, standing)[:MAX_PLACES]:
         name = str(row.get("name") or "").strip()
@@ -1475,7 +1740,7 @@ def run(text: str, records: dict[str, Any], ask: Ask, turn_result: dict[str, Any
     try:
         match = Matcher(records.get("people"), records.get("places"))
         # The facts first (they change the save), so the ask cap never starves them.
-        events.extend(interpret(text, records, ask, report, match))
+        events.extend(interpret(text, records, ask, report, match, turn_result))
         # The outcome follows the roll (#85, #129): a death the attack roll
         # did not allow is refused, the person stays alive, and the prose is
         # put back in line with the dice.
