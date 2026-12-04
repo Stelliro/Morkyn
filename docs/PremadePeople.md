@@ -125,23 +125,43 @@ Two separate things:
   (4.4), plus anyone a letter, a rumour or a conversation refers to, looked up by id.
 - **The world** is everyone, stored, and it moves on whether the player is there or not.
 
-Running 300,000 people a turn is not done by visiting each one. The database is shaped so the work
-follows what *changes*, not how many people there are:
+Stell (same day), on how: "not an event queue ... generalized tile events through rng, in a world of
+400,000 people, how many people are born a day and how many people die a day? use that to add values
+to population based density and danger. as for the births and deaths, isnt it really easy to just
+create a single or multiple characters?"
 
-| Table | Holds | Read by |
-|---|---|---|
-| `cast` | Everyone: identity, home, workplace, alive or dead, where they live now. Indexed by home tile and work tile | "who is here" asks for one tile, never the whole table |
-| `cast_events` | A queue of things due to happen, each with a game time: a death, a birth, an apprentice starting or finishing, a shop changing hands, a move to another town, a feud or a marriage (p1). Indexed by due time | Each turn the engine takes the rows whose time has come, wherever they are in the world, applies them, and files the next ones |
-| `cast_history` | What happened, when and where | Rumours, news on arrival, "what changed while you were away" |
-| `town_state` | One row a town: stock, prices, mood | Updated once a game day; a few dozen rows |
+So the world runs by **tile**, not by person:
 
-A person's ordinary day (home, work, tavern, sleep) is never an event: it is computed from the clock
-when someone asks (4.3). Only what changes a life is queued. So a game day costs the handful of
-events due that day, not 300,000 visits, and a week of travel is caught up by running the queue
-forward. The engine rolls every out-of-sight event itself; no model call is made for what the
-player cannot see. The model hears of it later as a fact (news, a rumour, an empty shop).
+- Each town tile has a daily birth rate and a daily death rate, from its population, scaled by its
+  density and its danger. Once a game day the engine rolls each tile: how many born, how many died.
+  A few hundred tiles, so a few hundred rolls a day, whatever the head count.
+- A birth is one new person made by the generator into a household of that tile. A death picks one
+  person of that tile (the old and the endangered more often) and marks them dead. Both are single
+  row writes.
+- The rolls are seeded by world seed, tile and day, so a week away is caught up by rolling the seven
+  days, and the same world gives the same history.
 
-Not measured yet: the time to write 300,000 rows at world creation and the events a game day fires.
+The numbers, for a world of 400,000 (yearly rates per 1,000 people; the pre-industrial figures are
+the usual historical range, to be tuned in play):
+
+| World | Births a year per 1,000 | Deaths a year per 1,000 | Births a day | Deaths a day |
+|---|---|---|---|---|
+| Pre-industrial | about 38 | about 32 | about 42 | about 35 |
+| Modern | about 17 | about 8 | about 19 | about 9 |
+
+By tile, pre-industrial: a dense city tile of 2,700 has about one birth and one death every four
+days; a village tile of 300 about one of each a month. Danger raises the death rate (a plague
+quarter, a border town, a raided road); density raises both a little.
+
+What is stored: the tile's running numbers (population, born, died), and one row for each person who
+differs from what the generator says (born since, dead, moved, met by the player). Everyone else is
+still the generator's answer for their plot, so nobody has to be written at world creation.
+
+Other out-of-sight changes (a shop changing hands, an apprentice finishing, a move, later feuds and
+marriages) are rolled the same way: a daily chance per tile, then one person picked.
+
+No model call is made for what the player cannot see. The model hears of it later as a fact (news,
+a rumour, an empty shop, a new child in a house).
 
 ## 5. Build order
 
