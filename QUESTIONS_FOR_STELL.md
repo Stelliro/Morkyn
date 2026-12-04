@@ -12,5 +12,7 @@ tell me where you would have chosen differently and I will change it.
 | 5 | Some syllable-built fantasy names read oddly ("Gagog"). Keep the rough ones for dwarf-like peoples, or tune the tables? | Kept. |
 | 6 | After more than 400 days away from the game clock, older days are applied to a tile as totals, not person by person. Fine? | Kept. |
 | 7 | People do not age yet (a child stays a child). Build ageing with the apprentices slice? | Planned for the last slice. |
+| 8 | Which names each people gets in a fantasy world: humans and smallfolk the medieval list, elves a soft invented sound, dwarves a hard one, orcs and scaled folk a third, deep and dark folk a fourth; spacers their own in a future world. Right? | Used as written. |
+| 9 | The setup style "space frontier salvage" with no tech level is read by the older era code as pre-industrial, so its people get far-future names but medieval trades. Fix the era reading for that style? | Not fixed yet; on the list. |
 
 More are added below as they come up.
