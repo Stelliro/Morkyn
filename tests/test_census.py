@@ -104,7 +104,7 @@ class WriteWorldTests(unittest.TestCase):
 
     def test_given_and_family_are_held_apart_and_a_household_shares_one_family(self):
         from app import census
-        from app.example_pools import _render_name
+        from app import name_registry as nr
 
         world = _world()
         with _fresh_db() as conn:
@@ -113,13 +113,15 @@ class WriteWorldTests(unittest.TestCase):
             conn.commit()
             rows = list(census.iter_people(conn))
             self.assertTrue(any(r["born_day"] > 0 for r in rows))
+            reg = nr.registry("common_medieval")
             for r in rows:
                 self.assertTrue(r["given"], r)
-                self.assertEqual(r["name"], _render_name("common", r["given"], r["family"]), r)
-            houses: dict[tuple, set[str]] = {}
+                self.assertEqual(r["name_registry"], "common_medieval", r)
+                self.assertEqual(r["name"], nr.render_in(reg, r["given"], r["family"]), r)
+            houses: dict[tuple, set[tuple[str, str]]] = {}
             for r in rows:
                 if r["role"] == "household":
-                    houses.setdefault((r["cx"], r["cy"], r["home"]), set()).add(r["family"])
+                    houses.setdefault((r["cx"], r["cy"], r["home"]), set()).add((r["family"], r["family_key"]))
             self.assertTrue(houses)
             for key, families in houses.items():
                 self.assertEqual(len(families), 1, (key, families))
@@ -283,6 +285,104 @@ class RollTests(unittest.TestCase):
                 self.assertLessEqual(named, census.AGGREGATE_DEATH_PICKS_MAX)
                 n = census.tile_numbers(conn, *tuple(r))
                 self.assertEqual(n["last_day"], 1001)
+
+
+class NewbornNameTests(unittest.TestCase):
+    """A newborn is named from its household's registry, in its own form of the household's key."""
+
+    def _births(self, culture: str) -> tuple[list[dict], dict[str, dict]]:
+        from app import census
+
+        world = _world(3, (1, 1), "town")
+        with _fresh_db() as conn:
+            census.write_world(conn, world, "preindustrial", culture, "")
+            for upto in (366, 731):  # day by day (a catch-up past 400 days writes no births)
+                census.roll_days(conn, world, upto)
+            conn.commit()
+            rows = {r["id"]: r for r in census.iter_people(conn)}
+            births = [rows[h["person_id"]] for h in census.history_since(conn, 0) if h["kind"] == "birth"]
+        return births, rows
+
+    def test_a_newborn_follows_the_households_rule(self):
+        from app import name_registry as nr
+
+        for culture, reg_id in (("norse", "norse"), ("slavic", "slavic_east"), ("polish", "polish"),
+                                ("arabic", "arabic"), ("latin", "latin_roman"), ("common", "common_medieval")):
+            births, rows = self._births(culture)
+            self.assertGreater(len(births), 20, culture)
+            reg = nr.registry(reg_id)
+            by_home: dict[tuple, list[dict]] = {}
+            for r in rows.values():
+                if r["role"] == "household" and r["born_day"] == 0:
+                    by_home.setdefault((r["cx"], r["cy"], r["home"]), []).append(r)
+            sexes = set()
+            for child in births:
+                self.assertEqual(child["name_registry"], reg_id, child)
+                house = by_home[(child["cx"], child["cy"], child["home"])]
+                self.assertEqual(child["family_key"], house[0]["family_key"], child)
+                self.assertEqual(child["family"], nr.person_form(reg, child["family_key"], child["sex"]), child)
+                self.assertIn(child["given"], reg["given"][child["sex"]], child)
+                self.assertIn(child["family"], child["name"])
+                sexes.add(child["sex"])
+            self.assertEqual(sexes, {"female", "male"}, culture)
+            names = [r["name"].lower() for r in rows.values() if r["cx"] == births[0]["cx"] and r["cy"] == births[0]["cy"]]
+            self.assertEqual(len(names), len(set(names)), culture)
+        # Norse daughters carry -sdottir of the house's line; Slavic daughters the -a form.
+        births, _rows = self._births("norse")
+        for child in births:
+            stem = child["family_key"][: -len("sson")]
+            self.assertEqual(child["family"], stem + ("sdottir" if child["sex"] == "female" else "sson"))
+
+    def test_rows_without_a_registry_are_named_the_old_way(self):
+        from app import census
+
+        world = _world()
+        with _fresh_db() as conn:
+            census.write_world(conn, world, "preindustrial", "common", "")
+            conn.execute("UPDATE cast SET family_key = '', name_registry = ''")
+            conn.commit()
+            census.roll_days(conn, world, 120)
+            conn.commit()
+            births = [census.person(conn, h["person_id"]) for h in census.history_since(conn, 0) if h["kind"] == "birth"]
+            self.assertTrue(births)
+            for child in births:
+                self.assertEqual((child["family_key"], child["name_registry"]), ("", ""))
+                self.assertTrue(child["name"].startswith(child["given"]), child)
+
+    def test_an_older_cast_table_gets_the_new_columns(self):
+        import sqlite3
+
+        from app import db
+
+        _DB_SERIAL[0] += 1
+        path = _TMP / f"census-old-{_DB_SERIAL[0]}.db"
+        old = sqlite3.connect(str(path))
+        old.execute(
+            "CREATE TABLE cast (id TEXT NOT NULL PRIMARY KEY, city_id TEXT NOT NULL, cx INTEGER NOT NULL, "
+            "cy INTEGER NOT NULL, home INTEGER NOT NULL, workplace INTEGER, name TEXT NOT NULL, "
+            "given TEXT NOT NULL DEFAULT '', family TEXT NOT NULL DEFAULT '', sex TEXT NOT NULL, "
+            "pronouns TEXT NOT NULL, age_band TEXT NOT NULL, trade TEXT NOT NULL DEFAULT '', "
+            "role TEXT NOT NULL DEFAULT '', household TEXT NOT NULL DEFAULT '', traits TEXT NOT NULL DEFAULT '[]', "
+            "born_day INTEGER NOT NULL DEFAULT 0, died_day INTEGER NOT NULL DEFAULT 0, "
+            "npc_id INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID")
+        old.execute("INSERT INTO cast (id, city_id, cx, cy, home, name, sex, pronouns, age_band) "
+                    "VALUES ('Pold', 'C1', 1, 1, 3, 'Agnes Fletcher', 'female', 'she', 'adult')")
+        old.commit()
+        old.close()
+        saved = os.environ.get("AI_RPG_DB")
+        os.environ["AI_RPG_DB"] = str(path)
+        try:
+            db.init_db()
+            with db.connect().closing() as conn:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(cast)").fetchall()}
+                self.assertTrue({"family_key", "name_registry"} <= cols, cols)
+                row = conn.execute("SELECT name, family_key, name_registry FROM cast WHERE id = 'Pold'").fetchone()
+                self.assertEqual(tuple(row), ("Agnes Fletcher", "", ""))
+        finally:
+            if saved is None:
+                os.environ.pop("AI_RPG_DB", None)
+            else:
+                os.environ["AI_RPG_DB"] = saved
 
 
 class SwitchTests(unittest.TestCase):

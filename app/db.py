@@ -766,7 +766,11 @@ def init_db() -> None:
                 traits     TEXT    NOT NULL DEFAULT '[]',
                 born_day   INTEGER NOT NULL DEFAULT 0,
                 died_day   INTEGER NOT NULL DEFAULT 0,
-                npc_id     INTEGER NOT NULL DEFAULT 0
+                npc_id     INTEGER NOT NULL DEFAULT 0,
+                -- The household's second name in its male form (app/cast.py): one household, one key.
+                family_key TEXT    NOT NULL DEFAULT '',
+                -- The name registry the person was named from (app/name_registry.py).
+                name_registry TEXT NOT NULL DEFAULT ''
             ) WITHOUT ROWID;
 
             CREATE INDEX IF NOT EXISTS cast_home ON cast (city_id, cx, cy, home);
@@ -942,6 +946,11 @@ def _migrate_columns(conn: sqlite3.Connection) -> None:
         table: {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
         for table in ("locations", "npcs", "inventory", "events", "player", "abilities")
     }
+    # The census (app/census.py): a household's family key and the name registry, added 2026-12-05.
+    cast_columns = {row["name"] for row in conn.execute("PRAGMA table_info(cast)").fetchall()}
+    for column in ("family_key", "name_registry"):
+        if cast_columns and column not in cast_columns:
+            conn.execute(f"ALTER TABLE cast ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
     if "code" not in table_columns["locations"]:
         conn.execute("ALTER TABLE locations ADD COLUMN code TEXT NOT NULL DEFAULT ''")
     location_columns = table_columns["locations"]

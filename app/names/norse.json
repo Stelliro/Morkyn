@@ -13,8 +13,8 @@
  "order": "given family",
  "family_rule": "patronymic",
  "patronymic": {
-  "male": "{father}sson",
-  "female": "{father}sdottir",
+  "male": "{stem}sson",
+  "female": "{stem}sdottir",
   "drop_final_s": true
  },
  "note": "Old Norse names of the Viking Age and the sagas, written in plain letters without accents (Thorunn, Asdis). Some are compounds of attested name elements. The second name is the father's name with -sson or -sdottir.",

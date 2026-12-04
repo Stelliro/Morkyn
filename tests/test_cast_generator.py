@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -164,21 +165,27 @@ class CastTests(unittest.TestCase):
         self.assertEqual([n for n, c in names.items() if c > 1], [])
         self.assertTrue(all(p["name"].strip() for p in self.people))
 
-    def test_names_come_from_the_world_pools(self):
-        from app.example_pools import is_roster_name_part
+    def test_names_come_from_the_name_registry(self):
+        from app import name_registry as nr
 
+        # A medieval chart with no people profile, the plain culture: the common medieval list.
+        self.assertEqual({p["name_registry"] for p in self.people}, {"common_medieval"})
+        reg = nr.registry("common_medieval")
         for p in self.people:
-            self.assertTrue(is_roster_name_part(p["given"]), p["name"])
-            self.assertTrue(p["name"].startswith(p["given"]), p["name"])
+            self.assertIn(p["given"], reg["given"][p["sex"]], p["name"])
+            self.assertIn(p["family"], reg["family"], p["name"])
+            self.assertEqual(p["name"], nr.render_in(reg, p["given"], p["family"]))
 
     def test_household_shares_a_family_name(self):
         by_home = {}
         for p in self.people:
             if p["role"] == "household":
-                by_home.setdefault(p["home_n"], []).append(p["name"].split(" ", 1)[1].split(" of ")[0])
+                by_home.setdefault(p["home_n"], []).append(p)
         self.assertTrue(by_home)
         for members in by_home.values():
-            self.assertEqual(len(set(members)), 1, members)
+            self.assertEqual(len({p["family_key"] for p in members}), 1, members)
+            # A plain family name: everyone in the house carries the key as it is.
+            self.assertEqual({p["family"] for p in members}, {members[0]["family_key"]})
 
     def test_pronouns_agree_with_sex(self):
         for p in self.people:
@@ -322,16 +329,255 @@ class CultureTests(unittest.TestCase):
         self.assertTrue(people)
 
     def test_household_family_follows_the_culture(self):
+        from app import name_registry as nr
+
         chart, city = _world(4, (1, 1), band="village")
         cell = city["cells"][0]
         people = cast.cast_for_cell(chart, city, cell, "preindustrial", culture="chinese")
-        from app.example_pools import _NAMES
-
-        families = set(_NAMES["chinese"]["family"])
+        families = set(nr.registry("chinese")["family"])
         heads = [p for p in people if p["household"] == "head"]
         self.assertTrue(heads)
         for p in heads:
-            self.assertIn(p["name"].split(" ", 1)[0], families, p["name"])
+            self.assertEqual(p["name_registry"], "chinese")
+            self.assertIn(p["name"].split(" ", 1)[0], families, p["name"])  # family name first
+
+
+# The last-resort forms a spent registry falls back on (of <street>, the Younger / Elder, a number).
+_FALLBACK_FORM = re.compile(r"( of \S| the Younger$| the Elder$| \d+$)")
+
+# A world with a people profile and two kinds of people, built in a fresh process too.
+_CHILD_PEOPLES = """
+import json, os, random, sys
+sys.path.insert(0, {root!r}); sys.path.insert(0, {tools!r})
+from playtest_setup_presets import isolated_data_env
+os.environ.update(isolated_data_env({tmp!r}))
+from app import cast
+from app.world_scale import build_city
+city = build_city(random.Random(5), origin=(1000, 1000), box_w=1, box_h=1, single_side=None, slavery=False,
+                  city_id="C1", name="Ashford")
+city["band"] = "village"
+chart = {{"id": "cast-peoples", "seed": 36, "theme": "medieval", "preset_id": "frontier_any", "cities": [city],
+          "roads": [], "scale": "world"}}
+cell = city["cells"][0]
+out = []
+for culture in ("norse", "arabic", "latin", "common"):
+    out += cast.cast_for_cell(chart, city, cell, "preindustrial", culture=culture)
+print(json.dumps(out, sort_keys=True))
+"""
+
+
+class RegistryTests(unittest.TestCase):
+    """The people are named from app/name_registry.py by culture, era and people (naming_plan)."""
+
+    @classmethod
+    def setUpClass(cls):
+        # The densest cell of a 3x3 city: about 3,500 people (3,456 at this seed).
+        cls.city = build_city(random.Random(33), origin=(1000, 1000), box_w=3, box_h=3, single_side=None,
+                              slavery=False, city_id="C1", name="Ashford")
+        cls.city["band"] = "city"
+        cls.chart = {"id": "cast-dense-33", "seed": 33 * 7 + 1, "theme": "medieval", "cities": [cls.city],
+                     "roads": [], "scale": "world"}
+        cls.cell = _centre(cls.city)
+        cls.town = tg.generate_cell(cls.chart, cls.city, cls.cell, "preindustrial")
+        cls.by_registry: dict[str, list[dict]] = {}
+        from app import name_registry as nr
+
+        cls.nr = nr
+        cast.clear_caches()
+        for reg in nr.registries():
+            cls.by_registry[reg["id"]] = cast.cast_for_cell(cls.chart, cls.city, cls.cell, "preindustrial",
+                                                            town=cls.town, culture=reg["id"])
+        cls.fallbacks = cast.name_fallbacks()
+
+    def _households(self, people: list[dict]) -> list[list[dict]]:
+        homes: dict[int, list[dict]] = {}
+        for p in people:
+            if p["role"] == "household":
+                homes.setdefault(p["home_n"], []).append(p)
+        return list(homes.values())
+
+    def test_a_3500_person_tile_is_unique_without_a_fallback_form_in_every_registry(self):
+        self.assertEqual(len(self.by_registry), len(self.nr.registries()))
+        for reg_id, people in self.by_registry.items():
+            self.assertGreater(len(people), 3400, reg_id)
+            self.assertEqual({p["name_registry"] for p in people}, {reg_id})
+            names = Counter(p["name"].lower() for p in people)
+            self.assertEqual([n for n, c in names.items() if c > 1], [], reg_id)
+            self.assertEqual([p["name"] for p in people if _FALLBACK_FORM.search(p["name"])], [], reg_id)
+        self.assertEqual(self.fallbacks, 0)
+
+    def test_every_given_name_is_the_registrys_for_that_sex(self):
+        for reg_id, people in self.by_registry.items():
+            reg = self.nr.registry(reg_id)
+            for p in people[:400]:
+                self.assertIn(p["given"], reg["given"][p["sex"]], (reg_id, p["name"]))
+                self.assertIn(p["given"], p["name"].split(), (reg_id, p["name"]))
+                if p["family"]:
+                    self.assertIn(p["family"], p["name"], (reg_id, p["name"]))
+
+    def test_a_household_shares_one_family_key_in_every_registry(self):
+        for reg_id, people in self.by_registry.items():
+            reg = self.nr.registry(reg_id)
+            houses = self._households(people)
+            self.assertGreater(len(houses), 500, reg_id)
+            for members in houses:
+                keys = {p["family_key"] for p in members}
+                self.assertEqual(len(keys), 1, (reg_id, members))
+                key = keys.pop()
+                self.assertTrue(key, (reg_id, members))
+                for p in members:
+                    if p["household"] == "child" or not cast.follows_father(reg, key):
+                        # Children always, and everyone in a family-name house: the key in their own form.
+                        self.assertEqual(p["family"], self.nr.person_form(reg, key, p["sex"]), (reg_id, p))
+
+    def test_a_womans_family_name_takes_the_feminine_form(self):
+        seen = Counter()
+        for reg_id, ending_pairs in (("slavic_east", (("ov", "ova"), ("ev", "eva"), ("in", "ina"), ("sky", "skaya"))),
+                                     ("polish", (("ski", "ska"), ("cki", "cka"))),
+                                     ("latin_roman", (("ius", "ia"),))):
+            for members in self._households(self.by_registry[reg_id]):
+                key = members[0]["family_key"]
+                for p in members:
+                    for male, female in ending_pairs:
+                        if key.endswith(male):
+                            want = key if p["sex"] == "male" else key[: -len(male)] + female
+                            self.assertEqual(p["family"], want, (reg_id, p))
+                            seen[(reg_id, p["sex"])] += 1
+                            break
+        for reg_id in ("slavic_east", "polish", "latin_roman"):
+            self.assertGreater(seen[(reg_id, "female")], 50, reg_id)
+            self.assertGreater(seen[(reg_id, "male")], 50, reg_id)
+
+    def test_a_roman_man_has_three_names_and_a_woman_two(self):
+        reg = self.nr.registry("latin_roman")
+        for p in self.by_registry["latin_roman"]:
+            parts = p["name"].split()
+            if p["sex"] == "male":
+                self.assertEqual(len(parts), 3, p["name"])
+                self.assertIn(parts[0], reg["first"]["male"])
+                self.assertEqual(parts[1:], [p["family"], p["given"]])
+            else:
+                self.assertEqual(parts, [p["family"], p["given"]])
+
+    def test_norse_children_carry_their_fathers_name(self):
+        reg = self.nr.registry("norse")
+        houses = self._households(self.by_registry["norse"])
+        checked = drawn_fathers = 0
+        for members in houses:
+            key = members[0]["family_key"]
+            self.assertTrue(key.endswith("sson"), key)
+            head = members[0]
+            partner = members[1] if len(members) > 1 and members[1]["household"] == "partner" else None
+            if head["sex"] == "male":
+                self.assertEqual(key, self.nr.patronymic_in(reg, head["given"], "male"))
+            elif partner and partner["sex"] == "male":
+                self.assertEqual(key, self.nr.patronymic_in(reg, partner["given"], "male"))
+            else:
+                drawn_fathers += 1
+            for p in members:
+                self.assertTrue(p["family"].endswith("sdottir" if p["sex"] == "female" else "sson"), p["name"])
+                if p["household"] == "child":
+                    self.assertEqual(p["family"], self.nr.person_form(reg, key, p["sex"]))
+                    checked += 1
+        self.assertGreater(checked, 300)
+        self.assertGreater(drawn_fathers, 10)
+        # A father whose name ends in -s is not doubled (Magnus -> Magnusson).
+        self.assertEqual(self.nr.patronymic_in(reg, "Magnus", "male"), "Magnusson")
+        self.assertEqual(self.nr.person_form(reg, "Magnusson", "female"), "Magnusdottir")
+
+    def test_arabic_houses_use_a_family_name_or_ibn_and_bint(self):
+        reg = self.nr.registry("arabic")
+        modes = Counter()
+        for members in self._households(self.by_registry["arabic"]):
+            key = members[0]["family_key"]
+            if cast.follows_father(reg, key):
+                modes["father"] += 1
+                self.assertTrue(key.startswith("ibn "), key)
+                for p in members:
+                    if p["household"] == "child":
+                        self.assertEqual(p["family"], ("bint " if p["sex"] == "female" else "ibn ") + key[4:])
+            else:
+                modes["family"] += 1
+                self.assertIn(key, reg["family"])
+                self.assertEqual({p["family"] for p in members}, {key})
+        self.assertGreater(modes["father"], 100)
+        self.assertGreater(modes["family"], 100)
+
+    def test_staff_carry_their_own_key(self):
+        for reg_id in ("common_medieval", "slavic_east", "norse"):
+            reg = self.nr.registry(reg_id)
+            for p in self.by_registry[reg_id]:
+                if p["role"] in ("keeper", "staff"):
+                    self.assertEqual(self.nr.person_form(reg, p["family_key"], p["sex"]), p["family"], p)
+
+    def test_different_eras_name_from_different_registries(self):
+        chart, city = _world(4, (1, 1), band="village")
+        cell = city["cells"][0]
+        got = {}
+        for era in ("preindustrial", "industrial", "modern", "future"):
+            town = tg.generate_cell(chart, city, cell, era)
+            got[era] = {p["name_registry"] for p in cast.cast_for_cell(chart, city, cell, era, town=town)}
+        self.assertEqual(got, {"preindustrial": {"common_medieval"}, "industrial": {"english_industrial"},
+                               "modern": {"modern_census"}, "future": {"future_core"}})
+        plan = lambda era, culture="common", setting="", **w: cast.naming_plan(  # noqa: E731
+            dict({"seed": 3}, **w), {"x": 10, "y": 10}, era, culture, setting)
+        self.assertEqual(plan("modern", "modern", "post_collapse"), [("post_collapse", 1.0)])
+        self.assertEqual(plan("modern", theme="post_collapse"), [("post_collapse", 1.0)])
+        self.assertEqual(plan("preindustrial", setting="post_collapse"), [("common_medieval", 1.0)])
+        self.assertEqual(plan("preindustrial", setting="far_future"), [("future_core", 1.0)])
+        self.assertEqual(plan("preindustrial", "norse"), [("norse", 1.0)])
+        self.assertEqual(plan("preindustrial", "latin", theme="ancient"), [("latin_roman", 1.0)])
+        self.assertEqual(plan("industrial", "slavic"), [("slavic_east", 1.0)])
+        # The setup's world style gives the setting word.
+        self.assertEqual(cast.naming_setting({"world_style": "post-collapse settlement"}), "post_collapse")
+        self.assertEqual(cast.naming_setting({"world_style": "space frontier salvage"}), "far_future")
+        self.assertEqual(cast.naming_setting({"world_style": "frontier dark fantasy"}), "")
+
+    def test_peoples_of_the_map_get_their_own_sound(self):
+        def plan(preset: str, era: str, theme: str, x: int = 1000, y: int = 1000):
+            return dict(cast.naming_plan({"seed": 11, "preset_id": preset, "theme": theme}, {"x": x, "y": y}, era))
+
+        forest = plan("forest_march", "preindustrial", "medieval")
+        self.assertAlmostEqual(sum(forest.values()), 1.0, places=4)
+        self.assertEqual(set(forest), {"common_medieval", "fantasy_vale", "fantasy_stone"})
+        caverns = plan("deep_caverns", "preindustrial", "timeless")
+        self.assertGreater(caverns.get("fantasy_stone", 0) + caverns.get("fantasy_frost", 0), 0.8)
+        belt = plan("orbital_belt", "future", "far_future")
+        self.assertEqual(set(belt), {"future_core", "future_frontier"})
+        self.assertGreater(belt["future_frontier"], 0.5)
+        # The same map in an industrial world: no invented sounds, one list.
+        self.assertEqual(plan("coastal_scrap", "industrial", "industrial"), {"english_industrial": 1.0})
+        # Different places of one world can lean to different peoples.
+        plans = {tuple(sorted(plan("frontier_any", "preindustrial", "mixed", x, y).items()))
+                 for x in range(0, 4800, 48) for y in (0, 480, 960)}
+        self.assertGreater(len(plans), 1)
+        # A mixed town: households roll their people from the shares.
+        chart, city = _world(3)
+        chart = dict(chart, preset_id="deep_caverns", theme="timeless")
+        people = cast.cast_for_cell(chart, city, _centre(city), "preindustrial")
+        regs = Counter(p["name_registry"] for p in people)
+        self.assertGreater(len(regs), 2, regs)
+        for members in self._households(people):
+            self.assertEqual(len({p["name_registry"] for p in members}), 1)
+        self.assertEqual(len({p["name"].lower() for p in people}), len(people))
+
+    def test_same_names_in_a_fresh_process(self):
+        city = build_city(random.Random(5), origin=(1000, 1000), box_w=1, box_h=1, single_side=None,
+                          slavery=False, city_id="C1", name="Ashford")
+        city["band"] = "village"
+        chart = {"id": "cast-peoples", "seed": 36, "theme": "medieval", "preset_id": "frontier_any",
+                 "cities": [city], "roads": [], "scale": "world"}
+        here = []
+        for culture in ("norse", "arabic", "latin", "common"):
+            here += cast.cast_for_cell(chart, city, city["cells"][0], "preindustrial", culture=culture)
+        code = _CHILD_PEOPLES.format(root=str(ROOT), tools=str(ROOT / "tools"), tmp=str(_TMP / "child-peoples"))
+        outs = set()
+        for hashseed in ("1", "2"):
+            env = dict(os.environ, PYTHONHASHSEED=hashseed)
+            done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=120)
+            self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+            outs.add(done.stdout.strip())
+        self.assertEqual(outs, {_digest(here)})
 
 
 if __name__ == "__main__":

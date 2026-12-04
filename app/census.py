@@ -38,6 +38,7 @@ import time
 from typing import Any, Callable, Iterable
 
 from app import cast as cast_gen
+from app import name_registry
 from app.rng import seed_from
 
 SWITCH_ENV = "AI_RPG_CENSUS"
@@ -92,7 +93,8 @@ _TAG_BIRTH_ID = "census_birth_id"
 
 _PERSON_COLS = ("id", "city_id", "cx", "cy", "home", "workplace", "name", "given", "family", "sex", "pronouns",
                 "age_band",
-                "trade", "role", "household", "traits", "born_day", "died_day", "npc_id")
+                "trade", "role", "household", "traits", "born_day", "died_day", "npc_id",
+                "family_key", "name_registry")
 
 
 # ---------------------------------------------------------------------------
@@ -180,7 +182,7 @@ def _person_row(p: dict[str, Any], born_day: int = 0) -> tuple:
             (int(p["workplace_n"]) if p.get("workplace_n") is not None else None),
             p["name"], p.get("given") or "", p.get("family") or "", p["sex"], p["pronouns"], p["age_band"], p.get("trade") or "", p.get("role") or "",
             p.get("household") or "", json.dumps(list(p.get("traits") or []), separators=(",", ":")),
-            int(born_day), 0, 0)
+            int(born_day), 0, 0, p.get("family_key") or "", p.get("name_registry") or "")
 
 
 _INSERT_PERSON = (f"INSERT OR IGNORE INTO cast ({', '.join(_PERSON_COLS)}) "
@@ -196,13 +198,15 @@ def write_world(
     progress: Callable[[int, int], Any] | None = None,
     *,
     start_day: int = 1,
+    setting: str = "",
 ) -> dict[str, Any]:
     """Every person of every town cell into ``cast``, one ``cast_tiles`` row per cell.
 
     One transaction per city (executemany). Idempotent: a cell that already has
     its tile row is skipped, so a second run writes nothing. A census of another
     world is cleared first. ``start_day`` is the game day the census stands at
-    (the tiles' last_day); the first roll is the day after.
+    (the tiles' last_day); the first roll is the day after. ``setting`` is
+    cast.naming_setting of the world's options (which name registries).
     Returns counts and seconds.
     """
     t0 = time.perf_counter()
@@ -216,7 +220,7 @@ def write_world(
     if meta.get("world") and meta.get("world") != key:
         clear(conn)
     _set_meta(conn, {"world": key, "seed": int(world.get("seed") or 1), "era": era, "culture": culture,
-                     "magic": magic})
+                     "magic": magic, "setting": str(setting or "")})
     conn.commit()
     cities = [c for c in (world.get("cities") or []) if isinstance(c, dict)]
     total = sum(len(c.get("cells") or []) for c in cities)
@@ -250,7 +254,8 @@ def write_world(
                     town = tg.stored_cell(conn, world, cx, cy)
                 except Exception:
                     town = None
-                folk = cast_gen.cast_for_cell(world, city, cell, era, culture=culture, magic=magic, town=town)
+                folk = cast_gen.cast_for_cell(world, city, cell, era, culture=culture, magic=magic, town=town,
+                                              setting=setting)
                 person_rows.extend(_person_row(p) for p in folk)
                 tile_rows.append((city_id, cx, cy, len(folk), 0, 0, danger_factor(world, city, cell),
                                   density_factor(cell), int(start_day)))
@@ -329,22 +334,23 @@ def _family_for_sex(culture: str, family: str, from_sex: str, to_sex: str) -> st
 class _TileFolk:
     """One tile's people as the rolls need them, read once per roll_days call.
 
-    ``living`` is (id, age_band, sex, role, home, name, npc_id, family) of the
-    living, in id order, kept in id order as births arrive, so a tile carried
-    across days and a tile read fresh give the same picks. ``names`` holds every
-    name of the tile, the dead included, so a newborn never repeats one.
+    ``living`` is (id, age_band, sex, role, home, name, npc_id, family,
+    family_key, name_registry) of the living, in id order, kept in id order as
+    births arrive, so a tile carried across days and a tile read fresh give the
+    same picks. ``names`` holds every name of the tile, the dead included, so a
+    newborn never repeats one.
     """
 
     def __init__(self, conn, city_id: str, cx: int, cy: int) -> None:
         self.living: list[tuple] = []
         self.names: set[str] = set()
         for r in conn.execute(
-            "SELECT id, age_band, sex, role, home, name, npc_id, died_day, family FROM cast "
+            "SELECT id, age_band, sex, role, home, name, npc_id, died_day, family, family_key, name_registry FROM cast "
             "WHERE city_id = ? AND cx = ? AND cy = ? ORDER BY id", (city_id, cx, cy)).fetchall():
             self.names.add(str(r[5]).lower())
             if int(r[7]) == 0:
                 self.living.append((str(r[0]), str(r[1]), str(r[2]), str(r[3]), int(r[4]), str(r[5]), int(r[6]),
-                                    str(r[8])))
+                                    str(r[8]), str(r[9]), str(r[10])))
 
     def mothers(self) -> list[tuple]:
         return [p for p in self.living if p[2] == "female" and p[1] in ("young", "adult") and p[3] == "household"]
@@ -355,7 +361,8 @@ class _TileFolk:
 
     def add(self, child: dict[str, Any]) -> None:
         bisect.insort(self.living, (child["id"], "child", child["sex"], "household", int(child["home_n"]),
-                                    child["name"], 0, child["family"]))
+                                    child["name"], 0, child["family"], child.get("family_key") or "",
+                                    child.get("name_registry") or ""))
         self.names.add(child["name"].lower())
 
     def remove(self, person_id: str) -> None:
@@ -369,8 +376,12 @@ def _newborn(conn, folk: _TileFolk, seed: int, culture: str, city_id: str, cx: i
              rng: random.Random) -> dict[str, Any] | None:
     """One child born into a household of the tile that has a woman of age; None when there is none.
 
-    The child takes the household's family (its head's, the dead head's too;
-    the mother's when the house has no head on record), in the child's form.
+    The child takes the household's family in the child's form: from the
+    household's ``family_key`` by its name registry's rule (app/cast.py: Petrov
+    -> Petrova, Ragnarsson -> Ragnarsdottir, ibn Karim -> bint Karim), with a
+    given name from the same registry. Rows written before the registries (no
+    ``name_registry``) keep the old way: the head's family (the dead head's too;
+    the mother's when the house has no head on record) from example_pools.
     """
     from app import example_pools
 
@@ -379,6 +390,41 @@ def _newborn(conn, folk: _TileFolk, seed: int, culture: str, city_id: str, cx: i
         return None
     mother = mothers[rng.randrange(len(mothers))]
     sex = "female" if rng.random() < 0.5 else "male"
+    reg = name_registry.registry(mother[9]) if mother[9] else None
+    if reg is not None:
+        key = mother[8]
+        family = name_registry.person_form(reg, key, sex)
+        given = reg["given"][sex]
+        firsts = list((reg.get("first") or {}).get(sex) or [])
+        g0 = rng.randrange(len(given))
+        p0 = rng.randrange(len(firsts)) if firsts else 0
+        name = first = ""
+        for pj in range(max(1, len(firsts))):
+            praenomen = firsts[(p0 + pj) % len(firsts)] if firsts else ""
+            for i in range(len(given)):
+                candidate = name_registry.render_in(reg, given[(g0 + i) % len(given)], family, praenomen)
+                if candidate.lower() not in folk.names:
+                    name, first = candidate, given[(g0 + i) % len(given)]
+                    break
+            if name:
+                break
+        if not name:
+            # Every name of the registry is taken with this family here: number it.
+            first = given[g0]
+            base = name_registry.render_in(reg, first, family, firsts[p0] if firsts else "")
+            n = 2
+            while f"{base} {n}".lower() in folk.names:
+                n += 1
+            name = f"{base} {n}"
+        traits = rng.sample(cast_gen._TRAIT_WORDS, 2 + rng.randrange(2))
+        return {
+            "id": f"P{seed_from(seed, _TAG_BIRTH_ID, city_id, cx, cy, day, k):016x}",
+            "city_id": city_id, "cx": cx, "cy": cy, "home_n": mother[4], "workplace_n": None,
+            "name": name, "given": first, "family": family, "family_key": key, "name_registry": reg["id"],
+            "sex": sex, "pronouns": cast_gen.PRONOUNS_FOR_SEX[sex],
+            "age_band": "child", "trade": "", "role": "household", "household": "child", "traits": traits,
+            "mother": mother[0],
+        }
     culture = culture if culture in example_pools._NAMES else "common"
     given = example_pools._given_names(culture, sex)
     head = conn.execute(
@@ -649,7 +695,8 @@ def on_new_game() -> dict[str, Any] | None:
 
             try:
                 result = write_world(conn, world, str(ctx.get("era") or ""), str(ctx.get("culture") or "common"),
-                                     str(ctx.get("magic") or ""), _progress, start_day=start_day)
+                                     str(ctx.get("magic") or ""), _progress, start_day=start_day,
+                                     setting=cast_gen.naming_setting(options if isinstance(options, dict) else {}))
             finally:
                 gp.end(detail="World filled.")
             turn_ledger.note("census", "census_written", **result)

@@ -5,7 +5,8 @@ The engine names everyone it makes from the world seed (Stell, 2026-12-05: "we s
 download large name registries for different time periods and different themes"). A dense town
 tile holds about 2,700 people and a city about 110,000, so the thirty-odd given names per sex in
 ``app.example_pools._NAMES`` run out. This module holds the larger lists. It is additive: it does
-not read or change ``example_pools``, and nothing calls it yet.
+not read or change ``example_pools``. The people the engine makes (app/cast.py) and the census's
+newborns (app/census.py) are named from it.
 
 Two kinds of registry:
 
@@ -323,6 +324,7 @@ def clear_caches() -> None:
     global _REGISTRIES
     _REGISTRIES = None
     _FAMILY_CACHE.clear()
+    _PATRONYMIC_FATHERS.clear()
 
 
 def _load_file(path: Path) -> dict[str, Any]:
@@ -472,10 +474,50 @@ def family_names(culture: Any, era: Any = "", sex: str = "male") -> list[str]:
 
 def render(culture: Any, given: str, family: str = "", *, era: Any = "", first: str = "") -> str:
     """A full name written in the culture's order. ``first`` is Rome's praenomen."""
-    reg = registry_for(culture, era)
+    return render_in(registry_for(culture, era), given, family, first)
+
+
+def render_in(reg: dict[str, Any], given: str, family: str = "", first: str = "") -> str:
+    """A full name written in one registry's order (``render`` for a registry already chosen)."""
     order = reg.get("order", "given family")
     parts = {"given": given or "", "family": family or "", "first": first or ""}
     return " ".join(parts[slot] for slot in order.split() if parts.get(slot))
+
+
+# ---------------------------------------------------------------------------
+# A household's second name, by registry (app/cast.py, app/census.py)
+# ---------------------------------------------------------------------------
+# A household keeps one *key*: its second name in the male (dictionary) form, the form a son of
+# the house carries (Cornelius, Petrov, Nowicki, Ragnarsson, ibn Karim, Fletcher). Each member's
+# own form is read from the key by their sex (Cornelia, Petrova, Nowicka, Ragnarsdottir, bint Karim).
+
+_PATRONYMIC_FATHERS: dict[str, dict[str, str]] = {}
+
+
+def patronymic_in(reg: dict[str, Any], father: str, sex: str = "male") -> str:
+    """The second name a child of ``father`` carries in this registry ('' when it has no patronymic)."""
+    pat = reg.get("patronymic") or {}
+    form = pat.get(sex if sex in SEXES else "male") or ""
+    if not form or not father:
+        return ""
+    stem = father[:-1] if pat.get("drop_final_s") and father.endswith("s") else father
+    return form.replace("{father}", father).replace("{stem}", stem)
+
+
+def person_form(reg: dict[str, Any], key: str, sex: str) -> str:
+    """A household key (male form) in the form for a person of ``sex``."""
+    if not key or sex != "female":
+        return key or ""
+    if reg.get("family_rule") in ("patronymic", "family_or_patronymic") and reg.get("patronymic"):
+        fathers = _PATRONYMIC_FATHERS.get(reg["id"])
+        if fathers is None:
+            fathers = {}
+            for father in reg["given"]["male"]:
+                fathers.setdefault(patronymic_in(reg, father, "male"), father)
+            _PATRONYMIC_FATHERS[reg["id"]] = fathers
+        if key in fathers:
+            return patronymic_in(reg, fathers[key], "female")
+    return _feminine(reg.get("feminine", ""), key)
 
 
 def _is_used(name: str, used: Collection[str]) -> bool:
