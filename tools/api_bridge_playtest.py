@@ -158,6 +158,25 @@ def serve(run: Run, port: int) -> ThreadingHTTPServer:
     return server
 
 
+def roll_world_map(setup: dict[str, Any], preset: str = "", seed: int | None = None) -> dict[str, Any]:
+    """Roll the world map before Start the way the setup page does (POST /api/tiles/generate, then
+    ``world_map_id`` in the Start payload). Returns the setup with ``world_map_id`` set.
+
+    No preset: the one that fits the setup (app/census.py preset_for_options), as a
+    new game with no map gets at Start.
+    """
+    from app.tile_world import generate_scaled_world
+
+    if not preset:
+        from app.census import preset_for_options
+
+        preset = preset_for_options(setup)
+    made = generate_scaled_world(preset_id=preset, seed=seed)
+    out = dict(setup)
+    out["world_map_id"] = str(made.get("id") or made.get("run_id") or "")
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", required=True, type=Path)
@@ -177,6 +196,18 @@ def main() -> int:
         default=0,
         help="also serve the game page on this port, read-only, following each new turn live "
         "(open http://127.0.0.1:<port>/ in a browser)",
+    )
+    ap.add_argument(
+        "--world-preset",
+        default="",
+        help="roll the world map with this preset before Start, as the setup page does (forest_march, "
+        "coastal_scrap, ash_plain, mountain_pass, deep_caverns, orbital_belt, star_lane, frontier_any)",
+    )
+    ap.add_argument(
+        "--map-seed",
+        type=int,
+        default=None,
+        help="the rolled map's seed (with or without --world-preset; alone, the preset fits the setup)",
     )
     args = ap.parse_args()
     run_dir = args.dir.resolve()
@@ -307,6 +338,10 @@ def main() -> int:
             n = max([int(p.stem) for p in run.turns.glob("[0-9][0-9][0-9].json")] or [0])
         else:
             setup = json.loads(args.setup.read_text(encoding="utf-8"))
+            if args.world_preset or args.map_seed is not None:
+                # The map is rolled before Start, as in a real game. With neither flag and
+                # AI_RPG_CENSUS=on, Start rolls one that fits the setup (app/census.py).
+                setup = roll_world_map(setup, args.world_preset, args.map_seed)
             before = {"player": {}, "location": "", "inventory": [], "max_journal": 0, "max_dice": 0}
             run.calls_this_turn = []
             t0 = time.time()

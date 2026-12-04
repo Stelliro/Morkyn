@@ -2164,6 +2164,14 @@ def plan_town_move(conn, chart: dict[str, Any], city: dict[str, Any], text: str,
     if named is not None:
         cx, cy, plot = named
         target = _target_entry(cx, cy, plot, side)
+        row_name = str((view.realized.get(str(plot["id"])) or {}).get("name") or "")
+        if row_name and _named_in(low, row_name) and not _named_in(low, str(plot.get("name") or "")):
+            from app import census as _census_switch
+
+            if _census_switch.enabled():
+                # A venue the story named took this plot under its own name
+                # (census_play.plot_for_new_venue): the walk goes to that name.
+                target["name"] = row_name
         f = plot.get("f")
         if f:
             tside = int(view.town(cx, cy)["side"])

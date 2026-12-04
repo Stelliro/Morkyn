@@ -7335,6 +7335,57 @@ def _snapshot_setting(conn, key: str, rows: dict[str, list[dict[str, Any]]]) -> 
         rows.setdefault("__settings_absent__", []).append({"key": key})
 
 
+def _amend_last_snapshot(conn, extra: dict[str, list[dict[str, Any]]], *, turn: int = 0) -> bool:
+    """Add rows changed after the turn's rewind record was taken (the census's seating after a move).
+
+    A row the record already holds keeps its older copy; new npcs rows are
+    covered by lowering the record's npcs max id to ``__census_max_npcs__``.
+    Only the newest record, and only when it is this turn's (``turn``).
+    """
+    census_max = (extra or {}).get("__census_max_npcs__")
+    plain = {k: v for k, v in (extra or {}).items() if k != "__census_max_npcs__" and isinstance(v, list) and v}
+    if not plain and not census_max:
+        return False
+    row = conn.execute("SELECT id, snapshot FROM turn_snapshots ORDER BY id DESC LIMIT 1").fetchone()
+    if row is None:
+        return False
+    try:
+        snap = json.loads(row["snapshot"])
+    except (TypeError, ValueError):
+        return False
+    if snap.get("format") != "ai-rpg-delta-v1" or (turn and int(snap.get("turn") or 0) != int(turn)):
+        turn_ledger.note("census", "snapshot_amend_skipped", turn=int(turn or 0), snapshot_turn=snap.get("turn"))
+        return False
+    rows = snap.setdefault("rows", {})
+    for table, found in plain.items():
+        bucket = rows.setdefault(table, [])
+        if table in ("settings", "__settings_absent__"):
+            have = {str(r.get("key")) for r in rows.get("settings", [])} | {
+                str(r.get("key")) for r in rows.get("__settings_absent__", [])}
+            for item in found:
+                if str(item.get("key")) not in have:
+                    bucket.append(dict(item))
+                    have.add(str(item.get("key")))
+            continue
+        have_ids = {(r.get("id"), r.get("key")) for r in bucket}
+        for item in found:
+            marker = (item.get("id"), item.get("key"))
+            if marker not in have_ids:
+                bucket.append(dict(item))
+                have_ids.add(marker)
+    if isinstance(census_max, list) and census_max and isinstance(census_max[0], dict):
+        max_ids = snap.setdefault("max_ids", {})
+        for table, before in census_max[0].items():
+            if table in max_ids:
+                max_ids[table] = min(int(max_ids[table]), int(before or 0))
+    conn.execute("UPDATE turn_snapshots SET snapshot = ? WHERE id = ?", (json.dumps(snap, ensure_ascii=True), int(row["id"])))
+    return True
+
+
+# The turns the census seats people on (AI_RPG_CENSUS=on; app/census_play.py).
+_CENSUS_SEAT_KINDS = frozenset({"player", "continue", "opening", "wait"})
+
+
 def _save_snapshot(
     conn,
     turn: int,
@@ -16351,6 +16402,17 @@ def _upsert_location(
     new_id = int(cursor.lastrowid)
     if resolved_kind and resolved_parent and resolved_parent != new_id:
         stamp_venue_fields(conn, new_id, parent_id=resolved_parent, kind=resolved_kind)
+        # Where the census made the people (AI_RPG_CENSUS=on), a venue the story names
+        # in the player's town is a real plot of its kind, so its keeper is the census's.
+        from app import census as _census_switch
+
+        if _census_switch.enabled():
+            try:
+                from app import census_play
+
+                census_play.plot_for_new_venue(conn, new_id)
+            except Exception as exc:
+                turn_ledger.note("census", "venue_plot_failed", venue=new_id, error=f"{type(exc).__name__}: {exc}"[:160])
     elif building_parent and building_parent != new_id:
         conn.execute("UPDATE locations SET parent_id = ? WHERE id = ?", (building_parent, new_id))
         turn_ledger.note("place", "building_in_place", name=name, parent=building_parent)
@@ -35638,12 +35700,14 @@ def play_turn(
     from app import census as _census_switch
 
     census_on = _census_switch.enabled()
-    if census_on and input_kind in {"player", "continue"}:
+    if census_on and input_kind in _CENSUS_SEAT_KINDS:
         try:
             from app import census_play
 
             with connect().closing() as c_seat:
-                seated_now = census_play.seat_turn(c_seat, pre_rows=pre_snapshot_rows)
+                seated_now = census_play.seat_turn(
+                    c_seat, pre_rows=pre_snapshot_rows,
+                    reason=input_kind if input_kind in {"opening", "wait"} else "turn")
             if seated_now:
                 context = get_state(include_hidden=True)
         except Exception as exc:
@@ -37021,7 +37085,7 @@ def play_turn(
     )
     # The census after the turn (app/census_play.py): who the player is with stays,
     # names told are known, a move seats the new place, and one ledger note.
-    if census_on and input_kind in {"player", "continue"}:
+    if census_on and input_kind in _CENSUS_SEAT_KINDS:
         try:
             from app import census_play
 
@@ -37033,6 +37097,15 @@ def play_turn(
                 )
         except Exception as exc:
             turn_ledger.note("census", "after_turn_crashed", error=f"{type(exc).__name__}: {exc}"[:200])
+    elif census_on:
+        # Any other turn (an event, a fight scene): a census person it killed is dead in the census too.
+        try:
+            from app import census_play
+
+            with connect().closing() as c_dead:
+                census_play.sync_deaths(c_dead)
+        except Exception as exc:
+            turn_ledger.note("census", "death_sync_crashed", error=f"{type(exc).__name__}: {exc}"[:200])
     # People this turn created did not exist when the pin above ran, so their
     # first scene never pinned them (7B run 7: Oriel was "his voice" on T1 and
     # "she" from T2). Pin them from the prose that shipped.

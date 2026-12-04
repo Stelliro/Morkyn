@@ -180,6 +180,10 @@ def spot_of(conn, location_id: int | None = None) -> dict[str, Any] | None:
     city_id = str(loc["city_id"] or "") if "city_id" in keys else ""
     pos = tm.get_position(conn)
     is_settlement = (city_id and not str(loc["kind"] or "") and not int(loc["parent_id"] or 0))
+    if not is_settlement and pos and not str(loc["kind"] or "") and _is_start_place(conn, int(location_id), pos):
+        # The setup's start place, filed under the town it stands in (town_moves.file_untied_here):
+        # the street the opening stood the player on.
+        city_id, is_settlement = str(pos.get("city_id") or ""), True
     if is_settlement and pos and str(pos.get("city_id") or "") == city_id and not str(pos.get("inside") or ""):
         cx, cy = int(pos.get("cx") or 0), int(pos.get("cy") or 0)
         if census.tile_numbers(conn, city_id, cx, cy) is None:
@@ -201,6 +205,70 @@ def spot_of(conn, location_id: int | None = None) -> dict[str, Any] | None:
         if label not in _report()["unplotted"]:
             _report()["unplotted"].append(label)
     return None
+
+
+def _is_start_place(conn, location_id: int, pos: dict[str, Any]) -> bool:
+    """The opening's start place (no plot of its own) in the town the player stands in."""
+    from app import town_moves as tm
+
+    spot = tm._start_spot(conn)
+    return bool(spot) and int(spot.get("place_id") or 0) == int(location_id) \
+        and str(spot.get("city_id") or "") == str(pos.get("city_id") or "")
+
+
+def place_at_start(conn) -> dict[str, Any] | None:
+    """A new game: stand the player on the street of the map's town where play begins. Never raises.
+
+    The same placement the first turn's town plan makes (town_moves.entry_tile
+    with no step, then the start place filed under the town and its spot
+    remembered, as apply_town_turn does for the opening), done at Start so the
+    census has a spot for the opening itself. A start outside any town is noted.
+    """
+    from app import town_moves as tm
+
+    try:
+        chart = tm.world_chart(conn)
+        if chart is None:
+            return None
+        pos = tm.get_position(conn)
+        if not pos:
+            pos = tm.enter_town(conn, chart, None, move_location=False)
+        if not pos:
+            turn_ledger.note("census", "start_not_in_town", cell=list(tm.player_cell(chart)))
+            return None
+        city = tm.city_by_id(chart, str(pos.get("city_id") or ""))
+        if city is not None:
+            filed = tm.file_untied_here(conn, city)
+            if filed:
+                tm.remember_start_spot(conn, filed, pos)
+        conn.commit()
+        return pos
+    except Exception as exc:
+        turn_ledger.note("census", "start_placing_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+        return None
+
+
+def _start_note(conn, spot: dict[str, Any] | None, seated: int, others: int) -> None:
+    """The engine's one note at Start: the census totals, the map, the start spot, who the opening seated."""
+    from app import census
+
+    try:
+        meta = census._meta(conn)
+        totals = conn.execute("SELECT COUNT(*), COALESCE(SUM(population), 0) FROM cast_tiles").fetchone()
+        place = ""
+        if spot:
+            row = conn.execute("SELECT name FROM locations WHERE id = ?", (int(spot["location_id"]),)).fetchone()
+            place = str(row[0] or "") if row else ""
+        where = None
+        if spot:
+            where = {"town": str((spot.get("city") or {}).get("name") or ""), "city_id": spot.get("city_id"),
+                     "cell": [spot.get("cx"), spot.get("cy")], "plot": spot.get("plot"),
+                     "point": list(spot["point"]) if spot.get("point") is not None else None,
+                     "kind": spot.get("kind"), "place": place}
+        turn_ledger.note("census", "census_start", map=str(meta.get("world") or ""), tiles=int(totals[0] or 0),
+                         people=int(totals[1] or 0), start=where, seated=int(seated), others=int(others))
+    except Exception as exc:
+        turn_ledger.note("census", "census_start_note_failed", error=f"{type(exc).__name__}: {exc}"[:200])
 
 
 def _minute(conn) -> int:
@@ -498,17 +566,21 @@ def seat_turn(conn, *, pre_rows: dict | None = None, reason: str = "turn") -> di
     from app import census, day_plan
     from app import world as W
 
-    if reason == "turn":
+    if reason != "after_move":
         _REPORT.value = None  # a new turn's note starts empty
     try:
-        spot = spot_of(conn)
-        if spot is None:
-            return None
         if pre_rows is not None:
+            # Taken before anything else, a turn that starts outside any tile too:
+            # after_turn writes the state on every turn.
             W._snapshot_setting(conn, SEATING_KEY, pre_rows)
             W._snapshot_setting(conn, day_plan.AWAY_KEY, pre_rows)
             if "__census_max_npcs__" not in pre_rows:
                 pre_rows["__census_max_npcs__"] = [{"npcs": W._max_id(conn, "npcs")}]
+        spot = spot_of(conn)
+        if spot is None:
+            if reason == "opening":
+                _start_note(conn, None, 0, 0)
+            return None
         here = int(spot["location_id"])
         minute = _minute(conn)
         state = load_state(conn)
@@ -574,6 +646,8 @@ def seat_turn(conn, *, pre_rows: dict | None = None, reason: str = "turn") -> di
         held = state.get("held") if isinstance(state.get("held"), dict) else {}
         state["held"] = {k: v for k, v in held.items() if int(v or 0) == here}
         save_state(conn, state)
+        if reason == "opening":
+            _start_note(conn, spot, len(seated_ids), len(rest))
         return {"spot": {k: spot[k] for k in ("city_id", "cx", "cy", "plot", "kind")}, "seated": sorted(seated_ids),
                 "others": len(rest), "reason": reason}
     except Exception as exc:
@@ -793,6 +867,73 @@ def venue_keeper(conn, venue_id: int) -> int | None:
     return npc_id
 
 
+def plot_for_new_venue(conn, venue_id: int) -> str:
+    """A venue the story names in the town the player stands in takes a real plot of its kind. Returns the plot ref.
+
+    The model may name places; the town grid has the buildings. A new venue row
+    with no plot (world._upsert_location: LOC_NEW, a building named in passing,
+    a requested shop) under the settlement row of the player's town takes the
+    nearest plot of its kind in the player's cell that is no place yet and that
+    no other person claims, a plot whose name the player has not read first. The
+    story's name stays the row's name. Its keeper and staff are then the census
+    people of that plot. No plot of that
+    kind in the cell: noted, and the row stays as it is (today's rules).
+    """
+    from app import census
+    from app import town_grid as tg
+    from app import town_moves as tm
+
+    row = conn.execute("SELECT * FROM locations WHERE id = ?", (int(venue_id),)).fetchone()
+    if row is None or str(row["plot_id"] or "") or not str(row["kind"] or ""):
+        return ""
+    if not census._meta(conn).get("world"):
+        return ""
+    pos = tm.get_position(conn)
+    chart = tm.world_chart(conn)
+    if not pos or chart is None:
+        return ""
+    city = tm.city_by_id(chart, str(pos.get("city_id") or ""))
+    if city is None:
+        return ""
+    settle = tm.settlement_row(conn, city, create=False)
+    if not settle or int(row["parent_id"] or 0) != int(settle):
+        return ""  # not a building of the town the player stands in
+    kind = str(row["kind"])
+    cx, cy = int(pos["cx"]), int(pos["cy"])
+    town = tg.stored_cell(conn, chart, cx, cy)
+    if town is None:
+        return ""
+    city_id = str(city.get("id") or "")
+    realized = tm._realized_rows(conn, city_id)
+    claimed = {str(r[0]) for r in conn.execute(
+        "SELECT workplace_plot FROM npcs WHERE COALESCE(cast_id, '') = '' AND COALESCE(workplace_plot, '') LIKE ?",
+        (f"{city_id}.%",)).fetchall()}
+    know = tm._Knowledge(conn, chart, town, realized=realized.keys())
+    side = int(town["side"])
+    dist = tm._road_dist(town, tm._pos_index(pos, side))
+    best = None
+    for plot in town["plots"]:
+        ref = str(plot.get("id") or "")
+        if not tm._kind_matches(plot, kind) or ref in realized or ref in claimed:
+            continue
+        key = (1 if know.name_known(plot) else 0, tm._plot_score(pos, cx, cy, plot, dist, side))
+        if best is None or key < best[0]:
+            best = (key, plot)
+    if best is None:
+        turn_ledger.note("census", "venue_unplotted", venue=int(venue_id), name=str(row["name"] or "")[:80], kind=kind,
+                         why="no free plot of that kind in this part of town")
+        return ""
+    plot = best[1]
+    ref = str(plot["id"])
+    conn.execute("UPDATE locations SET plot_id = ?, city_id = ? WHERE id = ?", (ref, city_id, int(venue_id)))
+    # The grid's own name needs no alias: the town planner finds a realized plot by
+    # its grid name and by its row's name alike (town_moves._plot_named).
+    grid_name = str(plot.get("name") or "").strip()
+    turn_ledger.note("census", "venue_plotted", venue=int(venue_id), name=str(row["name"] or "")[:80], kind=kind,
+                     plot=ref, grid_name=grid_name[:80], name_known=bool(best[0][0]))
+    return ref
+
+
 def census_workplace(conn, npc: Any) -> int | None:
     """plan_npc_workplace for a census person: their own plot's place (0 while it is not a place); None for others."""
     try:
@@ -913,12 +1054,85 @@ def after_turn(conn, *, player_input: str = "", narration: str = "", result: dic
         state["held"] = held
         state["known"] = sorted(known)
         save_state(conn, state)
+        sync_deaths(conn)
         if here and here != place:
-            seat_turn(conn, reason="after_move")
+            # The turn's rewind record was taken before this: the rows the seating
+            # changes go into it now, so a rewind puts them back.
+            moved_rows: dict[str, list[dict[str, Any]]] = {}
+            seat_turn(conn, pre_rows=moved_rows, reason="after_move")
+            from app import world as W
+
+            W._amend_last_snapshot(conn, moved_rows, turn=int(turn or 0))
     except Exception as exc:
         turn_ledger.note("census", "after_turn_failed", error=f"{type(exc).__name__}: {exc}"[:200])
     finally:
         _flush_report()
+
+
+def _world_day(conn) -> int:
+    try:
+        row = conn.execute("SELECT value FROM pacing WHERE key = 'world_day'").fetchone()
+        return max(1, int(float(row[0]))) if row else 1
+    except Exception:
+        return 1
+
+
+DIED_IN_PLAY = "in play"
+
+
+def sync_deaths(conn) -> list[str]:
+    """A seated census person who died in play is dead in the census too: died_day, the tile's numbers, a history row.
+
+    Read from the npcs rows (died_turn set), so it holds whichever code killed
+    them. Never raises; each death is in the turn's note.
+    """
+    out: list[str] = []
+    try:
+        rows = conn.execute(
+            "SELECT n.id AS npc_id, n.name AS name, c.id AS cid, c.city_id, c.cx, c.cy, c.age_band FROM npcs n "
+            "JOIN cast c ON c.id = n.cast_id WHERE COALESCE(n.died_turn, 0) > 0 AND c.died_day = 0").fetchall()
+        if not rows:
+            return out
+        day = _world_day(conn)
+        for r in rows:
+            conn.execute("UPDATE cast SET died_day = ? WHERE id = ? AND died_day = 0", (day, str(r["cid"])))
+            conn.execute("UPDATE cast_tiles SET population = population - 1, died = died + 1 "
+                         "WHERE city_id = ? AND cx = ? AND cy = ?", (str(r["city_id"]), int(r["cx"]), int(r["cy"])))
+            conn.execute("INSERT INTO cast_history (day, city_id, cx, cy, kind, person_id, note) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                         (day, str(r["city_id"]), int(r["cx"]), int(r["cy"]), "death", str(r["cid"]),
+                          f"{DIED_IN_PLAY}: npc {int(r['npc_id'])}"))
+            out.append(str(r["name"] or ""))
+        turn_ledger.note("census", "died_in_play", people=out[:20], day=day)
+        try:
+            from app import day_plan
+
+            day_plan.clear_caches()
+        except Exception:
+            pass
+    except Exception as exc:
+        turn_ledger.note("census", "death_sync_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+    return out
+
+
+def _undo_deaths_in_play(conn) -> int:
+    """After a rewind: a census death in play whose npcs row is alive again (or gone) is taken back."""
+    undone = 0
+    for r in conn.execute(
+        "SELECT c.id, c.city_id, c.cx, c.cy, c.died_day, c.npc_id FROM cast c WHERE c.died_day != 0 AND c.npc_id != 0"
+    ).fetchall():
+        npc = conn.execute("SELECT died_turn FROM npcs WHERE id = ?", (int(r["npc_id"]),)).fetchone()
+        if npc is not None and int(npc["died_turn"] or 0) > 0:
+            continue
+        hist = conn.execute("SELECT id FROM cast_history WHERE kind = 'death' AND person_id = ? AND note LIKE ? "
+                            "ORDER BY id DESC LIMIT 1", (str(r["id"]), f"{DIED_IN_PLAY}:%")).fetchone()
+        if hist is None:
+            continue  # a death the tile rolls made (never a met person): not this rule's
+        conn.execute("DELETE FROM cast_history WHERE id = ?", (int(hist["id"]),))
+        conn.execute("UPDATE cast SET died_day = 0 WHERE id = ?", (str(r["id"]),))
+        conn.execute("UPDATE cast_tiles SET population = population + 1, died = died - 1 "
+                     "WHERE city_id = ? AND cx = ? AND cy = ?", (str(r["city_id"]), int(r["cx"]), int(r["cy"])))
+        undone += 1
+    return undone
 
 
 def on_rewind(conn) -> None:
@@ -926,6 +1140,12 @@ def on_rewind(conn) -> None:
     if not active():
         return
     try:
+        undone = _undo_deaths_in_play(conn)
+        if undone:
+            turn_ledger.note("census", "deaths_in_play_rewound", count=undone)
+            from app import day_plan
+
+            day_plan.clear_caches()
         conn.execute(
             "UPDATE cast SET npc_id = 0 WHERE npc_id != 0 AND npc_id NOT IN (SELECT id FROM npcs)")
     except Exception as exc:

@@ -210,3 +210,30 @@ parties involved and filling in the text with the prefixed name".
    notes it.
 
 The answer is a pick from a list, the task the 8B does best, and the engine does the writing.
+
+## 7. The census in a real new game (2026-12-05)
+
+The first live 8B run with the switch on never used the census: the harness started from a setup
+JSON with no world map (ledger `census_no_world_map`). With a rolled map the census was written,
+but the player's start place (the setup's name, filed under the map's town) had no spot, so nobody
+was seated until the player walked into a plot; a venue the story named got no plot and no census
+keeper. Now, all behind `AI_RPG_CENSUS=on` (tests/test_census_start.py):
+
+- **Start.** A new game with no world map rolls one that fits the setup
+  (`census.preset_for_options`, seed from the campaign seed; about 0.6 s), made active and pinned.
+  After the census is written the player is stood on the street of the map's town where play begins
+  (`census_play.place_at_start`: the same placement and start-place filing the first turn's town
+  plan makes), so the opening has a spot. The setup's start place stays the place the player is in,
+  filed under the town (the existing rule); `spot_of` reads it as the street.
+- **Seating** runs on opening and wait turns too. The opening writes one note, `census_start`
+  (map, tiles, people, start spot, seated, others).
+- **A venue the story names** (any new venue row, `world._upsert_location`) under the player's town
+  takes the nearest free plot of its kind in the player's cell, a plot whose name the player has not
+  read first; the story's name is kept. None free: `venue_unplotted`, kept as today.
+- **Deaths in play** set `cast.died_day`, the tile's numbers and a `cast_history` row (note
+  `in play: ...`); a rewind that revives the row takes them back. Seating after a move is added to
+  the turn's rewind record, and the seating state is recorded on a turn begun off any tile.
+- The harness takes `--world-preset <id>` and `--map-seed <n>` (tools/api_bridge_playtest.py).
+
+The street is often empty: a street spot seats only people walking within 40 m now (day_plan's
+STREET_RADIUS_METRES), and in the probe city that was 0 to 2 people at most hours.

@@ -666,10 +666,69 @@ def history_since(conn, day: int, city_id: str | None = None) -> list[dict[str, 
 # ---------------------------------------------------------------------------
 
 
+# Which map preset a new game with no rolled map gets, by the setup's era (the
+# setup page's own list, app/db.py world_presets). A world the setup calls ruined
+# gets the post-collapse preset whatever its era.
+_PRESET_BY_ERA = {"preindustrial": "forest_march", "industrial": "coastal_scrap", "modern": "frontier_any",
+                  "future": "orbital_belt"}
+_SPACE_WORDS = re.compile(r"\b(?:space|star\s*ships?|starship|interstellar|galac\w*|planets?|orbit\w*)\b", re.I)
+_RUIN_WORDS = re.compile(r"\b(?:post[-\s]?apocalyp\w*|apocalyp\w*|post[-\s]?collapse|wasteland|nuclear\s+winter)\b", re.I)
+
+
+def preset_for_options(options: dict[str, Any] | None) -> str:
+    """The world map preset that fits a setup (its era and its words): what Start rolls when no map was rolled."""
+    from app.example_pools import world_context
+
+    opts = options if isinstance(options, dict) else {}
+    text = " ".join(str(opts.get(k) or "") for k in ("world_style", "custom_style", "tech_level"))
+    if _RUIN_WORDS.search(text):
+        return "ash_plain"
+    era = str(world_context(opts).get("era") or "preindustrial")
+    if era == "future" and _SPACE_WORDS.search(text):
+        return "star_lane"
+    return _PRESET_BY_ERA.get(era, "forest_march")
+
+
+def _world_map_for_new_game(options: dict[str, Any]) -> str:
+    """A new game started with no world map (a setup JSON with none): roll one as the setup page would.
+
+    The preset fits the setup (preset_for_options), the seed comes from the
+    campaign seed, and the map is made the active one and pinned to this game.
+    Returns the map id, or "" when it could not be made (noted).
+    """
+    from app import turn_ledger
+    from app.db import connect
+    from app.tile_world import generate_scaled_world, pin_campaign_map, promote_setup_draft_map
+
+    t0 = time.perf_counter()
+    preset = preset_for_options(options)
+    try:
+        from app.rng import campaign_seed
+
+        seed = seed_from(int(campaign_seed()), "census_world_map") % (2**31 - 1) or 1
+    except Exception:
+        seed = None
+    try:
+        made = generate_scaled_world(preset_id=preset, seed=seed)
+        with connect().closing() as conn:
+            # Start has run: the roll may have been filed as a setup draft (take_rolled_map).
+            promote_setup_draft_map(conn, str(made.get("id") or ""))
+            pin_campaign_map(conn)
+    except Exception as exc:
+        turn_ledger.note("census", "census_map_failed", preset=preset, error=f"{type(exc).__name__}: {exc}"[:200])
+        return ""
+    turn_ledger.note("census", "census_map_made", map=str(made.get("id") or ""), preset=preset, seed=made.get("seed"),
+                     seconds=round(time.perf_counter() - t0, 2))
+    return str(made.get("id") or "")
+
+
 def on_new_game() -> dict[str, Any] | None:
     """After Start stored the world and its options: write the active world's census.
 
-    Opens its own connection. Off, or no world-scale map: nothing. Never raises.
+    Opens its own connection. Off: nothing. A new game with no world-scale map
+    gets one rolled first (_world_map_for_new_game). The player is then stood on
+    the street of the town where play begins (census_play.place_at_start), so the
+    opening has a spot. Never raises.
     """
     if not enabled():
         return None
@@ -681,16 +740,27 @@ def on_new_game() -> dict[str, Any] | None:
         from app.example_pools import world_context
         from app.tile_world import get_map
 
+        def _usable(chart: dict[str, Any] | None) -> bool:
+            return bool(chart) and str(chart.get("scale") or "") == "world" and bool(chart.get("cities"))
+
         with connect().closing() as conn:
-            world = get_map(None, conn=conn)
-            if not world or str(world.get("scale") or "") != "world" or not world.get("cities"):
-                turn_ledger.note("census", "census_no_world_map")
-                return None
             row = conn.execute("SELECT value FROM settings WHERE key = 'playthrough_options'").fetchone()
             try:
                 options = json.loads(row[0]) if row else {}
             except (TypeError, ValueError):
                 options = {}
+            has_map = _usable(get_map(None, conn=conn))
+        map_seconds = 0.0
+        if not has_map:
+            # Rolled on connections of its own (generate_scaled_world opens them).
+            t_map = time.perf_counter()
+            _world_map_for_new_game(options if isinstance(options, dict) else {})
+            map_seconds = round(time.perf_counter() - t_map, 2)
+        with connect().closing() as conn:
+            world = get_map(None, conn=conn)
+            if not _usable(world):
+                turn_ledger.note("census", "census_no_world_map")
+                return None
             ctx = world_context(options if isinstance(options, dict) else {})
             day_row = conn.execute("SELECT value FROM pacing WHERE key = 'world_day'").fetchone()
             start_day = int(float(day_row[0])) if day_row else 1
@@ -708,7 +778,14 @@ def on_new_game() -> dict[str, Any] | None:
                                      setting=cast_gen.naming_setting(options if isinstance(options, dict) else {}))
             finally:
                 gp.end(detail="World filled.")
+            if map_seconds:
+                result["map_seconds"] = map_seconds
             turn_ledger.note("census", "census_written", **result)
+            from app import census_play
+
+            pos = census_play.place_at_start(conn)
+            if pos:
+                result["start"] = {k: pos.get(k) for k in ("city_id", "cx", "cy", "fx", "fy", "plot")}
             return result
     except Exception as exc:  # the game starts without a census rather than not at all
         turn_ledger.note("census", "census_write_failed", error=f"{exc.__class__.__name__}: {exc}"[:200])

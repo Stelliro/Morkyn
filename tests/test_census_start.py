@@ -1,0 +1,560 @@
+"""
+The census in a real new game (docs/PremadePeople.md; app/census.py on_new_game, app/census_play.py).
+
+The first live 8B run with AI_RPG_CENSUS=on never used the census: the harness
+started from a setup JSON with no world map, so nobody was made and every
+person was the model's. These tests start games the way the setup page does
+(a rolled world map, world_map_id at Start) and with no map at all, and hold:
+the census is written at Start and the player stands on a street of the
+map's town with a spot from the opening on; the opening seats the people of
+that street and the narrator reads them; walking into the inn lands in a
+plotted venue whose keeper is the census keeper; a venue the narrator names
+takes the nearest free plot of its kind (or is noted and kept as today); a
+new game with no map rolls one; the harness flags roll a map; a death in play
+reaches the census and a rewind takes it back; a rewind puts back people the
+seating moved after a move and the seating state of a turn begun off any
+tile. With the switch off nothing of this happens. No model runs: the turn's
+draft is a fake, and the census is written for the start city only (the
+whole world is the same code, 20-30 s).
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tools"))
+from playtest_setup_presets import isolated_data_env  # noqa: E402
+
+_TMP = Path(tempfile.mkdtemp(prefix="morkyn-census-start-"))
+_ENV = isolated_data_env(str(_TMP))
+for _key, _name in (
+    ("AI_RPG_IDEA_BANK", "idea_bank.json"),
+    ("AI_RPG_LAUNCHER_PREFS", "launcher_prefs.json"),
+    ("AI_RPG_SKILL_LIBRARY", "skill_library.json"),
+):
+    _ENV.setdefault(_key, str(_TMP / _name))
+_ENV.setdefault("AI_RPG_PACK_DIR", str(_TMP / "packs"))
+WRITER_OFF = {
+    "AI_RPG_NARRATION_PIPELINE": "0",
+    "AI_RPG_NARRATION_PIPELINE_CONSOLIDATE": "1",
+    "AI_RPG_FAST_VERIFICATION": "1",
+    "AI_RPG_DSL_SKIP_VERIFY": "1",
+    "AI_RPG_DRAFT_MODE": "dsl",
+}
+_SAVED: dict[str, str | None] = {}
+MAP_PRESET, MAP_SEED = "forest_march", 4242
+
+
+def setUpModule():
+    _SAVED.update({k: os.environ.get(k) for k in list(_ENV) + ["AI_RPG_CENSUS", "AI_RPG_DB"]})
+    os.environ.update(_ENV)
+    os.environ.pop("AI_RPG_CENSUS", None)
+    assert "STELLIROS_WORKSHOP" not in os.environ["AI_RPG_DB"]
+
+
+def tearDownModule():
+    for key, value in _SAVED.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+
+
+def _setup() -> dict:
+    return json.loads((ROOT / "docs" / "showcase" / "thornhallow-setup.json").read_text(encoding="utf-8"))
+
+
+@contextlib.contextmanager
+def _census_on():
+    with mock.patch.dict(os.environ, {"AI_RPG_CENSUS": "on"}):
+        yield
+
+
+@contextlib.contextmanager
+def _start_city_only():
+    """write_world for the city the map starts the player in (the same code as the whole world, faster)."""
+    from app import census
+    from app import town_grid as tg
+    from app import town_moves as tm
+
+    real = census.write_world
+
+    def one_city(conn, world, *args, **kwargs):
+        located = tg._locate(world, *tm.player_cell(world))
+        return real(conn, {**world, "cities": [located[0]] if located else []}, *args, **kwargs)
+
+    with mock.patch.object(census, "write_world", side_effect=one_city):
+        yield
+
+
+@contextlib.contextmanager
+def _notes():
+    from app import turn_ledger
+
+    got: list[tuple[str, str, dict]] = []
+    real = turn_ledger.note
+
+    def record(area, decision, **detail):
+        got.append((area, decision, detail))
+        return real(area, decision, **detail)
+
+    with mock.patch.object(turn_ledger, "note", side_effect=record):
+        yield got
+
+
+def _fake(narration: str, seen: dict | None = None, before=None, **extra):
+    def generate(context, model_input):
+        if seen is not None:
+            seen["context"] = context
+        if before is not None:
+            before()
+        return {
+            "scene_plan": {"goal": "go on", "focus_points": []},
+            "narration_segments": [{"label": "scene", "text": narration}],
+            "narration": narration,
+            "player": {},
+            "self_check": {"passed": True, "issues_found": [], "corrections_made": []},
+            "turn_summary": "the player looks around",
+            "scene_focus": "talk",
+            **extra,
+        }
+
+    return generate
+
+
+_STREET = "You stand in the street. Carts pass and a bell rings somewhere."
+
+
+def _play(text: str, narration: str = _STREET, seen: dict | None = None, **extra) -> dict:
+    from app import world
+
+    with mock.patch.dict(os.environ, WRITER_OFF), \
+            mock.patch.object(world, "generate_turn", side_effect=_fake(narration, seen, **extra)):
+        return world.play_turn(text)
+
+
+def _opening(seen: dict | None = None) -> dict:
+    from app import world
+
+    with mock.patch.dict(os.environ, WRITER_OFF), \
+            mock.patch.object(world, "generate_turn", side_effect=_fake(_STREET, seen)):
+        return world.play_opening_turn()
+
+
+def _rows(sql: str, *args) -> list[dict]:
+    from app.db import connect
+
+    with connect().closing() as conn:
+        return [dict(r) for r in conn.execute(sql, args).fetchall()]
+
+
+def _scalar(sql: str, *args):
+    from app.db import connect
+
+    with connect().closing() as conn:
+        row = conn.execute(sql, args).fetchone()
+    return row[0] if row else None
+
+
+def _new_db(name: str) -> None:
+    from app import day_plan, town_grid as tg
+    from app.db import init_db
+
+    os.environ["AI_RPG_DB"] = str(_TMP / name)
+    tg.clear_caches()
+    day_plan.clear_caches()
+    init_db()
+
+
+def _start(name: str, *, with_map: bool, census: bool) -> dict:
+    """A new game as the setup page starts one (a rolled map) or as the old harness did (none)."""
+    from app import world
+
+    _new_db(name)
+    setup = _setup()
+    if with_map:
+        from api_bridge_playtest import roll_world_map
+
+        setup = roll_world_map(setup, MAP_PRESET, MAP_SEED)
+    with contextlib.ExitStack() as stack:
+        if census:
+            stack.enter_context(_census_on())
+            stack.enter_context(_start_city_only())
+        notes = stack.enter_context(_notes())
+        world.start_playthrough(setup)
+    return {"setup": setup, "notes": notes}
+
+
+_BASE: dict[str, Path] = {}
+_COPIES = [0]
+
+
+def _base_game() -> None:
+    """A copy of one game started with the switch on and a rolled map, before the opening."""
+    from app import day_plan, town_grid as tg
+
+    if "on" not in _BASE:
+        _start("base-on.db", with_map=True, census=True)
+        _BASE["on"] = Path(os.environ["AI_RPG_DB"])
+    _COPIES[0] += 1
+    target = _TMP / f"copy-{_COPIES[0]}.db"
+    shutil.copy(_BASE["on"], target)
+    os.environ["AI_RPG_DB"] = str(target)
+    tg.clear_caches()
+    day_plan.clear_caches()
+
+
+def _position() -> dict | None:
+    from app import town_moves as tm
+    from app.db import connect
+
+    with connect().closing() as conn:
+        return tm.get_position(conn)
+
+
+def _spot() -> dict | None:
+    from app import census_play
+    from app.db import connect
+
+    with connect().closing() as conn:
+        return census_play.spot_of(conn)
+
+
+def _busiest_street_minute() -> int:
+    """The minute of day 1 (06:00-22:00) with the most people passing the player's street spot."""
+    from app import day_plan
+    from app.db import connect
+
+    pos = _position()
+    best, best_n = 8 * 60, -1
+    with connect().closing() as conn:
+        for minute in range(6 * 60, 22 * 60, 5):
+            n = len(day_plan.who_is_on_street(conn, pos["city_id"], int(pos["cx"]), int(pos["cy"]),
+                                              (int(pos["fx"]), int(pos["fy"])), minute))
+            if n > best_n:
+                best, best_n = minute, n
+    return best
+
+
+def _set_clock(minute: int, day: int = 1) -> None:
+    from app import world
+    from app.db import connect
+
+    with connect().closing() as conn:
+        world.init_world_clock(conn, day=day, minute=minute)
+
+
+def _here() -> dict:
+    return _rows("SELECT l.* FROM player p JOIN locations l ON l.id = p.current_location_id WHERE p.id = 1")[0]
+
+
+def _settlement_id() -> int:
+    return int(_scalar("SELECT id FROM locations WHERE COALESCE(city_id, '') != '' AND COALESCE(kind, '') = '' "
+                       "AND COALESCE(parent_id, 0) = 0 ORDER BY id LIMIT 1") or 0)
+
+
+class StartWithAMap(unittest.TestCase):
+    def setUp(self):
+        _base_game()
+
+    def test_the_census_is_written_and_the_player_stands_on_a_street_of_the_maps_town(self):
+        self.assertGreater(_scalar("SELECT COUNT(*) FROM cast"), 0)
+        pos = _position()
+        self.assertTrue(pos, "town_position is set at Start")
+        here = _here()
+        # The setup's start place is filed under the map's town (the existing rule, town_moves.file_untied_here).
+        self.assertEqual(here["name"], "Thornhallow")
+        self.assertEqual(int(here["parent_id"]), _settlement_id())
+        town = _rows("SELECT name, city_id FROM locations WHERE id = ?", _settlement_id())[0]
+        self.assertEqual(town["city_id"], pos["city_id"])
+        spot = _spot()
+        self.assertIsNotNone(spot)
+        self.assertEqual(spot["kind"], "street")
+        self.assertEqual(tuple(spot["point"]), (int(pos["fx"]), int(pos["fy"])))
+
+    def test_the_opening_seats_the_people_of_the_start_street_and_the_narrator_reads_them(self):
+        from app import prompts
+
+        _set_clock(_busiest_street_minute())
+        seen: dict = {}
+        with _census_on(), _notes() as notes:
+            _opening(seen)
+        here = _here()
+        seated = _rows("SELECT name FROM npcs WHERE COALESCE(cast_id, '') != '' AND location_id = ?", here["id"])
+        self.assertTrue(seated, "someone passing the start street is seated for the opening")
+        view = prompts._place_view(seen["context"]) or {}
+        names = [p.get("name") for p in view.get("people") or []]
+        for row in seated:
+            self.assertIn(row["name"], names)
+        people = {p["name"]: p for p in view.get("people") or []}
+        first = people[seated[0]["name"]]
+        self.assertEqual(first.get("doing"), "walking")
+        self.assertIs(first.get("name_known"), False)
+        self.assertTrue(first.get("passing"), first)
+        start = [n for n in notes if n[:2] == ("census", "census_start")]
+        self.assertEqual(len(start), 1, notes)
+        detail = start[0][2]
+        self.assertEqual(detail["seated"], len(seated))
+        self.assertEqual(detail["start"]["kind"], "street")
+        self.assertEqual(detail["start"]["place"], "Thornhallow")
+        self.assertGreater(detail["people"], 0)
+        self.assertTrue(detail["map"])
+
+    def test_walking_into_the_inn_lands_in_a_plotted_venue_kept_by_the_census_keeper(self):
+        from app import census
+
+        with _census_on():
+            _opening()
+            _play("I walk into the inn.", "You push open the door of the inn. Warm air and the smell of ale.")
+        here = _here()
+        self.assertEqual(here["kind"], "inn")
+        self.assertTrue(here["plot_id"])
+        keeper = _rows("SELECT * FROM npcs WHERE id = ?", int(here["keeper_npc_id"]))[0]
+        self.assertTrue(keeper["cast_id"])
+        person = _rows("SELECT * FROM cast WHERE id = ?", keeper["cast_id"])[0]
+        self.assertEqual(person["role"], "keeper")
+        spot = _spot()
+        self.assertEqual(int(person["workplace"]), int(spot["plot"]))
+        from app.db import connect
+
+        with connect().closing() as conn:
+            self.assertIsNotNone(census.tile_numbers(conn, spot["city_id"], spot["cx"], spot["cy"]))
+
+    def test_a_venue_the_narrator_names_takes_the_nearest_plot_of_its_kind_and_its_census_keeper(self):
+        from app import world
+        from app.db import connect
+
+        with _census_on(), _notes() as notes:
+            _opening()
+            _play("I look around.", "To your left is The Red Hart, a busy inn with its door open. Carts pass.",
+                  locations=[{"name": "The Red Hart", "summary": "A busy inn on the square."}])
+            row = _rows("SELECT * FROM locations WHERE name = 'The Red Hart'")[0]
+            self.assertEqual(row["kind"], "inn")
+            self.assertTrue(row["plot_id"], "the story's inn is a plot of the grid")
+            self.assertEqual(row["city_id"], _position()["city_id"])
+            plotted = [n for n in notes if n[:2] == ("census", "venue_plotted")]
+            self.assertTrue(plotted, notes)
+            with connect().closing() as conn:
+                keeper_id = world.bind_venue_keeper(conn, int(row["id"]))
+            keeper = _rows("SELECT * FROM npcs WHERE id = ?", keeper_id)[0]
+            person = _rows("SELECT * FROM cast WHERE id = ?", keeper["cast_id"])[0]
+            self.assertEqual(person["role"], "keeper")
+            n = int(row["plot_id"].rsplit(".", 1)[1])
+            self.assertEqual(int(person["workplace"]), n)
+            # The player goes in by the story's name and is in that plot.
+            _play("I go into The Red Hart.", "You push open the door of The Red Hart and step inside.",
+                  player={"move_to_location": "The Red Hart"})
+        here = _here()
+        self.assertEqual(int(here["id"]), int(row["id"]))
+        self.assertEqual(_position()["inside"], row["plot_id"])
+
+    def test_a_venue_with_no_plot_of_its_kind_here_is_noted_and_kept_as_today(self):
+        from app import town_grid as tg
+        from app import world
+        from app.db import connect
+        from app.tile_world import get_map
+
+        pos = _position()
+        with connect().closing() as conn:
+            town = tg.stored_cell(conn, get_map(None, conn=conn), int(pos["cx"]), int(pos["cy"]))
+        present = {str(p.get("vk") or "") for p in town["plots"]}
+        kind = next(k for k in ("temple", "library", "bathhouse", "clinic", "guild_hall", "stable", "scribe")
+                    if k not in present)
+        with _census_on(), _notes() as notes:
+            with connect().closing() as conn:
+                venue = world._upsert_location(conn, "Hall of Echoes", "", parent_id=_settlement_id(), kind=kind)
+        row = _rows("SELECT * FROM locations WHERE id = ?", venue)[0]
+        self.assertEqual(row["plot_id"] or "", "")
+        self.assertEqual(row["kind"], kind)
+        self.assertTrue(any(n[:2] == ("census", "venue_unplotted") for n in notes), notes)
+
+
+class StartWithoutAMap(unittest.TestCase):
+    def test_a_new_game_with_no_map_rolls_one_that_fits_the_setup(self):
+        from app import census
+        from app.tile_world import get_map
+
+        got = _start("nomap-on.db", with_map=False, census=True)
+        made = [n for n in got["notes"] if n[:2] == ("census", "census_map_made")]
+        self.assertEqual(len(made), 1, got["notes"])
+        self.assertEqual(made[0][2]["preset"], census.preset_for_options(got["setup"]))
+        chart = get_map(None)
+        self.assertEqual(chart["scale"], "world")
+        self.assertEqual(str(chart["id"]), made[0][2]["map"])
+        self.assertEqual(_scalar("SELECT value FROM settings WHERE key = 'campaign_world_map_id'"), chart["id"])
+        self.assertGreater(_scalar("SELECT COUNT(*) FROM cast"), 0)
+        self.assertTrue(_position())
+        self.assertIsNotNone(_spot())
+        written = [n for n in got["notes"] if n[:2] == ("census", "census_written")]
+        self.assertIn("map_seconds", written[0][2])
+
+    def test_the_preset_follows_the_setups_world(self):
+        from app import census
+
+        self.assertEqual(census.preset_for_options(_setup()), "forest_march")
+        self.assertEqual(census.preset_for_options({"world_style": "post-apocalyptic wasteland"}), "ash_plain")
+        self.assertEqual(census.preset_for_options({"world_style": "space opera", "tech_level": "interstellar"}),
+                         "star_lane")
+
+
+class HarnessFlags(unittest.TestCase):
+    def test_roll_world_map_rolls_the_map_and_names_it_in_the_setup(self):
+        from api_bridge_playtest import roll_world_map
+        from app.tile_world import get_map
+
+        _new_db("harness.db")
+        out = roll_world_map({"player_name": "Wren"}, "mountain_pass", 77)
+        chart = get_map(out["world_map_id"])
+        self.assertEqual(chart["preset_id"], "mountain_pass")
+        self.assertEqual(int(chart["seed"]), 77)
+        self.assertEqual(get_map(None)["id"], out["world_map_id"], "the roll is the active map, as on the setup page")
+        fitting = roll_world_map({"world_style": "post-apocalyptic wasteland"}, "", 78)
+        self.assertEqual(get_map(fitting["world_map_id"])["preset_id"], "ash_plain")
+
+    def test_the_flags_reach_the_roll(self):
+        import api_bridge_playtest as bridge
+
+        src = Path(bridge.__file__).read_text(encoding="utf-8")
+        self.assertIn('"--world-preset"', src)
+        self.assertIn('"--map-seed"', src)
+        self.assertIn("roll_world_map(setup, args.world_preset, args.map_seed)", src)
+
+
+class DeathAndRewind(unittest.TestCase):
+    def setUp(self):
+        _base_game()
+
+    def _into_the_inn(self) -> dict:
+        _play("I walk into the inn.", "You push open the door of the inn. Warm air and the smell of ale.")
+        here = _here()
+        return _rows("SELECT * FROM npcs WHERE id = ?", int(here["keeper_npc_id"]))[0]
+
+    def test_a_seated_person_who_dies_in_play_is_dead_in_the_census_and_a_rewind_takes_it_back(self):
+        from app import world
+        from app.db import connect
+
+        with _census_on():
+            _opening()
+            keeper = self._into_the_inn()
+            person = _rows("SELECT * FROM cast WHERE id = ?", keeper["cast_id"])[0]
+            tile = _rows("SELECT * FROM cast_tiles WHERE city_id = ? AND cx = ? AND cy = ?",
+                         person["city_id"], person["cx"], person["cy"])[0]
+
+            def kill():
+                with connect().closing() as conn:
+                    conn.execute("UPDATE npcs SET dead = 1, died_turn = 99 WHERE id = ?", (int(keeper["id"]),))
+
+            from app import census_play
+
+            real_after = census_play.after_turn
+
+            def after(conn, **kwargs):
+                kill()
+                return real_after(conn, **kwargs)
+
+            with mock.patch.object(census_play, "after_turn", side_effect=after):
+                _play("I watch the room.", "The room goes quiet.",
+                      npcs=[{"code": keeper["code"], "name": keeper["name"]}])
+            dead = _rows("SELECT * FROM cast WHERE id = ?", person["id"])[0]
+            self.assertGreater(int(dead["died_day"]), 0)
+            after_tile = _rows("SELECT * FROM cast_tiles WHERE city_id = ? AND cx = ? AND cy = ?",
+                               person["city_id"], person["cx"], person["cy"])[0]
+            self.assertEqual(after_tile["population"], tile["population"] - 1)
+            self.assertEqual(after_tile["died"], tile["died"] + 1)
+            self.assertEqual(_scalar("SELECT COUNT(*) FROM cast_history WHERE person_id = ? AND kind = 'death'",
+                                     person["id"]), 1)
+            world.rewind_last_turn()
+            back = _rows("SELECT * FROM cast WHERE id = ?", person["id"])[0]
+            self.assertEqual(int(back["died_day"]), 0)
+            self.assertEqual(int(_scalar("SELECT died_turn FROM npcs WHERE id = ?", keeper["id"]) or 0), 0)
+            back_tile = _rows("SELECT * FROM cast_tiles WHERE city_id = ? AND cx = ? AND cy = ?",
+                              person["city_id"], person["cx"], person["cy"])[0]
+            self.assertEqual((back_tile["population"], back_tile["died"]), (tile["population"], tile["died"]))
+            self.assertEqual(_scalar("SELECT COUNT(*) FROM cast_history WHERE person_id = ?", person["id"]), 0)
+
+    def test_a_rewind_puts_back_a_person_the_seating_moved_after_a_move(self):
+        from app import census, census_play, day_plan, world
+        from app import town_moves as tm
+        from app.db import connect
+        from app.tile_world import get_map
+
+        with _census_on():
+            _opening()
+            with connect().closing() as conn:
+                chart = get_map(None, conn=conn)
+                pos = tm.get_position(conn)
+                view = tm._CityView(conn, chart, tm.city_by_id(chart, pos["city_id"]), pos,
+                                    tm._CellSource(conn, chart, generate=False))
+                _status, found = tm.find_kind(view, "inn", lookup=False)
+                cx, cy, plot = found
+                # A drinker, not one of the inn's own people (theirs ride the town walk's record already).
+                guest, minute = None, 0
+                for m in range(10 * 60, 22 * 60, 10):
+                    here_now = day_plan.who_is_at(conn, pos["city_id"], cx, cy, int(plot["n"]), m)
+                    guest = next((p for p in here_now if int(p.get("workplace") if p.get("workplace") is not None else -1)
+                                  != int(plot["n"]) and int(p.get("until") or 0) >= m % 1440 + 60), None)
+                    if guest is not None:
+                        minute = m
+                        break
+                self.assertIsNotNone(guest, "someone drinks at the inn on day 1")
+                world.init_world_clock(conn, day=1, minute=minute)
+                person = census.person(conn, guest["id"])
+                elsewhere = _settlement_id()
+                npc_id = census_play.seat(conn, person, elsewhere)
+            self.assertTrue(npc_id)
+            _play("I walk into the inn.", "You push open the door of the inn. Warm air and the smell of ale.")
+            self.assertEqual(int(_scalar("SELECT location_id FROM npcs WHERE id = ?", npc_id)), int(_here()["id"]),
+                             "the seating after the move put the drinker in the inn")
+            world.rewind_last_turn()
+        self.assertEqual(int(_scalar("SELECT location_id FROM npcs WHERE id = ?", npc_id)), elsewhere)
+
+    def test_the_seating_state_of_a_turn_begun_off_any_tile_is_rewound(self):
+        from app import world
+        from app.db import connect
+
+        with _census_on():
+            _opening()
+            with connect().closing() as conn:
+                conn.execute("DELETE FROM settings WHERE key = 'census_seating'")
+                cur = conn.execute("INSERT INTO locations (code, name, summary) VALUES ('L90', 'Lonely Moor', '')")
+                conn.execute("UPDATE player SET current_location_id = ? WHERE id = 1", (int(cur.lastrowid),))
+            _play("I look at the moor.", "Wind moves over the heather.")
+            self.assertIsNotNone(_scalar("SELECT value FROM settings WHERE key = 'census_seating'"))
+            world.rewind_last_turn()
+        self.assertIsNone(_scalar("SELECT value FROM settings WHERE key = 'census_seating'"))
+
+
+class SwitchOff(unittest.TestCase):
+    def test_off_a_new_game_writes_no_census_stands_nobody_and_plots_no_named_venue(self):
+        from app import world
+        from app.db import connect
+
+        got = _start("off.db", with_map=True, census=False)
+        self.assertEqual(_scalar("SELECT COUNT(*) FROM cast"), 0)
+        self.assertIsNone(_position(), "no town position before the first turn, as before")
+        self.assertFalse([n for n in got["notes"] if n[0] == "census"])
+        with _notes() as notes:
+            _opening()
+        self.assertFalse([n for n in notes if n[0] == "census"])
+        self.assertEqual(_scalar("SELECT COUNT(*) FROM npcs WHERE COALESCE(cast_id, '') != ''"), 0)
+        self.assertIsNone(_scalar("SELECT value FROM settings WHERE key = 'census_seating'"))
+        with connect().closing() as conn:
+            venue = world._upsert_location(conn, "The Red Hart", "", parent_id=_settlement_id(), kind="inn")
+        self.assertEqual(_rows("SELECT plot_id FROM locations WHERE id = ?", venue)[0]["plot_id"] or "", "")
+
+    def test_off_a_new_game_with_no_map_rolls_none(self):
+        _start("off-nomap.db", with_map=False, census=False)
+        self.assertIsNone(_scalar("SELECT value FROM settings WHERE key = 'active_world_map_id'"))
+
+
+if __name__ == "__main__":
+    unittest.main()
