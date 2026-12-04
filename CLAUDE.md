@@ -152,6 +152,59 @@ belong to, with the date).
 
 ## Design decisions
 
+- **Everyone is made before the game starts; the model never creates a person** (2026-12-05, proposed by
+  Stell as a question, recommended by Claude, to confirm before building): "should we make all npcs
+  before the game starts? that way its literally impossible for the llm to change someones gender because
+  the llm can never create an npc ... the llm can never re-gender, re-name or re-occupy somoene". People
+  are generated procedurally from the seed and the setup: placed in buildings, with trades, trade routes,
+  a daily schedule and travel times ("the blacksmith moves to the tavern at 4pm it takes him 7 minutes to
+  get there ... the player has a chance ... to bump into the blacksmith, in which case, the llm already
+  knows where the blacksmith is off to"). The narrator is fed who is where and what the player knows and
+  does not ("if the player is standing in a street and there is a baker, a blacksmith, a weaver and a
+  book store, and the player has not identified the weaver, the llm should be fed what the player knows
+  and where they dont"). A new figure in the prose is drawn from the people already in or around that
+  building, not from a shop not yet identified. Stats are still made by the model with the engine. New
+  apprentices come with time. NPC-to-NPC relationships are a later job (docs/TODO_NEXT.md p1).
+- **Energy in a fight is adrenaline** (2026-12-05): "faster at the start, but slower as time goes on,
+  think about adrenaline, and then eventually as the player gets more experienced and stats go up, the
+  player can become more calm in a fight, which means lower adrenaline, longer times fighting with less
+  regen but for a longer period of time". Regen in a fight starts high and decays; experience and stats
+  flatten the curve (less at the start, lasting longer). Not built yet.
+- **Down and dead are different, and the surprise is hidden** (2026-12-05): the "down = 1" narrator line
+  stays. "the player should not know that someone is down unless it was specifically a non-leathal blow,
+  in which case killing the enemy could still happen, if the player thinks they downed them, they are
+  down even if they are dead, the oposite of the expected should always be hidden". The player is shown
+  the state they aimed for; when the real state differs (meant to knock out, killed instead) it is hidden
+  until found out.
+- **The narrator calls the last roll; the checker holds the answer** (2026-12-05): on prose that
+  contradicts the engine's roll: "instead of gertting the llm to remember it, we should get them to call
+  @lastroll or somthing like that, in which case the engine will fill it in either way, so when the
+  checker runs over it ... the checker will have the answer 'miss=true fix the phrasing and outcome'".
+  The narrator writes a token where the roll's outcome goes; the engine fills it in; the checker reads
+  the draft against the roll's facts (miss, down) and has the wrong phrasing and outcome fixed. This
+  replaces "the engine's line is added beside the contradiction". Not built yet.
+- **What the player does not take stays behind** (2026-12-05): a find the narrator pockets for the player
+  is not granted until the player takes it: "thats good. it also means the player can leave things behind
+  (who knows what might happen to it? ... a good way for the DM to mess with the player, it should be
+  aware the player didnt take something/forgot about or forgot something)". The narrator is told what was
+  left where.
+- **A price is also the relationship and a contest** (2026-12-05): a counter-offer is "also ... determined
+  by how well the palyer is known by the individual (relationship) and if the npc has any hidden
+  resentment (hell, it could be a better price to get the player to trust them more so they can do
+  something bad), and the player vs the npcs own barter and or charisma roll". With the place's supply and
+  demand (below). The "under a tenth of the category guess" rule is a stopgap until then.
+- **A job's end is contested, then rolled** (2026-12-05): when the engine reads a step as done and the
+  model's check says not: "the checker ... should contest the idea ... if the context for the previous
+  user response is not completing the mission, the llm should push back ... it repeats until either the
+  player has abandoned the quest ... should roll a check depending on the quest ... to determine if it was
+  completed successfuly or not, in which case the outcome and rewards would likely need to change".
+  Stell's examples: the carriage is left but Pete is not told; by environment (poverty, poor trade routes,
+  demand, the cargo) either it is raided, no reward and both giver and receiver resent the player, or Pete
+  finds it untouched and the job still completes. "this is a failsafe". The engine's deed-matches-step
+  rule of 2026-11-23 is to be replaced by this. Not built yet.
+- **Agent-played runs use Sonnet as the player** (2026-12-05): "you should be using sonnet to do this as
+  a helper agent"; when a session runs long, "compact and hand off to another agent".
+
 - **Foes take their own turns** (2026-12-05): "enemies should get their turn and their own choices should
   dictate what they use that they themself have access to, not the players inventory or stats, though an
   intelligence level should be applied". A foe acts with what it holds and can do itself. Intelligence

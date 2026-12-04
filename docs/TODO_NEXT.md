@@ -325,3 +325,19 @@ Go top-down after c1. Each row is one job; the order is the recommended one.
 | t2 | Getting caught | Who saw it, the owner noticing later, guards, a bounty, and attitudes and prices changing. Witnesses come from the engine's record of who is at the place. |
 | t3 | Owned vs free items | The engine knows whose things are whose, so taking an owned item is theft even when the line does not say "steal". |
 | t4 | NPCs stealing from the player | Thieves can take the player's items or gold, rolled and recorded the same way. |
+
+## From Stell's answers of 2026-12-05 (see CLAUDE.md, Design decisions)
+
+| Id | Item | Notes |
+|----|------|--------|
+| p0 | Everyone made before the game starts | Procedural people from the seed and setup: homes, trades, schedules, travel times; the model never creates, renames, re-genders or re-employs a person. To confirm with Stell before building. |
+| p1 | NPC-to-NPC relationships | Stell: "we will work on npc to npc relationships another time, add that to the todo list". Could grow with time, like apprentices. After p0. |
+| p2 | Foes take their own turns | Own gear and abilities, intelligence decides what they know of the player, turn order by agility (cap 4 in a row), initiative rolled on equal footing. Supersedes c0. |
+| p3 | Growth popup | Engine rolls, agent weights the areas, engine distributes points; popup "Speech has increased by 2 (Total: 7)" or a bar "7/15". |
+| p4 | Adrenaline energy curve | In-fight regen high at the start and decaying; experience flattens it. |
+| p5 | @lastroll token and the checker | The narrator calls the roll, the engine fills it in, the checker fixes prose that contradicts it. |
+| p6 | Prices by place, relationship and a barter contest | Supply and demand of the place, how well the NPC knows the player, hidden resentment, barter or charisma roll against the NPC's. |
+| p7 | Contested job endings | Checker contests engine against model; an abandoned step is rolled on environment, changing outcome and rewards. |
+| p8 | Loose scenery as crafting material | Pebbles, berries, a branch can be picked up as real items. |
+| p9 | Left-behind things | The narrator is told what the player did not take or forgot, and may use it. |
+| p10 | Hidden down / dead | The player sees the state they aimed for; the opposite is hidden until found out. |
