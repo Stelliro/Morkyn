@@ -16,6 +16,15 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tools"))
+import os  # noqa: E402
+import tempfile  # noqa: E402
+
+from playtest_setup_presets import isolated_data_env  # noqa: E402
+
+# engine_person_name reads the save's used names: never the live data folder, also when run alone.
+os.environ.update(isolated_data_env(tempfile.mkdtemp(prefix="morkyn-names-")))
 NAMES_DIR = ROOT / "app" / "names"
 
 # The same check as tests/test_no_other_games_names_in_shipped_content.py.
