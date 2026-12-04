@@ -113,6 +113,36 @@ Stell: "the ability to go back to the location that someone had died and select 
 with should stay (for instance: ressurection)": the death is kept as a record at that place after
 the body is gone. NPC-to-NPC relationships are todo p1, after this.
 
+### 4.7 The whole world runs, in sight or not
+
+Stell (2026-12-05): "the render distance i was talking about was reffering to what the llm can
+reference ... still running the whole world even out of sight should be possible with a database if
+we structure it the correct way".
+
+Two separate things:
+
+- **Render distance** is only what the narrator is handed: the people here, near and passing
+  (4.4), plus anyone a letter, a rumour or a conversation refers to, looked up by id.
+- **The world** is everyone, stored, and it moves on whether the player is there or not.
+
+Running 300,000 people a turn is not done by visiting each one. The database is shaped so the work
+follows what *changes*, not how many people there are:
+
+| Table | Holds | Read by |
+|---|---|---|
+| `cast` | Everyone: identity, home, workplace, alive or dead, where they live now. Indexed by home tile and work tile | "who is here" asks for one tile, never the whole table |
+| `cast_events` | A queue of things due to happen, each with a game time: a death, a birth, an apprentice starting or finishing, a shop changing hands, a move to another town, a feud or a marriage (p1). Indexed by due time | Each turn the engine takes the rows whose time has come, wherever they are in the world, applies them, and files the next ones |
+| `cast_history` | What happened, when and where | Rumours, news on arrival, "what changed while you were away" |
+| `town_state` | One row a town: stock, prices, mood | Updated once a game day; a few dozen rows |
+
+A person's ordinary day (home, work, tavern, sleep) is never an event: it is computed from the clock
+when someone asks (4.3). Only what changes a life is queued. So a game day costs the handful of
+events due that day, not 300,000 visits, and a week of travel is caught up by running the queue
+forward. The engine rolls every out-of-sight event itself; no model call is made for what the
+player cannot see. The model hears of it later as a fact (news, a rumour, an empty shop).
+
+Not measured yet: the time to write 300,000 rows at world creation and the events a game day fires.
+
 ## 5. Build order
 
 | Slice | What | Seen by the player |
