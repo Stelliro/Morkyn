@@ -159,6 +159,13 @@ SLOT_EXCLUDED_TABLES = {
     "tile_image_run_disable": "image cache",
     # SQLite's own counter table.
     "sqlite_sequence": "sqlite internal",
+    # The census (app/census.py, AI_RPG_CENSUS=on only, not yet read by play): a few
+    # hundred thousand rows, too many for a JSON slot. Not carried until the
+    # census is read by turns; a slot's world is re-censused at its next Start.
+    "cast": "census, not carried yet",
+    "cast_tiles": "census, not carried yet",
+    "cast_history": "census, not carried yet",
+    "cast_meta": "census, not carried yet",
 }
 # Slots written before a table joined the export do not name it. Loading one
 # must not wipe rows that slot never stored. An empty list still replaces:
@@ -1206,6 +1213,12 @@ def advance_world_time(conn, minutes: int) -> dict[str, Any]:
             tick_quest_clocks(conn, from_day=int(before["day"]), to_day=int(new_day))
         except Exception:
             pass
+    if days_add > 0:
+        # The census's tile rolls (docs/PremadePeople.md 4.7), only with AI_RPG_CENSUS=on.
+        from app import census
+
+        if census.enabled():
+            census.on_day_change(conn, int(new_day))
     return {
         "before": before,
         "after": after,
@@ -6919,6 +6932,13 @@ def start_playthrough(options: dict[str, Any]) -> dict[str, Any]:
                     )
     except Exception:
         pass
+
+    # The census: everyone in every house and shop of this world (docs/PremadePeople.md 4.1),
+    # only with AI_RPG_CENSUS=on. Never raises; a failure is a turn-ledger note.
+    from app import census
+
+    if census.enabled():
+        census.on_new_game()
 
     return _state_with_refreshed_source_index()
 

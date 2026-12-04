@@ -460,6 +460,9 @@ def _build(world_seed: int, city: dict[str, Any], town: dict[str, Any], city_id:
         n = int(plot["n"])
         name_rng = random.Random(seed_from(world_seed, _TAG_NAME, city_id, cx, cy, n, seat))
         name, given, fi = names.draw(name_rng, sex, family_index, _street_of(plot, town))
+        # The family name as rendered for this person (read back, the draw is unchanged).
+        families = names.family[sex]
+        family = families[fi] if families and fi is not None and 0 <= fi < len(families) else ""
         trait_rng = roll(n, seat, "traits")
         traits = trait_rng.sample(_TRAIT_WORDS, 2 + trait_rng.randrange(2))
         return {
@@ -467,6 +470,7 @@ def _build(world_seed: int, city: dict[str, Any], town: dict[str, Any], city_id:
             "seat": f"{pid[n]}/{seat}",
             "name": name,
             "given": given,
+            "family": family,
             "sex": sex,
             "pronouns": PRONOUNS_FOR_SEX[sex],
             "age_band": age,

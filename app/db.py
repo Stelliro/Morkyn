@@ -742,6 +742,70 @@ def init_db() -> None:
             );
 
             CREATE INDEX IF NOT EXISTS town_seen_cell ON town_seen (map_id, cx, cy);
+
+            -- The census (docs/PremadePeople.md 4.1, 4.7; app/census.py): everyone in every
+            -- house and shop of the world, written at world creation when AI_RPG_CENSUS=on.
+            -- Never read by a turn whole; empty while the switch is off.
+            -- home / workplace are the plot's n in its town cell (workplace NULL: none).
+            CREATE TABLE IF NOT EXISTS cast (
+                id         TEXT    NOT NULL PRIMARY KEY,
+                city_id    TEXT    NOT NULL,
+                cx         INTEGER NOT NULL,
+                cy         INTEGER NOT NULL,
+                home       INTEGER NOT NULL,
+                workplace  INTEGER,
+                name       TEXT    NOT NULL,
+                given      TEXT    NOT NULL DEFAULT '',
+                family     TEXT    NOT NULL DEFAULT '',
+                sex        TEXT    NOT NULL,
+                pronouns   TEXT    NOT NULL,
+                age_band   TEXT    NOT NULL,
+                trade      TEXT    NOT NULL DEFAULT '',
+                role       TEXT    NOT NULL DEFAULT '',
+                household  TEXT    NOT NULL DEFAULT '',
+                traits     TEXT    NOT NULL DEFAULT '[]',
+                born_day   INTEGER NOT NULL DEFAULT 0,
+                died_day   INTEGER NOT NULL DEFAULT 0,
+                npc_id     INTEGER NOT NULL DEFAULT 0
+            ) WITHOUT ROWID;
+
+            CREATE INDEX IF NOT EXISTS cast_home ON cast (city_id, cx, cy, home);
+            CREATE INDEX IF NOT EXISTS cast_work ON cast (city_id, cx, cy, workplace) WHERE workplace IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS cast_alive ON cast (city_id, cx, cy, died_day);
+
+            -- One row per town tile: its running numbers and the last game day rolled.
+            CREATE TABLE IF NOT EXISTS cast_tiles (
+                city_id    TEXT    NOT NULL,
+                cx         INTEGER NOT NULL,
+                cy         INTEGER NOT NULL,
+                population INTEGER NOT NULL DEFAULT 0,
+                born       INTEGER NOT NULL DEFAULT 0,
+                died       INTEGER NOT NULL DEFAULT 0,
+                danger     REAL    NOT NULL DEFAULT 1.0,
+                density    REAL    NOT NULL DEFAULT 1.0,
+                last_day   INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (city_id, cx, cy)
+            );
+
+            -- What the tile rolls did: one row per birth or death (or one per catch-up summary).
+            CREATE TABLE IF NOT EXISTS cast_history (
+                id        INTEGER PRIMARY KEY AUTOINCREMENT,
+                day       INTEGER NOT NULL,
+                city_id   TEXT    NOT NULL,
+                cx        INTEGER NOT NULL,
+                cy        INTEGER NOT NULL,
+                kind      TEXT    NOT NULL,
+                person_id TEXT    NOT NULL DEFAULT '',
+                note      TEXT    NOT NULL DEFAULT ''
+            );
+
+            CREATE INDEX IF NOT EXISTS cast_history_day ON cast_history (day, city_id);
+
+            -- Which world the census belongs to, and its era, culture and magic.
+            CREATE TABLE IF NOT EXISTS cast_meta (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL DEFAULT ''
+            );
             """
         )
 
