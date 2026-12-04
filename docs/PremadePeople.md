@@ -183,24 +183,30 @@ at all. Most person faults of runs 7 to 11 are that guess going wrong, and each 
 more guessing rules. Once the engine hands the model the people, those rules have nothing left to
 do and are taken out.
 
-## 6. Decided, and still open
+## 6. Decided
 
-Decided by Stell (2026-12-05): every house filled; made at world creation; no faceless crowd;
-affinity moves the chance of a street meeting; city bodies go after a couple of months but the
-death stays reachable; all five slices.
+Decided by Stell (2026-12-05): every house filled; everyone written at world creation ("try
+writing everyone at world creation"); no faceless crowd; affinity moves the chance of a street
+meeting; city bodies go after a couple of months but the death stays reachable; all five slices;
+the engine names everyone, from large name registries by time period and theme (app/name_registry.py,
+app/names/); the world runs by tile rolls (4.7).
 
-Open:
+### 6.1 A name the narrator writes without its code
 
-1. **Who names a person.** (a) The engine, from the world's name lists, at world creation: nothing
-   for the model to get wrong, and a letter or a rumour can name someone the player has not met.
-   (b) The model at first meeting, checked, then locked (Stell's idea): names with more colour, but
-   the person is nameless until met and the 8B's odd or repeated names come back through the check.
-   Recommended: (a), with (b) allowed for outsiders, who have no census entry.
-2. **A name in the story that belongs to nobody.** Say the engine handed the model the baker, Tom,
-   and the model writes "Old Garrick the baker". Three ways: swap "Old Garrick" for "Tom" in the
-   text; cut that sentence; or ask the model to write the turn again once (30 to 80 s on the 8B,
-   and it often returns the same thing). Recommended: swap when it is clear which person was meant,
-   cut when it is not, never re-ask.
-3. **Two stores** (census table for everyone, `npcs` for the met): fine?
-4. **Small name lists.** Six cultures have about 30 given names a sex, so dense towns run out and
-   fall back to "Ivan of Mill Street". The lists need to grow before those worlds read well.
+Stell: "if the llm inputs a name without @C (can use name databases to check instead of relying on
+checkers or chance) it should re-ask specifically pointing out the fault and editing just that part
+... instead of re-writing the whole turn, we edit just that part by getting the llm read that part,
+parties involved and filling in the text with the prefixed name".
+
+1. **Find it, by lookup.** The engine scans the draft for name words. A word is a name when it is in
+   the name registries or the census; no model ask and no guess. A name that carries its person's
+   code is fine. A name with no code, or one that belongs to nobody here, is the fault.
+2. **Ask about that part only.** One small ask: the one sentence, the people in the scene with their
+   codes (name, trade, he or she), and the fault named plainly ("Garrick" is nobody here). The model
+   answers with which listed person the sentence is about.
+3. **The engine fills it in.** The engine puts that person's name and code into the sentence. The
+   rest of the turn is untouched and nothing else is rewritten.
+4. When the model's answer is not one of the listed people, the sentence is cut and the turn ledger
+   notes it.
+
+The answer is a pick from a list, the task the 8B does best, and the engine does the writing.

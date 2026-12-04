@@ -200,6 +200,11 @@ belong to, with the date).
   Render distance is "what the llm can reference"; the whole world still runs out of sight, and "not an
   event queue ... generalized tile events through rng": each tile rolls its births and deaths a day from
   its population, "density and danger", and a birth or death is one person made or picked.
+  A name the narrator writes without its code is found by lookup ("can use name databases to check
+  instead of relying on checkers or chance") and repaired in place: "it should re-ask specifically
+  pointing out the fault and editing just that part ... getting the llm read that part, parties involved
+  and filling in the text with the prefixed name". One sentence, the people present, a pick; the engine
+  writes the name in. Never a whole-turn rewrite.
 - **Energy in a fight is adrenaline** (2026-12-05): "faster at the start, but slower as time goes on,
   think about adrenaline, and then eventually as the player gets more experienced and stats go up, the
   player can become more calm in a fight, which means lower adrenaline, longer times fighting with less
