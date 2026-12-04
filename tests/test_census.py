@@ -565,6 +565,31 @@ class SlotTests(unittest.TestCase):
                 census.clear(conn)
                 conn.commit()
 
+    def test_a_census_made_again_from_a_slot_keeps_the_setting_its_names_came_from(self):
+        from app import census, world
+        from app.db import connect
+
+        small = _world()
+        with mock.patch.dict(os.environ, {"AI_RPG_CENSUS": "on"}):
+            _new_game()
+            with connect().closing() as conn:
+                day = world.get_world_time(conn)["day"]
+                census.write_world(conn, small, "modern", "common", "", start_day=day, setting="post_collapse")
+                conn.commit()
+                registries = {r[0] for r in conn.execute("SELECT DISTINCT name_registry FROM cast")}
+            self.assertEqual(registries, {"post_collapse"})
+            world.save_campaign_slot("census-setting-slot")
+            with connect().closing() as conn:
+                saved = _census_state(conn)
+                census.clear(conn)
+                conn.commit()
+            with mock.patch.object(census, "_world_chart", return_value=small):
+                world.load_campaign_slot("census-setting-slot")
+            with connect().closing() as conn:
+                self.assertEqual(_census_state(conn), saved)
+                census.clear(conn)
+                conn.commit()
+
     def test_with_the_switch_off_a_slot_has_no_census(self):
         from app import world
 

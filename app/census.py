@@ -872,7 +872,7 @@ def import_slot(conn, data: dict[str, Any], world: dict[str, Any] | None = None)
             clear(conn)
             conn.commit()
             write_world(conn, chart, meta_in.get("era") or "", meta_in.get("culture") or "common",
-                        meta_in.get("magic") or "")
+                        meta_in.get("magic") or "", setting=str(meta_in.get("setting") or ""))
             regenerated = True
             made = fingerprint(conn, recompute=True)
             if made != data.get("fingerprint"):
