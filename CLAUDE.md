@@ -152,6 +152,32 @@ belong to, with the date).
 
 ## Design decisions
 
+- **Foes take their own turns** (2026-12-05): "enemies should get their turn and their own choices should
+  dictate what they use that they themself have access to, not the players inventory or stats, though an
+  intelligence level should be applied". A foe acts with what it holds and can do itself. Intelligence
+  decides what it knows about the player: a smart foe, or one whose intelligence roll passes a soft cap,
+  is "leaked" player facts at the start of combat (what class the player looks like from what they wear,
+  their weaknesses); the bar is higher for dumb creatures. Turns go back and forth by the number of foes
+  and by agility: a fast wolf against a slow tank "may be able to have 2 or more turns before the player
+  can get a turn with a hard cap of 4, and vise versa". Initiative is rolled at the start of combat when
+  both sides start on equal footing. Not built yet.
+- **Growth: the engine rolls, the agent weights, a popup tells the player** (2026-12-05): "the engine
+  decides good or bad, the engine rolls, then the agent decides what areas with weights, in which the
+  engine will utalize rng to determine how much those weights matter and distribute points accordingly".
+  The player sees it: a popup for a level-up or stat gain, "Speach has increased by 2 (Total: 7)", or a
+  bar with the total when the stat has a cap, "7/15". Not built yet. (Stell wrote this under question 8
+  of a list; read by Claude as the answer on engine-chosen gain numbers, to be confirmed.)
+- **Loose scenery can be picked up** (2026-12-05): asked whether pebbles, berries or a branch may become
+  a real, worthless item: "yes, the player could use them for crafting realistically".
+- **A stored person cannot be recast** (2026-12-05): on the story giving an existing person a new job and
+  the other sex in one turn: "this should not happen at all, it should be impossible". The engine keeps
+  the stored person; the prose is what is wrong.
+- **Reference prices follow the place** (2026-12-05): on a waterskin's 2 gold reference: "this depends on
+  the theme and current environment of the place the player is currently in, if its a desert with low
+  supply and high demand, sure, if its a good climet with no issues with supply and low demand, no". A
+  price is the base price scaled by the place's supply and demand, not one fixed figure. Not built yet.
+- **Body-slot word list stays; faction joining waits** (2026-12-05): "keep"; "no, not yet".
+
 - **The Clerk: every item and coin move asks the engine first** (2026-11-03): "we need to think
   on the side of how a game engine works then give the llm the ability to make the call to ask
   the game engine 'does this meet the requirements?' same with trading, all else needs the same
