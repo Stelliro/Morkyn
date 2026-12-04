@@ -13885,13 +13885,18 @@ _DECIDED_FOR_PLAYER_RE = re.compile(
     # "You agree to take the job" (8B run 66, T2) closed the scene on a yes.
     r"(?:decide[sd]?|choose|chose|opt(?:s|ed)?|resolve[sd]?|elect(?:s|ed)?|determine[sd]?|agree[sd]?)"
     r"\s+(?:to|that|against|not\s+to|instead)\b"
+    # The "that" left out (integ-r4 T2: "You decide you need some bandages to
+    # patch up that nasty cut on your arm"). Only "decide" and a "you" clause:
+    # after the others the clause is what the player found ("You determine it
+    # was forced open"), and "decide there is nothing more" is a search result.
+    r"|\byou\s+(?:\w+\s+){0,2}?decide[sd]?\s+(?=you\b)"
     # Playtest #77 (T12): "You consider for a moment, then decide to help out."
     # A longer run of the player's own clause, joined by then/and, still makes
     # the choice. No other subject may stand in the gap ("you watch as she
     # decides" is hers), and only the base and past forms count.
     r"|\byou\s+(?:(?!(?:he|she|they|we|it)\b)[\w'\u2019]+,?\s+){1,6}?(?:then\s+|and\s+(?:then\s+)?)"
     r"(?:decide|decided|choose|chose|opt|opted|resolve|resolved|agree|agreed|settle\s+on|settled\s+on)"
-    r"\s+(?:to|that|against|not\s+to|instead|on)\b"
+    r"\s+(?:(?:to|that|against|not\s+to|instead|on)\b|(?<=decide\s)(?=you\b)|(?<=decided\s)(?=you\b))"
     r"|\byou\s+make\s+up\s+your\s+mind\b"
     # Picking one of the choices laid out: "You choose the first, the one that
     # offers the most chance to prove your worth." (8B run 60, T2).
@@ -14778,8 +14783,32 @@ def _restore_stranded_referent(sentence: str, stranded: str) -> str:
 
 
 def drop_invented_player_acts_text(text: str, player_input: str) -> tuple[str, list[str]]:
-    """Remove unquoted clauses where "you" acts, thinks or decides beyond player_line."""
+    """Remove unquoted clauses where "you" acts, thinks or decides beyond player_line.
+
+    A decision that restates the player's own act with a reason they never
+    gave ("You decide you need some bandages to patch up that nasty cut" on
+    "i buy some bandages") goes, but only while the act it names is still told
+    in the scene: never the only place the player's chosen act is shown.
+    """
     own = player_line_of(player_input)
+    kept, dropped = _drop_invented_player_acts_pass(text, player_input, own, frozenset())
+    if not dropped:
+        return kept, dropped
+    said = _decision_words(own)
+    left = _decision_words(kept)
+    protect = frozenset(
+        gone for gone in dropped
+        if _decided_for_player(gone, player_input) and (_decision_words(gone) & said)
+        and not (_decision_words(gone) & said & left)
+    )
+    if protect:
+        kept, dropped = _drop_invented_player_acts_pass(text, player_input, own, protect)
+    return kept, dropped
+
+
+def _drop_invented_player_acts_pass(
+    text: str, player_input: str, own: str, protect: frozenset[str]
+) -> tuple[str, list[str]]:
     dropped: list[str] = []
     paragraphs = re.split(r"\n\s*\n", str(text or ""))
     out: list[str] = []
@@ -14799,7 +14828,7 @@ def drop_invented_player_acts_text(text: str, player_input: str) -> tuple[str, l
             marks = sentence.count('"') + sentence.count("“") + sentence.count("”")
             if marks % 2:
                 quote_open = not quote_open
-            if started_inside and not re.search(r'["“”]', sentence):
+            if (started_inside and not re.search(r'["“”]', sentence)) or any(p in sentence for p in protect):
                 kept.append(sentence.strip())
                 stranded = ""
                 continue
@@ -14887,6 +14916,21 @@ def _decided_for_player(sentence: str, player_input: str) -> bool:
         return True
     said = _decision_words(own)
     return len(chosen & said) * 2 < len(chosen)
+
+
+def _decision_retells_own(sentence: str, player_input: str) -> bool:
+    """A "you decide you ..." sentence (no "that") whose clause has words of the player's own line.
+
+    The clause with its own "you" is the motive the narrator gave the act the
+    player chose; it is decided for the player only in its reason.
+    """
+    if not _decided_for_player(sentence, player_input):
+        return False
+    match = _DECIDED_FOR_PLAYER_RE.search(sentence)
+    if not match or not re.match(r"you\b", sentence[match.end():], re.I):
+        return False
+    own = "" if str(player_input or "").startswith("__") else re.split(r"\n\s*\n", str(player_input or ""), maxsplit=1)[0]
+    return bool(_decision_words(sentence[match.end():]) & _decision_words(own))
 
 
 def _drop_decided_choice(turn: dict[str, Any], player_input: str, *, floor: int = 200) -> dict[str, Any]:
@@ -16280,7 +16324,9 @@ def _cut_scene_at_reply_to_dropped_act(
         return turn
     from app.player_agency import reply_to_dropped_act_cut
 
-    point = reply_to_dropped_act_cut(before, str(turn.get("narration") or ""), dropped, asks)
+    # The player's own act retold with a reason they never gave ends no scene (as in _invented_unit_family).
+    own_acts = frozenset(str(a or "").strip() for a in dropped if _decision_retells_own(str(a or ""), player_input))
+    point = reply_to_dropped_act_cut(before, str(turn.get("narration") or ""), dropped, asks, not_triggers=own_acts)
     if not point:
         return turn
     return _end_scene_at(
@@ -16816,6 +16862,12 @@ _TAIL_EXIT_RE = re.compile(
 def _invented_unit_family(sentence: str, own: str, player_input: str) -> str:
     """The family of the first invented player act in one unquoted sentence, or ""."""
     if re.search(r'["\u201c\u201d]', sentence):
+        return ""
+    # The player's own chosen act told with a reason they never gave ("You
+    # decide you need some bandages ..." on "i buy some bandages", integ-r4
+    # T2): the sentence goes, but the world answering it answers the player's
+    # act, so it ends no scene.
+    if _decision_retells_own(sentence, player_input):
         return ""
     # A choice made for the player is one even when the sentence opens on a
     # thought ("You consider for a moment, then decide to help out", T12).

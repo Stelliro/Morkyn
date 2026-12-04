@@ -268,16 +268,23 @@ def choice_taken_cut(
 
 
 def reply_to_dropped_act_cut(
-    before: str, after: str, dropped: list[str], asks: AgencyAsks, *, floor: int = 200
+    before: str, after: str, dropped: list[str], asks: AgencyAsks, *, floor: int = 200,
+    not_triggers: frozenset[str] | set[str] = frozenset(),
 ) -> dict[str, Any] | None:
     """Where the kept prose answers a player act the engine dropped as invented.
 
     Candidate: the first dropped act with a quoted line in what followed it.
     The ask says whether what followed is a reply to it; on yes the scene ends
     where the act stood (the kept text up to the sentence that came after it).
+    ``not_triggers``: dropped sentences that are the player's own act told
+    with an invented reason ("You decide you need some bandages ..." on "i buy
+    some bandages", integ-r4 T2). They go as sentences, but what answers them
+    answers the player's act, so they are never a candidate.
     """
     for act in dropped:
         act = str(act or "").strip()
+        if act in not_triggers:
+            continue
         at = before.find(act) if act else -1
         if at < 0:
             continue
@@ -319,7 +326,7 @@ def drop_retold_paragraphs(paragraphs: list[str], asks: AgencyAsks) -> tuple[lis
     someone's new words and is never put to it. Returns (paragraphs, dropped)
     with the input's length.
     """
-    from app.narration_pipeline import content_stems, quoted_spans, speech_units
+    from app.narration_pipeline import content_stems, quoted_spans, speech_units, tag_follows
 
     out = [str(p or "") for p in paragraphs]
     stems = [content_stems(p) for p in out]
@@ -338,13 +345,15 @@ def drop_retold_paragraphs(paragraphs: list[str], asks: AgencyAsks) -> tuple[lis
             earlier_said = content_stems(" ".join(quoted_spans(out[i])))
             kept: list[str] = []
             gone: list[str] = []
-            for unit in speech_units(out[j]):
+            units = speech_units(out[j])
+            for index, unit in enumerate(units):
                 unit_stems = content_stems(unit)
                 said = content_stems(" ".join(quoted_spans(unit)))
                 if (
                     unit_stems
                     and len(unit_stems & earlier) >= RETELL_SENTENCE_SHARE * len(unit_stems)
                     and not (said - earlier_said)
+                    and not tag_follows(units, index)
                     and asks.retells(out[i], unit)
                 ):
                     gone.append(unit)

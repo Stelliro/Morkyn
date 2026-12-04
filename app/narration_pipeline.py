@@ -980,12 +980,65 @@ _UNIT_SPLIT_RE = re.compile(NOT_AFTER_TITLE + r'(?<=[.!?])\s+|(?<=[.!?]["\u201d]
 UNIT_SPLIT_RE = _UNIT_SPLIT_RE
 
 
+# A quotation's own tag after a capital: '"What brings you here, traveler?"
+# Wyatt [[C]] asks, not looking up from his work.' (integ-r4 T2). Grammar, not
+# a verb list: the clause is only its speaker (a name, with a title or code, or
+# he/she/they) and one verb, which takes no object of its own because the
+# quotation is what it says. "Wyatt turns away." and "Wyatt says nothing." are
+# sentences of their own.
+_TAG_OPENING = (
+    r"^(?:(?:[A-Z][\w'’-]*\.?\s+){0,2}(?!(?:You|Your|The|A|An|It|Its|This|That|There)\b)[A-Z][\w'’-]*"
+    r"(?:\s*\[\[[A-Za-z0-9]{1,4}\]\])?|He|She|They)"
+    r"\s+(?:[a-z]+ly\s+)?[a-z][a-z'’-]*"
+)
+_OWN_TAG_RE = re.compile(_TAG_OPENING + r"(?=\s*(?:[,.!?…]|$))")
+# A sentence that opens like a tag and goes on with only a place or a manner
+# ('Beth [[B]] asks from the doorway.', 'Wyatt [[C]] runs to the door.'): the
+# text alone cannot say which it is. Its speaker is a known person (a coded
+# name) or a pronoun, and its verb takes no object ('He looks you over' is a
+# sentence); the prepositions are grammar, not a list of meanings.
+_TAG_OPENING_RE = re.compile(
+    r"^(?:(?:[A-Z][\w'’-]*\.?\s+){0,2}[A-Z][\w'’-]*\s*\[\[[A-Za-z0-9]{1,4}\]\]|He|She|They)"
+    r"\s+(?:[a-z]+ly\s+)?[a-z][a-z'’-]*"
+    r"(?:\s*(?:[,.!?…]|$)|\s+(?:from|at|to|in|on|by|near|toward|towards|across|over|behind|beside|through|into|"
+    r"under|without|with|before|after)\b)"
+)
+
+
+def _quote_only(unit: str) -> bool:
+    outside = _QUOTE_SPAN_RE.sub(" ", str(unit or ""))
+    outside = re.sub(r"\[\[[A-Za-z0-9]{1,4}\]\]", " ", outside)
+    return bool(quoted_spans(unit)) and not outside.strip(" \t\n,.;:!?…—–-")
+
+
+def tag_follows(units: list[str], index: int) -> bool:
+    """units[index] is a quotation alone and the next unit may be its tag.
+
+    A dropper that takes such a quotation would leave 'Beth asks from the
+    doorway.' with nothing said (#29), so it keeps the line instead: a
+    repeated line is style, a bare tag is broken prose.
+    """
+    if index + 1 >= len(units) or not _quote_only(units[index]):
+        return False
+    # Only a line that ends on ? or ! takes a tag after a capital; '"Fine."
+    # Beth turns away.' is a finished line and a new sentence.
+    if not re.search(r"[?!…][\"”]\s*$", str(units[index])):
+        return False
+    after = str(units[index + 1] or "")
+    return not _quote_marks(after) and bool(_TAG_OPENING_RE.match(after))
+
+
 def speech_units(block: str) -> list[str]:
-    """Sentences, but a quotation that spans several sentences stays one unit."""
+    """Sentences, but a quotation that spans several sentences stays one unit,
+    and a quotation keeps its own tag ('"Q?" Wyatt asks, ...'), so a line that
+    goes takes its tag with it and never leaves it bare (#29)."""
     units: list[str] = []
     pending = ""
     parts = (part.strip() for part in _UNIT_SPLIT_RE.split(str(block or "")))
     for sentence in (part for part in parts if part):
+        if not pending and units and _quote_only(units[-1]) and not _quote_marks(sentence) and _OWN_TAG_RE.match(sentence):
+            units[-1] = f"{units[-1]} {sentence}"
+            continue
         pending = f"{pending} {sentence}".strip() if pending else sentence
         if _quote_marks(pending) % 2 == 0:
             units.append(pending)
@@ -1055,9 +1108,10 @@ def drop_repeated_speech(paragraphs: list[str]) -> tuple[list[str], list[str]]:
         kept_blocks: list[str] = []
         for block in _BLOCK_SPLIT_RE.split(str(para or "")):
             kept_units: list[str] = []
-            for unit in speech_units(block):
+            units = speech_units(block)
+            for index, unit in enumerate(units):
                 spans = quoted_spans(unit)
-                if not spans or _quote_marks(unit) % 2:
+                if not spans or _quote_marks(unit) % 2 or tag_follows(units, index):
                     kept_units.append(unit)
                     continue
                 speech = " ".join(spans)
@@ -1115,7 +1169,8 @@ def drop_speech_said_before(
         kept_blocks: list[str] = []
         for block in _BLOCK_SPLIT_RE.split(str(para or "")):
             kept_units: list[str] = []
-            for unit in speech_units(block):
+            units = speech_units(block)
+            for index, unit in enumerate(units):
                 spans = quoted_spans(unit)
                 outside = _QUOTE_SPAN_RE.sub(" ", unit)
                 # Someone's earlier line pasted in as narration, quotes and all
@@ -1129,6 +1184,7 @@ def drop_speech_said_before(
                     or _quote_marks(unit) % 2
                     or all(_is_player_line(s, quotes) for s in spans)
                     or _PLAYER_SPEECH_VERB_RE.search(outside)
+                    or tag_follows(units, index)
                 ):
                     kept_units.append(unit)
                     continue
@@ -1218,7 +1274,8 @@ def drop_lines_from_earlier_scenes(
         kept_blocks: list[str] = []
         for block in _BLOCK_SPLIT_RE.split(str(para or "")):
             kept_units: list[str] = []
-            for unit in speech_units(block):
+            units = speech_units(block)
+            for index, unit in enumerate(units):
                 spans = quoted_spans(unit)
                 if not spans or _quote_marks(unit) % 2 or any(_is_player_line(s, quotes) for s in spans):
                     kept_units.append(unit)
@@ -1230,7 +1287,7 @@ def drop_lines_from_earlier_scenes(
                     continue
                 total = sum(len(key.split()) for _p, key in pieces) or 1
                 repeated = sum(len(_speech_key(p).split()) for p in said)
-                if repeated >= LINE_REPEAT_SHARE * total:
+                if repeated >= LINE_REPEAT_SHARE * total and not tag_follows(units, index):
                     dropped.append(unit)
                     continue
                 # Only part of it was said before: those sentences go from

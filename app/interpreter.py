@@ -129,6 +129,9 @@ PHASE_HOLD = "interpreter_hold"
 PHASE_RETURNED = "interpreter_returned"
 PHASE_RETURNED_CHECK = "interpreter_returned_check"
 PHASE_WHICH = "interpreter_hold_which"
+# The check on a sentence whose grammar has the dead person as its subject
+# when the per-sentence ask said "no" (quiet acts: "Beth frowns").
+PHASE_HOLD_SUBJECT = "interpreter_hold_subject"
 PHASE_GOLD_OUT = "interpreter_gold_out"
 PHASE_GOLD_IN = "interpreter_gold_in"
 PHASE_GOLD_CHECK = "interpreter_gold_check"
@@ -1227,16 +1230,39 @@ def read_bodies(
 def _cut_acts(
     text: str, row: dict[str, Any], name: str, ask: Ask, report: dict[str, Any], keep: list[str], match: Matcher
 ) -> tuple[str, list[dict[str, Any]]]:
-    """Cut each sentence, asked one at a time, that has the dead person say or do something."""
+    """Cut each sentence, asked one at a time, that has the dead person say or do something.
+
+    The ask misses quiet acts ("Beth frowns", "She crosses her arms", live
+    2026-10-24: 19 of 78). A sentence the ask said "no" to, whose grammar has
+    the dead person as the subject of its main verb in the present tense, is
+    put to the measured second question "does it say that <Name> is dead?";
+    only a "no" there cuts it ("Beth lies crumpled on the floor" stays).
+    """
     spans = [span for span in units(text) if match.names(_paragraph_of(text, span[0]), row)][-MAX_UNITS:]
     repairs: list[dict[str, Any]] = []
     picked: list[tuple[int, int, str]] = []
+    reasons: dict[int, str] = {}
+    chain = False  # the last sentence of this paragraph had the dead person as its subject
+    paragraph_at = -1
     for start, end, sentence in spans:
+        at = text.rfind("\n\n", 0, start)
+        if at != paragraph_at:
+            paragraph_at, chain = at, False
         if players_own(sentence, keep):
+            chain = False
             continue
         paragraph = plain(_paragraph_of(text, start))
-        if yes_no(_ask(ask, report, PHASE_WHICH, ask_which(name, paragraph, plain(sentence)))) is True:
+        said = yes_no(_ask(ask, report, PHASE_WHICH, ask_which(name, paragraph, plain(sentence))))
+        if said is True:
             picked.append((start, end, sentence))
+            chain = True
+            continue
+        subject = acts_as_subject(sentence, row, match, chain)
+        chain = subject
+        if said is False and subject:
+            if yes_no(_ask(ask, report, PHASE_HOLD_SUBJECT, ask_shows_death(name, paragraph, plain(sentence)))) is False:
+                picked.append((start, end, sentence))
+                reasons[start] = "subject"
     if not picked:
         return text, repairs
     cut = text
@@ -1248,8 +1274,73 @@ def _cut_acts(
         repairs.append({"action": "kept_floor", "sentences": [s for _a, _b, s in picked], "chars_left": after, "chars": before})
         _note("hold_floor", code=str(row.get("code") or ""), chars=before, chars_left=after)
         return text, repairs
-    repairs.extend({"sentence": s, "action": "cut"} for _a, _b, s in picked)
+    repairs.extend(
+        {"sentence": s, "action": "cut", **({"by": reasons[a]} if a in reasons else {})} for a, _b, s in picked
+    )
+    if reasons:
+        # Cut by grammar after the per-sentence ask said "no": the ledger shows each.
+        _note("hold_subject_cut", code=str(row.get("code") or ""), sentences=[s for a, _b, s in picked if a in reasons])
     return cut, repairs
+
+
+# The subject of a sentence's main verb, read by grammar (no verb list). The
+# opening may hold one phrase before a comma ("Behind you, ...") and a title
+# or first name before the name ("Dr. Beth"); after the name, an aside
+# between commas ("Beth, a middle-aged woman in a doctor's coat, steps
+# out"). The verb is the next word, in the scene's present tense (a
+# third-person -s form): "Beth was kind" is a memory, "Beth's eyes stare" is
+# her eyes. A sentence with quotation marks is the per-sentence ask's alone.
+_SUBJECT_LEAD_RE = re.compile(r"^\W*(?:[^,.!?;:\"“”]{1,60},\s+)?(?:[A-Z][\w'’-]*\.?\s+){0,2}$")
+_PRONOUN_SUBJECT_RE = re.compile(r"^\W*(?:[^,.!?;:\"“”]{1,60},\s+)?(?:she|he)\s+(?=[a-z])", re.I)
+_VERB_AFTER_SUBJECT_RE = re.compile(
+    r"^(?:\s*\[\[[A-Za-z0-9]{1,4}\]\])?(?:\s*,[^,.!?;:\"“”]{1,80},)?\s+(?:[a-z]+ly\s+)?(?P<verb>[a-z][a-z'’-]*)\b"
+)
+
+
+def _in_subordinate(lead: str) -> bool:
+    """The subject sits in a clause led by when / as / if ... ("When Beth falls, ...").
+
+    After a comma it is the main clause's ("As you speak, Beth frowns").
+    The subordinators are the act reader's own (app/llm._SUBORDINATE_HEAD_RE).
+    """
+    if "," in lead:
+        return False
+    try:
+        from app.llm import _SUBORDINATE_HEAD_RE
+    except Exception:  # pragma: no cover - part of the game
+        return False
+    return bool(_SUBORDINATE_HEAD_RE.match(lead))
+
+
+def _present_verb(word: str) -> bool:
+    word = str(word or "").lower()
+    return len(word) > 2 and word.endswith("s") and not word.endswith("ss") and word != "was"
+
+
+def acts_as_subject(sentence: str, row: dict[str, Any], match: Matcher, chain: bool = False) -> bool:
+    """The person is the subject of the sentence's main verb ("Beth frowns", "Dr. Beth leans back").
+
+    ``chain``: the sentence before it in the paragraph had this person as its
+    subject, so a leading "she" / "he" is this person too ("She crosses her arms").
+    """
+    body = str(sentence or "")
+    if any(mark in body for mark in ('"', "“", "”")):
+        return False
+    spans = match.spans(body, row)
+    if spans:
+        first_start, first_end = spans[0]
+        lead = body[:first_start]
+        if _SUBJECT_LEAD_RE.match(lead) and not _in_subordinate(lead):
+            rest = body[first_end:]
+            verb = _VERB_AFTER_SUBJECT_RE.match(rest)
+            if verb and _present_verb(verb.group("verb")):
+                return True
+    if chain:
+        pronoun = _PRONOUN_SUBJECT_RE.match(body)
+        if pronoun and not _in_subordinate(body[: pronoun.end()]):
+            verb = _VERB_AFTER_SUBJECT_RE.match(" " + body[pronoun.end():])
+            return bool(verb and _present_verb(verb.group("verb")))
+    return False
 
 
 def _note(event: str, **fields: Any) -> None:
