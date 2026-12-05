@@ -15281,6 +15281,13 @@ def _set_narration_text(result: dict[str, Any], text: str) -> None:
     ]
 
 
+_CENSUS_ASKS_THEIR_NAME_RE = re.compile(
+    r"\bask(?:s|ed|ing)?\b(?:\s+(?!if\b|whether\b|about\b|what\b|where\b|how\b|why\b|when\b)[\w'’-]+){1,8}?\s+"
+    r"(?:for\s+)?(?:his|her|their|its|your)\s+(?:own\s+)?names?\b|"
+    r"\bask(?:s|ed|ing)?\b(?:\s+(?!if\b|whether\b|about\b)[\w'’-]+){0,6}?\s+[\w-]+['’]s\s+names?\b",
+    re.I)
+
+
 def _census_naming(state: dict[str, Any], player_input: str) -> dict[str, Any] | None:
     """With the census on, a person's name asked for is only ever that census person's own (else no answer).
 
@@ -15299,6 +15306,10 @@ def _census_naming(state: dict[str, Any], player_input: str) -> dict[str, Any] |
 
     line = _player_line(player_input)
     intent = name_request_intent(line)
+    if not intent.get("asked") and _CENSUS_ASKS_THEIR_NAME_RE.search(line):
+        # "I ask the patron at the next table their name and trade.", "I go to the next stall and ask its keeper's
+        # name." (census run 11, T18 / T12): the person's own name asked, with the person named between.
+        intent = {"asked": True, "kind": "person"}
     if not intent.get("asked") or intent.get("kind") not in ("person",):
         return None
     empty = {"asked": False, "kind": "person", "subject": "", "name": "", "source": "census"}
@@ -15311,8 +15322,18 @@ def _census_naming(state: dict[str, Any], player_input: str) -> dict[str, Any] |
     current = _location_with_people(state) or {}
     person = next((n for n in current.get("npcs") or []
                    if isinstance(n, dict) and str(n.get("code") or "").upper() == addressed[0]), None)
-    if person is None or not str(person.get("cast_id") or "") or person.get("name_known") is not False:
+    if person is None or person.get("name_known") is not False:
         return empty
+    if not str(person.get("cast_id") or ""):
+        # The outsider the engine made and named for the line (census_play._patron_outsider, census run 11, T18)
+        # is the engine's person too: their name is the answer.
+        try:
+            with connect().closing() as conn:
+                row = conn.execute("SELECT outsider FROM npcs WHERE UPPER(code) = ?", (addressed[0],)).fetchone()
+        except Exception:
+            row = None
+        if row is None or not int(row["outsider"] or 0):
+            return empty
     return {"asked": True, "kind": "person", "subject": addressed[0], "name": str(person.get("name") or ""),
             "source": "census"}
 
@@ -24479,6 +24500,17 @@ def _figure_in_nobody_clause(text: str, hint: str) -> bool:
     return bool(re.match(r"\s*(?:none|no\s+one|no-one|nobody|not\s+one|neither)\b", clause, re.I))
 
 
+def _census_names_people(conn) -> bool:
+    """The census binds the people of the player's place (AI_RPG_CENSUS=on, a census world, a census spot here): a
+    name a new person's op proposes is never filed there, the binder's person keeps their own."""
+    try:
+        from app import census_play
+
+        return census_play.census_world(conn) and census_play.spot_of(conn) is not None
+    except Exception:
+        return False
+
+
 def _npcs_shown_in_prose(conn, npcs: list[dict[str, Any]], narration: str) -> list[dict[str, Any]]:
     """Keep a new person only if the prose shows them.
 
@@ -24856,7 +24888,17 @@ def _npcs_shown_in_prose(conn, npcs: list[dict[str, Any]], narration: str) -> li
                 given_sex = name_sex(str(npc.get("name") or ""))
             except Exception:
                 given_sex = ""
-            if shown_sex and given_sex and given_sex != shown_sex:
+            if shown_sex and given_sex and given_sex != shown_sex and _census_names_people(conn) \
+                    and re.search(r"(?<![\w'])" + re.escape(str(npc.get("name") or "")) + r"(?![\w'])", text):
+                # With the census, the name is never filed (the binder gives the figure a census person's): a
+                # drawn name here only parted the prose's name from its figure, and the prose's name was then
+                # filed as a second person of no known sex and bound to the keeper (census run 11, T15: "I'm
+                # Orabel Gilchrist" from "a man in his forties" became Orenge Bouchard, a woman, while the op's
+                # "Percival" became the server). The op keeps the prose's name with the sex the prose shows.
+                turn_ledger.note("npc", "name_fits_the_sex_shown", given=str(npc.get("name") or ""), drawn="",
+                                 shown=shown_sex, kept="census binds by the prose's name")
+                npc["_figure_pronouns"] = "he" if shown_sex == "male" else "she"
+            elif shown_sex and given_sex and given_sex != shown_sex:
                 drawn = unique_person_name(conn, name_seed("sex_fit", npc.get("name"), npc.get("role")), sex=shown_sex)
                 turn_ledger.note("npc", "name_fits_the_sex_shown", given=str(npc.get("name") or ""), drawn=drawn,
                                  shown=shown_sex)
@@ -37629,6 +37671,7 @@ def play_turn(
                     fact = (f"Your purse holds {_currency.format_amount(int(units), p_set, 'long')}." if units > 0
                             else "Your purse is empty.")
                     context["purse_count"] = fact
+                    context["purse_count_units"] = int(units)
                     turn_ledger.note("money", "purse_counted", units=int(units), fact=fact)
         except Exception as exc:
             turn_ledger.note("money", "purse_count_failed", error=f"{type(exc).__name__}: {exc}"[:200])
@@ -37920,6 +37963,29 @@ def play_turn(
         from app.naming import enforce_named_answer
 
         _naming = resolve_turn_naming(context, model_input)
+        if _naming.get("asked") and _naming.get("name") and _naming.get("source") == "census" \
+                and input_kind == "player" and isinstance(result, dict):
+            # The census person the engine picked for the line, introducing themselves under a name of the
+            # story's: that name is theirs (name_repair.swap_picked_intro); a speaker the prose shows as the other
+            # sex is someone else, and no naming line is put beside their own introduction (census run 11, T12).
+            try:
+                from app import census_play as _cp_pick
+                from app import name_repair as _nr_pick
+
+                picked_now = _cp_pick.picked_this_turn() or {}
+                with connect().closing() as c_pick:
+                    subject_row = c_pick.execute("SELECT id FROM npcs WHERE UPPER(code) = ?",
+                                                 (str(_naming.get("subject") or "").upper(),)).fetchone()
+                    if subject_row is not None and int(picked_now.get("npc") or 0) == int(subject_row["id"]):
+                        intro = _nr_pick.swap_picked_intro(c_pick, result, int(subject_row["id"]),
+                                                           str(player_input or ""))
+                        c_pick.commit()
+                        if intro == "left":
+                            turn_ledger.note("name_repair", "naming_left_for_other_intro",
+                                             name=str(_naming.get("name")))
+                            _naming = {**_naming, "asked": False}
+            except Exception as exc:
+                turn_ledger.note("name_repair", "picked_intro_failed", error=f"{type(exc).__name__}: {exc}"[:200])
         if _naming.get("asked") and _naming.get("name"):
             # The prose may live in narration, in narration_segments, or both --
             # the fallback path fills only the segments. Writing `narration`
@@ -37936,6 +38002,22 @@ def play_turn(
             }
     except Exception:
         naming_repair = None
+
+    # The purse handed for a count of the player's own money is in the scene: when the draft leaves the sum out,
+    # the engine's own line (the fact) goes in, as the clerk's lines do (census run 11, T6/T20 "I count my coins.").
+    if input_kind == "player" and str(context.get("purse_count") or "").strip() and isinstance(result, dict):
+        try:
+            from app import clerk_line
+
+            with connect().closing() as c_purse_line:
+                p_set = _currency.active_set(c_purse_line)
+            text_now = _narration_text_of(result)
+            shown = clerk_line.show_purse(text_now, str(context["purse_count"]),
+                                          int(context.get("purse_count_units") or 0), p_set)
+            if shown != text_now:
+                _set_narration_text(result, shown)
+        except Exception as exc:
+            turn_ledger.note("money", "purse_line_failed", error=f"{type(exc).__name__}: {exc}"[:200])
 
     # Prose says the player pocketed something and the ops never granted it.
     # Injected before apply_turn so the ordinary inventory pipeline handles it.

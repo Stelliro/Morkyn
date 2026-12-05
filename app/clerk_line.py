@@ -350,6 +350,9 @@ def _engine_line_re() -> re.Pattern[str]:
 
 
 _ENGINE_LINE_RE: list[re.Pattern[str] | None] = [None]
+# The purse fact the engine hands for a count of the player's own money (world.play_turn "purse_count"), and puts in
+# the scene when the draft leaves the sum out (show_purse).
+_PURSE_LINE_RE = re.compile(r"^Your purse (?:holds [^.]+|is empty)\.$")
 
 
 def is_engine_line(sentence: str) -> bool:
@@ -359,6 +362,8 @@ def is_engine_line(sentence: str) -> bool:
     text = re.sub(r"\s+", " ", str(sentence or "")).strip()
     if not text:
         return False
+    if _PURSE_LINE_RE.match(text):
+        return True
     if _ENGINE_LINE_RE[0] is None:
         _ENGINE_LINE_RE[0] = _engine_line_re()
     return bool(_ENGINE_LINE_RE[0].match(text))
@@ -714,6 +719,34 @@ def _show_quote(text: str, pack: dict[str, Any], report: dict[str, Any], mode: s
     report.setdefault("clerk_beats", []).append({"act": "quote", "item": item, "ok": True, "beat": beat,
                                                  "state": "missing", "action": "inserted", "where": "end"})
     return _append_end(text, beat)
+
+
+_PURSE_EMPTY_RE = re.compile(r"\b(?:purse|pouch|coin[\s-]?purse)\s+(?:is|lies|hangs)\s+empty\b|\bno\s+(?:coins?|money)\s+"
+                             r"(?:at\s+all|left|to\s+your\s+name)\b|\bnot\s+(?:a|one)\s+(?:single\s+)?coin\b", re.I)
+
+
+def show_purse(text: str, fact: str, units: int, cset: dict[str, Any] | None = None) -> str:
+    """The purse the engine handed for a count of the player's own money (``fact``, world.play_turn's
+    "purse_count"), put in the scene when the draft leaves the sum out (census run 11, T6/T20 "I count my coins.":
+    the fact was handed and the story counted coins with no number). Shown: a sentence names the sum ``units`` in
+    the world's coins (or, for an empty purse, says it is empty). Otherwise the fact itself goes in at the end,
+    before a closing question to the player; no model rewrite, no other sentence touched. Noted
+    ``money/purse_line_shown`` or ``money/purse_line_inserted``."""
+    fact = str(fact or "").strip()
+    if not fact or not str(text or "").strip():
+        return text
+    cset = cset if isinstance(cset, dict) else currency.current_set()
+    units = int(units or 0)
+    for _s, _e, sentence in _sentences(text):
+        if is_engine_line(sentence) and sentence.strip() == fact:
+            turn_ledger.note("money", "purse_line_shown", sentence=sentence[:200], by="engine_line")
+            return text
+        if (units > 0 and units in _sums_in(sentence, cset)) or (units <= 0 and _PURSE_EMPTY_RE.search(sentence)):
+            turn_ledger.note("money", "purse_line_shown", sentence=sentence[:200], by="sum")
+            return text
+    others = sorted({s for _a, _b, sent in _sentences(text) for s in _sums_in(sent, cset)})
+    turn_ledger.note("money", "purse_line_inserted", line=fact, units=units, other_sums=others[:4])
+    return _append_end(text, fact)
 
 
 def show(text: str, pack: dict[str, Any] | None, report: dict[str, Any], *, records: dict[str, Any] | None = None) -> str:

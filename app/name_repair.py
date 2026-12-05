@@ -285,6 +285,33 @@ _ASKS_NAME_RE = re.compile(
 _AT_SERVICE_RE = re.compile(r",?\s+at\s+your\s+service\b", re.I)
 
 
+_SELF_INTRO_IN_QUOTE_RE = re.compile(r"\b(?:I['’]m|I\s+am|my\s+name\s+is|my\s+name['’]s|name['’]s|call\s+me)\s+[A-Z]")
+
+
+def _in_self_intro(text: str, start: int) -> bool:
+    """The name stands in a quote whose speaker has already introduced themselves in it: a nickname or second name
+    they give ('"I'm Marjorie Cropper, but most folks call me Marjorie or just 'Mags' these days."', census run 11,
+    T12, where "Mags" cut the whole introduction). The speaker's own names are the binder's, never cut."""
+    before = text[:start]
+    straight = before.rfind('"') if before.count('"') % 2 == 1 else -1
+    curly = before.rfind("“") if before.rfind("“") > before.rfind("”") else -1
+    opened = max(straight, curly)
+    if opened < 0:
+        return False
+    intro = None
+    for intro in _SELF_INTRO_IN_QUOTE_RE.finditer(before, opened):
+        pass
+    if intro is None:
+        return False
+    # The name is given as another name of theirs: "call me", "known as", "go by", "or just" between (within 80).
+    between = before[intro.end():]
+    return len(between) <= 80 and bool(_NICKNAME_CUE_RE.search(between))
+
+
+_NICKNAME_CUE_RE = re.compile(r"\b(?:call(?:s|ed)?\s+me|known\s+as|go(?:es)?\s+by|or\s+(?:just|simply)|nicknamed?)\b",
+                              re.I)
+
+
 def _answers_a_name(text: str, start: int, end: int, run_tokens: list[str], asks_name: bool) -> bool:
     """A name given as an answer inside a quote (census run 9, U5: '"Tilda, dearie. Tilda Glover. And who might you
     be?"' was cut): "X Y, at your service"; or the name is a clause of its own, opening the quote or a sentence in
@@ -843,7 +870,8 @@ def find_faults(text: str, units: list[tuple[int, int, str]], look: Lookup) -> l
             fault = {"unit": index, "start": start, "end": start + len(bare), "name": bare,
                      "sure": _sure(look, kinds, run_tokens, ev, text, end), "frame": ev["frame"],
                      "intro": bool(_SELF_FRAME_RE.search(text[max(0, start - 30):start]))
-                     or _answers_a_name(text, start, start + len(bare), run_tokens, look.asks_name)}
+                     or _answers_a_name(text, start, start + len(bare), run_tokens, look.asks_name)
+                     or _in_self_intro(text, start)}
             if fault["sure"]:
                 out.append(fault)
                 found = True
@@ -1242,6 +1270,66 @@ def swap_invented(conn, result: dict[str, Any], prompt_context: dict[str, Any] |
     if new_text != text:
         W._set_narration_text(result, new_text)
     return len(todo)
+
+
+def swap_picked_intro(conn, result: dict[str, Any], npc_id: int, player_input: str = "") -> str:
+    """The one the engine picked to answer a name asked for says another name for themselves: that name is theirs.
+
+    Census run 11, T12: "I go to the next stall and ask its keeper's name." was handed the picked Ilbert Grosvenor
+    and the story's stall keeper said '"I'm Marjorie Cropper, but most folks call me Marjorie or just 'Mags' these
+    days."'. A self-introduction ("I'm X", "my name is X", "call me X") inside a quote, with a name nobody on record
+    wears in full and that is not the picked person's, is the picked person speaking: the name is swapped for theirs
+    in the prose and kept as an alias (like a bound figure's), never cut. When the prose shows the speaker as the
+    other sex than the picked person's, the speaker is someone else: nothing is swapped. Returns "swapped", "left"
+    (an introduction under another name stands) or "" (none). Noted ``name_repair/picked_intro_swapped`` / ``_left``.
+    """
+    from app import census_play
+    from app import world as W
+
+    if not isinstance(result, dict) or not int(npc_id or 0):
+        return ""
+    person = _person_row(conn, npc_id=int(npc_id))
+    if person is None:
+        return ""
+    text = W._narration_text_of(result)
+    if not text.strip():
+        return ""
+    own = _words_of(person["name"])
+    player = {w for (n,) in conn.execute("SELECT name FROM player WHERE id = 1") for w in _words_of(n)}
+    names: list[str] = []
+    for span in re.findall(r"\"([^\"]+)\"|“([^”]+)”", text):
+        quote = span[0] or span[1]
+        for m in W._SELF_NAMED_RE.finditer(quote):
+            name = m.group("name").strip()
+            words = _words_of(name)
+            # Their own name or a part of it is no other name; a given name of theirs with another family name
+            # ("Marjorie Cropper" said by Marjorie Stafford) is.
+            if not words or words <= own or words & player or name in names:
+                continue
+            if conn.execute("SELECT 1 FROM npcs WHERE name = ? COLLATE NOCASE", (name,)).fetchone() is not None:
+                continue  # someone on record by that very name
+            names.append(name)
+    if not names:
+        return ""
+    want = {"he": "male", "she": "female"}.get(_pronoun(person), "")
+    flat = census_play._flat(text)
+    todo: list[tuple[str, dict[str, Any]]] = []
+    for name in names:
+        shown = census_play._prose_sex(flat, [name, name.split()[0]])
+        if want and shown and shown != want:
+            turn_ledger.note("name_repair", "picked_intro_left", name=name, person=person["name"], shown=shown,
+                             why="the prose shows the speaker as the other sex than the picked person")
+            return "left"
+        todo.append((name, person))
+    aliases = load_aliases(conn)
+    for name, _p in todo:
+        aliases[name] = {"npc_id": int(person["id"]), "code": str(person.get("code") or ""),
+                         "person": str(person["name"]), "turn": _turn_of(conn)}
+    save_aliases(conn, aliases)
+    new_text = _apply_swaps(conn, text, todo, W._player_line(player_input), "picked_intro_swapped")
+    if new_text != text:
+        W._set_narration_text(result, new_text)
+    return "swapped"
 
 
 def _turn_of(conn) -> int:

@@ -810,11 +810,15 @@ def spot_key(spot: dict[str, Any] | None) -> dict[str, Any] | None:
     return {"place": place, "pt": list(spot["point"]) if spot.get("point") is not None else None}
 
 
-def same_spot(conn, a: Any, b: Any, spot: dict[str, Any] | None = None) -> bool:
+def same_spot(conn, a: Any, b: Any, spot: dict[str, Any] | None = None, *, walked: bool = False) -> bool:
     """Two spot keys are one place: the same plot, or the same tile's street within BIND_STREET_METRES.
 
     A key that is missing (a hold made before spots were kept: an old save) is
-    the same spot: its minutes alone end it.
+    the same spot: its minutes alone end it. ``walked``: the question is whether
+    the player walked away from it, so a street point is the same only as itself
+    (the player's point changes only when the engine walks them: census run 11,
+    T10-T14, a one-minute walk to the Copper Market stayed within the radius and the
+    sedan bearer and the rag seller stood "at your side" at the market and the tavern).
     """
     if not isinstance(a, dict) or not a.get("place") or not isinstance(b, dict) or not b.get("place"):
         return True
@@ -823,6 +827,8 @@ def same_spot(conn, a: Any, b: Any, spot: dict[str, Any] | None = None) -> bool:
     pa, pb = a.get("pt"), b.get("pt")
     if not pa or not pb:
         return True
+    if walked:
+        return [int(v) for v in pa] == [int(v) for v in pb]
     from app import town_grid as tg
 
     tile = _tile_map(conn, spot) if spot else None
@@ -860,7 +866,7 @@ def end_holds_left_behind(conn, spot: dict[str, Any], minute: int) -> list[str]:
         if until and until <= int(minute):
             continue
         at = entry.get("at")
-        if not isinstance(at, dict) or same_spot(conn, at, cur, spot):
+        if not isinstance(at, dict) or same_spot(conn, at, cur, spot, walked=True):
             continue
         if str(pid) in party:
             continue
@@ -999,7 +1005,7 @@ def seat_turn(conn, *, pre_rows: dict | None = None, reason: str = "turn") -> di
         # Holds made at another spot end before anyone is placed (census run 5, F4).
         cur = spot_key(spot)
         end_holds_left_behind(conn, spot, minute)
-        if isinstance(state.get("held_at"), dict) and not same_spot(conn, state["held_at"], cur, spot):
+        if isinstance(state.get("held_at"), dict) and not same_spot(conn, state["held_at"], cur, spot, walked=True):
             state["held"] = {}
         people = people_at(conn, spot, minute)
         people = _keepers_at_hand(conn, spot, minute, people, state)
@@ -1213,7 +1219,7 @@ def walk_end_spot(conn, plan: dict[str, Any] | None, here_spot: dict[str, Any] |
         spot = {"location_id": settle, "city_id": city_id, "cx": cx, "cy": cy, "plot": None, "plot_ref": "",
                 "kind": "street", "point": (i % side, i // side), "city": city, "cell": cell}
     here_key, end_key = spot_key(here_spot), spot_key(spot)
-    if here_key is not None and end_key is not None and same_spot(conn, here_key, end_key, spot):
+    if here_key is not None and end_key is not None and same_spot(conn, here_key, end_key, spot, walked=True):
         return None
     return spot
 
@@ -1596,6 +1602,36 @@ def _mention_re(form: str) -> re.Pattern:
     return re.compile(r"(?<![\w'])" + re.escape(form) + r"(?![\w'])", re.I)
 
 
+def _prose_all_sex(text: str) -> str:
+    """The prose's he or she outside the quotes, when every one is the same ("" when none, or both)."""
+    said = [w for w in _tokens(_SPEECH_RE.sub(" ", _flat(text))) if w in {"he", "she"}]
+    if said and len(set(said)) == 1:
+        return "male" if said[0] == "he" else "female"
+    return ""
+
+
+def _after_quote_sex(sentences: list[str], i: int, at: int) -> str:
+    """The speaker of a quote a name stands in, read where the quote closes: the he or she that begins the words after
+    it ('"I'm Orabel Gilchrist. Welcome to Fowler and Daughters." He gestures to the bar', census run 11, T15). Only
+    within the next two sentences; "" when the quote never closes there or the words after it begin otherwise."""
+    rest = sentences[i][at:]
+    for j in range(i, min(len(sentences), i + 3)):
+        chunk = rest if j == i else sentences[j]
+        close = re.search(r"[\"”]", chunk)
+        if close is None:
+            continue
+        after = chunk[close.end():].strip()
+        if not after and j + 1 < len(sentences):
+            after = sentences[j + 1]
+        head = _tokens(after)[:1]
+        if head and head[0] in {"he", "his"}:
+            return "male"
+        if head and head[0] in {"she", "her"}:
+            return "female"
+        return ""
+    return ""
+
+
 def _prose_sex(text: str, forms: list[str]) -> str:
     """The sex the prose shows for a figure named or described by ``forms``: the pronoun after each mention.
 
@@ -1617,7 +1653,8 @@ def _prose_sex(text: str, forms: list[str]) -> str:
                 quoted = before.count("\"") % 2 == 1 or before.count("“") > before.count("”")
                 found = ""
                 if quoted:
-                    found = _first_pronoun(sentence) or (_last_sex_word(sentences[i - 1]) if i else "")
+                    found = _first_pronoun(sentence) or (_last_sex_word(sentences[i - 1]) if i else "") \
+                        or _after_quote_sex(sentences, i, m.end())
                 else:
                     found = _first_pronoun(after)
                 if not found and i + 1 < len(sentences):
@@ -2372,14 +2409,23 @@ def bind_figure(conn, location_id: int, *, role: str = "", kind: str = "", sex: 
         # brings in for that address is them (a patron at the bar too: they are no staff); the model's name for
         # them is swapped for theirs.
         row = conn.execute("SELECT * FROM npcs WHERE id = ?", (int(picked["npc"]),)).fetchone()
-        shown = {"female": "she", "male": "he"}.get(fig["sex"], "")
+        fig_sex = fig["sex"]
+        if not fig_sex and picked.get("fresh"):
+            # The figure's own words give no sex (a "patron" of "two patrons converse"), but the one the prose has
+            # answering does: every he or she outside the quotes is the same (census run 11, T18: "a man finishes
+            # his meal ... He looks over at you" for the outsider made a woman before the draft).
+            fig_sex = _prose_all_sex(_turn_text()[0])
+        shown = {"female": "she", "male": "he"}.get(fig_sex, "")
         if row is not None and shown and str(row["pronouns"] or "") not in ("", shown) and picked.get("fresh"):
             # Made this turn and never yet shown to the player: the prose's sex is theirs, with a name for it.
-            renamed = outsider_name(conn, spot, fig["sex"],
-                                    int(row["location_id"] or 0), _turn_now(conn), "sex", fig["sex"])
+            renamed = outsider_name(conn, spot, fig_sex,
+                                    int(row["location_id"] or 0), _turn_now(conn), "sex", fig_sex)
             if renamed:
                 conn.execute("UPDATE npcs SET name = ?, pronouns = ? WHERE id = ?", (renamed, shown, int(row["id"])))
-                turn_ledger.note("census", "outsider_sex_from_prose", was=str(row["name"]), name=renamed, sex=fig["sex"])
+                turn_ledger.note("census", "outsider_sex_from_prose", was=str(row["name"]), name=renamed, sex=fig_sex,
+                                 sex_from="figure" if fig["sex"] else "prose_all")
+                # The name handed before the draft (and any naming line the engine put in) becomes the new one.
+                _report()["bound"].append(f"{row['name']} -> {renamed} (sex)")
                 row = conn.execute("SELECT * FROM npcs WHERE id = ?", (int(row["id"]),)).fetchone()
         if row is not None and not int(row["dead"] or 0) and (not shown or str(row["pronouns"] or "") in ("", shown)):
             npc_id = int(row["id"])
@@ -2393,6 +2439,11 @@ def bind_figure(conn, location_id: int, *, role: str = "", kind: str = "", sex: 
             if trade and all(w.upper() in labels for w in re.findall(r"[A-Za-z_]+", trade)):
                 # An op's field word ("loc", "role") is no trade (census run 10, T96: the outsider became a "loc").
                 turn_ledger.note("census", "outsider_trade_not_a_label", word=trade[:40], person=str(row["name"]))
+                trade = ""
+            if trade and set(_tokens(trade)) <= _VISITOR_WORDS:
+                # "patron", "guest", "customer" say what they are at this place, not their work: the outsider stays a
+                # traveller (census run 11, T18: Wilmot Tolley's row became role "patron").
+                turn_ledger.note("census", "outsider_trade_not_a_visit", word=trade[:40], person=str(row["name"]))
                 trade = ""
             if trade and str(row["role"] or "") == OUTSIDER_ROLE:
                 conn.execute("UPDATE npcs SET role = ? WHERE id = ?", (trade[:80], npc_id))
@@ -2943,7 +2994,12 @@ def asks_someone_else(line: str) -> bool:
 _STREET_ONE_RE = re.compile(
     r"\b(?:the\s+first\s+(?:person|passer-?by|man|woman|one|soul|local)|a\s+passer-?by|one\s+of\s+the\s+passers-?by|"
     r"someone\s+(?:on|in)\s+the\s+(?:street|road|lane|square|way)|someone\s+(?:nearby|passing(?:\s+by)?|walking\s+by)|"
-    r"a\s+(?:stranger|local|townsperson|townsman|townswoman)|a\s+(?:man|woman|person)\s+(?:passing|walking\s+by|nearby))\b",
+    r"a\s+(?:stranger|local|townsperson|townsman|townswoman)|a\s+(?:man|woman|person)\s+(?:passing|walking\s+by|nearby)|"
+    # A seller in the street nobody has singled out (census run 11, T10 "ask a stall keeper their name", T11 "turn to
+    # the nearest stall and ask its keeper"): picked like the first person seen, a seller first (_STALL_RE).
+    r"a\s+(?:stall\s*-?\s*(?:keeper|holder)|stallholder|stallkeeper|street\s+(?:seller|vendor|trader)|vendor|hawker|"
+    r"pedlar|peddler)|the\s+(?:nearest|closest)\s+(?:stall|booth|barrow|vendor|seller|hawker|stall\s*-?\s*(?:keeper|holder)|"
+    r"stallholder|stallkeeper))\b",
     re.I)
 
 
@@ -3004,6 +3060,16 @@ def _hhmm(minute: int) -> str:
     return f"{minute // 60:02d}:{minute % 60:02d}"
 
 
+_STALL_RE = re.compile(
+    r"\b(?:stalls?|stall\s*-?\s*(?:keeper|holder)s?|stallholders?|stallkeepers?|booths?|barrows?|vendors?|sellers?|"
+    r"hawkers?|pedlars?|peddlers?)\b", re.I)
+
+
+def _sells(person: dict[str, Any]) -> bool:
+    """Someone selling in the street now (their day's "selling"), or of a seller's trade."""
+    return str(person.get("doing") or "") == "selling" or "seller" in trade_families(_words(person.get("trade") or ""))
+
+
 def _pick_pool(conn, kind: str, spot: dict[str, Any], line: str, minute: int,
                target_plot: Any = None) -> list[tuple[dict[str, Any], str]]:
     """(person, what they are doing) candidates for ``kind``, best first."""
@@ -3057,7 +3123,12 @@ def _pick_pool(conn, kind: str, spot: dict[str, Any], line: str, minute: int,
         folk = [p for p in people_at(conn, spot, minute)
                 if p.get("view") != "venue" and not at_a_door(p.get("doing")) and _alive(conn, p)
                 and str(p.get("age_band") or "") != "child"]
-        folk.sort(key=lambda p: (1 if str(p["id"]) in known else 0, day_plan.VIEW_RANK.get(str(p.get("view") or ""), 4),
+        # A line that asks a stall or a seller ("the next stall and ask its keeper's name") is said to someone selling
+        # in the street, before anyone else (census run 11, T12: a carter was picked for "the next stall" while a pie
+        # seller stood in view; the story then told a stall keeper of its own).
+        stall = bool(_STALL_RE.search(_flat(line)))
+        folk.sort(key=lambda p: (0 if not stall or _sells(p) else 1,
+                                 1 if str(p["id"]) in known else 0, day_plan.VIEW_RANK.get(str(p.get("view") or ""), 4),
                                  int(p.get("dist") or 0), seed_from(seed, _TAG_SEAT, str(p["id"]))))
         out = [(p, str(p.get("doing") or "on the street")) for p in folk]
     return [(p, d) for p, d in out if str(p["id"]) not in party and str(p["id"]) not in taken]
@@ -3811,7 +3882,7 @@ def after_turn(conn, *, player_input: str = "", narration: str = "", result: dic
         spot_now = spot_of(conn, here) if here else None
         cur = spot_key(spot_now)
         walked_off = bool(cur and isinstance(state.get("spot"), dict)
-                          and not same_spot(conn, state["spot"], cur, spot_now))
+                          and not same_spot(conn, state["spot"], cur, spot_now, walked=True))
         # A move takes only the player's party with them (census run 7, T3-T6: the smith the player had
         # been talking to was shown at the bakery's counter after the walk, filed there, held "with you"
         # and sold the bread). Someone else the story carried to the new spot is not held there: the
@@ -3823,7 +3894,7 @@ def after_turn(conn, *, player_input: str = "", narration: str = "", result: dic
         if here and place and here != place:
             for pid, entry in day_plan._away(conn).items():
                 if isinstance(entry, dict) and str(entry.get("where") or "").startswith("with the player") \
-                        and same_spot(conn, entry.get("at"), cur, spot_now):
+                        and same_spot(conn, entry.get("at"), cur, spot_now, walked=True):
                     away_here.add(str(pid))
         if place:
             for row in conn.execute(
