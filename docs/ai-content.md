@@ -147,6 +147,12 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   world._census_trim_conversation, world._census_naming (naming source "census"), name_repair.swap_invented,
   world._clerk_census_keeper_payee (seated here, staff first), clerk._trade_stocks,
   world._wait_until_open_minutes, census_play.knocks_outside (plan `asked_by: knock`).
+- Census run 8 fixes (2026-12-05): clerk_read.price_question (reported asks) and is_count_only,
+  world._clerk_quote_asked (phase clerk_ask_price, note clerk_quote, offer on record, done fact with `$`),
+  clerk_line._show_quote, buy at the quote settles through clerk.check / apply; census_play.pick_addressed /
+  address_kind and rung `picked` (world._census_pick_addressed, _census_hand_addressed); world._town_place_answer;
+  name_repair.venue_words guard in _swap; census_play._recall family-name rule; prose_state._mend_locked_runs;
+  tests/test_census_run8_prose.py.
 - The census (2026-12-05): app/census.py, everyone written at world creation and daily births and deaths rolled by
   tile, behind AI_RPG_CENSUS (off by default); tests/test_census.py.
 - People made before the game, slice A (2026-12-05): app/cast.py, the seeded cast of a town cell (keepers, staff,
