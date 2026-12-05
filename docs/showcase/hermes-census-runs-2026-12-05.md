@@ -121,3 +121,23 @@ What went wrong, by class:
 | F11 | Prose | The story writes the player's lines (most turns of the last stretch), time of day drifts in the telling, a few cut sentences, "[... continuation...]" once. Older classes. |
 
 F1, F2 (the fill) and F3 were seen by turn 25 and are being fixed; F4 to F7 are next.
+
+## Run 6 (20 turns, build 9a4c572, same map): a check of run 5's fixes
+
+One Sonnet player on a script built to touch each fix. No fallbacks, no exceptions; median turn
+11.5 s. 27 people in the save, all census people with their own names and pronouns. The inn was
+filed once, as "The Red Thimble" on the grid's Red Thimble Tavern plot (`venue_plotted`, rule
+`grid_name`): F1 held. Name repair cut nothing. The narrator was told where an absent person was
+twice (`whereabouts_told`).
+
+What went wrong, by class:
+
+| # | Class | What the run showed |
+|---|---|---|
+| G1 | A walk said with something else is not made | The player's lines joined a walk and a question ("I go to the bakery and ask the person at the counter their name"). The engine read the line as conversation (`walk_inside_another_intent`, destination "(new place)") and made no move: **the save kept the player on the start street for all 20 turns**, so the smith answered at the bakery and the jeweller's and a rag seller on the street was told as the jeweller. Run 5's players mostly walked in a line of its own, which is why it did not show there. Movement; it decides who the census hands, so it is fixed first. |
+| G2 | The binder's memory merges different figures | "A man", then a lad "about ten years old", then "Reinald Brooke" at a house door all became Donnchad Coldwell; a lad was bound to a bailiff (the child rule missed "lad ... about ten"), and another lad was filed as a numbered outsider. |
+| G3 | Name repair wrote a name into a sign | "Thornhallow Jeweller - Fine Jewelry and Artisanal Goods" on a shop sign had "Fine Jewelry" replaced by a person's name. |
+| G4 | A venue role bound by where the player stands | "Finn, the keeper" at the tavern door was bound to the smith, because the save still had the player at the forge (G1). |
+| G5 | The journey | "I walk the road to Greyby" arrived in one turn of prose; the save did not move. Not built (QUESTIONS_FOR_STELL.md 20). |
+
+G1 to G4 are being fixed.
