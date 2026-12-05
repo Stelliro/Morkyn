@@ -268,3 +268,23 @@ partner and picked a carter; both coin counts were handed as a fact ("Your purse
 | M5 | Not a fault | The walk to the market was made (the player's street point moved); the sentence quoted was the turn before. |
 | M6 | A nickname cut with the sentence | T12: "I'm Marjorie Cropper, but most folks call me Marjorie or just 'Mags' these days." cut for "Mags". |
 | M7 | Prose | The story speaks the player's lines (T2, T17, T19); a closed tavern opened by a wine seller (T13); "Evening" at 11:00. Older classes. |
+
+## Run 12 (20 turns, build 27e3a65, same map, 2026-12-06)
+
+One Sonnet player, lines aimed at run 11's fixes. Recording: `2026-12-06-census12`. No fallbacks,
+median turn 14.0 s. 23 people: 22 census (names and pronouns their own), 1 engine-made outsider
+(a traveller, made for "the patron at the next table", who gave her name).
+
+Held: both coin counts showed the sum (the engine added "Your purse holds 11 gold, 50 silver."
+both times); the five picks were five different fitting people (a water carrier, a drover for
+"someone else", a rag seller and a pie seller for the two stalls, the outsider); the loaf was
+quoted at the engine's 50 silver and bought at it; holds ended 4 times on walks.
+
+| # | Class | What the run showed |
+|---|---|---|
+| N1 | People from elsewhere told inside the tavern | T12: the baker "looks up from her baking ... 'What brings a mage to my bakery?'" and the rag seller "sidles over", in the Red Thimble. To be traced: handed, or prose. |
+| N2 | A room at the price told did not settle | T13 "two silver coins", T14 "I'll take the room for two silver.": nothing paid; purse 115,000 units before and after. |
+| N3 | A known person introduces themselves under another given name | T1: "That's Nesta Knight to you" from Efa Knight (left for the binder as an introduction). T18: the baker told as "Lucette Cropper"; two sentences cut for "Lucette", one of them the player's greeting. |
+| N4 | A met person's pronoun in someone else's mouth | T8: the drover on the water carrier (she): "I've seen him around". |
+| N5 | The engine's quote beside the story's own price | T3: "A loaf ranges from 500 to 1000 silver pieces" then the engine's "asks 50 silver". The save follows the engine. |
+| N6 | Prose | The story speaks the player's lines in half the turns; the keeper's looks change turn to turn; "You have a copper in your pocket, and not even that." against a purse of 11 gold. Older classes. |
