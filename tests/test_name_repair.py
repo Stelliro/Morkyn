@@ -177,6 +177,111 @@ class NameRepair(unittest.TestCase):
         self.assertEqual(self.asked, [])
         self.assertEqual(shipped, text)
 
+    # -- Census run 4 (2026-12-05): four true sentences cut -----------------
+
+    def _add_places(self, *names: str) -> None:
+        from app.db import connect
+
+        with connect().closing() as conn:
+            for i, name in enumerate(names, 1):
+                conn.execute("INSERT INTO locations (code, name, summary) VALUES (?, ?, '')", (f"LZ{i}", name))
+            conn.commit()
+
+    def _look(self):
+        from app import census_play, name_repair
+        from app.db import connect
+
+        with connect().closing() as conn:
+            return name_repair.Lookup(conn, [], "", census_play.spot_of(conn))
+
+    def test_contraction_class_a_contraction_is_never_a_name(self):
+        """census4 T4: "Don't" read as the name "Don"; the sentence "\\"Best be off then. Don't want to overstay
+        your welcome.\\"" was asked about, answered 0 and cut."""
+        self.assertTrue(self._look().is_name_word("Don"), "Don is a given name of the registries")
+        self.reply = "0"
+        text = ("You thank her and turn to go. \"Best be off then. Don't want to overstay your welcome.\" "
+                "The bell over the door rings as it closes. Won't you come back? They'd like that.")
+        shipped, repairs, _notes = self._repair(text, player_input="I thank her and leave.")
+        self.assertEqual(self.asked, [])
+        self.assertEqual(shipped, text)
+        self.assertEqual(repairs, [])
+
+    def test_place_class_a_place_said_by_its_owners_name_is_no_person(self):
+        """census4 T5: "... as you approach Cropper's, a red tile roof glinting in the early sunlight." and "A wooden
+        sign creaks gently over the entrance: \\"Cropper's Bread & Pastries\\"." (Cropper's Bakery); T10: "You'd best
+        head to Hazelrigg's and see if you can track her down yourself, stranger." (Hazelrigg's Forge). All cut."""
+        look = self._look()
+        self.assertTrue(look.is_name_word("Cropper") and look.is_name_word("Hazelrigg"))
+        self._add_places("Cropper's Bakery", "Hazelrigg's Forge")
+        self.reply = "0"
+        text = ("The air is filled with the aroma of freshly baked bread. "
+                "The air is filled with the aroma of freshly baked bread as you approach Cropper's, a red tile roof "
+                "glinting in the early sunlight. A wooden sign creaks gently over the entrance: \"Cropper's Bread & "
+                "Pastries\". \"Could be trouble. You'd best head to Hazelrigg's and see if you can track her down "
+                "yourself, stranger.\" The Cropper place smells of yeast.")
+        shipped, repairs, _notes = self._repair(text, player_input="I walk back to the bakery.")
+        self.assertEqual(self.asked, [])
+        self.assertEqual(shipped, text)
+        self.assertEqual(repairs, [])
+
+    def test_place_class_a_possessive_owning_nothing_or_a_shop_is_a_place(self):
+        """The same shapes for a place on no record: "X's" with nothing after it, a shop noun, or sign words."""
+        bad = _unused_names(1)[0]
+        self.reply = "0"
+        text = ("The street is quiet. "
+                f"\"Try {bad}'s, two doors down.\" "
+                f"You pass {bad}'s smithy on the corner. "
+                f"Head to {bad}'s and see if they are open. "
+                "The town lies in the hills of " + bad + " beyond the river.")
+        shipped, repairs, _notes = self._repair(text)
+        self.assertEqual(self.asked, [])
+        self.assertEqual(shipped, text)
+        self.assertEqual(repairs, [])
+
+    def test_player_words_class_a_name_the_player_wrote_before_is_left(self):
+        """census4 T8: "Hazelrigg's" came from the player's own line; a name the player used on an earlier turn
+        is theirs too."""
+        from app.db import connect
+
+        bad = _unused_names(1)[0]
+        with connect().closing() as conn:
+            conn.execute("INSERT INTO journal (turn, kind, content) VALUES (1, 'player', ?)",
+                         (f"Have you seen {bad} today?",))
+            conn.commit()
+        self.reply = "0"
+        text = ("The room is warm and the fire is high. "
+                f"\"{bad} was by this morning,\" the keeper says, \"and left early.\" Somebody laughs near the door.")
+        shipped, repairs, _notes = self._repair(text, player_input="I nod and wait.")
+        self.assertEqual(self.asked, [])
+        self.assertEqual(shipped, text)
+
+    def test_weak_class_a_plain_word_with_only_its_capital_is_left_and_noted(self):
+        """A cut removes story: a word that is a plain English word too, with nothing but its capital to make it
+        a name, is never asked about or cut; it is noted ``left_not_a_name``."""
+        look = self._look()
+        word = next(w for w in ("Hope", "Grace", "Faith", "Mercy", "Patience", "Prudence", "Joy", "Constance")
+                    if look.is_name_word(w) and look.kind(w) == "common" and w.lower() not in look.tile_names)
+        self.reply = "0"
+        text = (f"The room is warm and the fire is high. A painted board by the door reads Welcome and {word} "
+                "in faded letters. Somebody laughs at a table near the door.")
+        shipped, repairs, notes = self._repair(text)
+        self.assertEqual(self.asked, [])
+        self.assertEqual(shipped, text)
+        self.assertEqual(repairs, [])
+        left = [n[2] for n in notes if n[:2] == ("name_repair", "left_not_a_name")]
+        self.assertEqual(left[0]["name"], word)
+
+    def test_reply_class_the_first_number_is_the_answer_and_two_numbers_are_none(self):
+        """census4 T10 answered "0 for none. The sentence" (the ask echoed): 0. An echoed list is no answer."""
+        from app import name_repair
+
+        self.assertEqual(name_repair.read_pick("0 for none. The sentence", 2), 0)
+        self.assertEqual(name_repair.read_pick("2 for the baker", 2), 2)
+        self.assertEqual(name_repair.read_pick(" 1.", 2), 1)
+        self.assertIsNone(name_repair.read_pick("1. Amabilia Draper\n2. Austin", 2))
+        self.assertIsNone(name_repair.read_pick("3", 2))
+        self.assertIsNone(name_repair.read_pick("none", 2))
+
     # -- The player's own words -------------------------------------------
 
     def test_player_words_class_the_players_line_retold_is_never_cut(self):

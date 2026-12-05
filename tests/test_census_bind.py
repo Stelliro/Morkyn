@@ -810,6 +810,195 @@ class LockedPronounsInProse(unittest.TestCase):
         self.assertTrue([n for n in notes if n[:2] == ("census", "pronouns_left")], notes)
 
 
+def _seat_here(*names: str) -> dict[str, dict]:
+    """The named census people seated at the player's place, as the run had them."""
+    from app import census, census_play
+    from app.db import connect
+
+    out: dict[str, dict] = {}
+    here = _here()
+    with connect().closing() as conn:
+        census_play.seat_turn(conn)
+        spot = census_play.spot_of(conn)
+        folk = census.people_of_tile(conn, spot["city_id"], spot["cx"], spot["cy"])
+        for name in names:
+            person = next(p for p in folk if p["name"] == name)
+            npc_id = census_play.seat(conn, person, here)
+            out[name] = dict(conn.execute("SELECT * FROM npcs WHERE id = ?", (int(npc_id),)).fetchone())
+        conn.commit()
+    return out
+
+
+# Census run 4 (Hermes 8B, the same game), the recorded prose and lines.
+RUN4_T7_LINE = "Thank you, Amabilia. Tell me, what do you think of Efa Knight, the smith at Hazelrigg's Forge?"
+RUN4_T7 = ("Amabilia pauses, considering your question. She wipes her hands on her apron before answering.\n\n"
+           "\"Efa? The smith? He's quite skilled, though a bit rough around the edges. I've seen his work; he's "
+           "talented with metal. But... well, he can be stubborn and blunt at times.\"")
+RUN4_T8_LINE = ("I say goodbye to Amabilia and step back out onto the street, looking for the smith. Efa, hello "
+                "again!")
+RUN4_T8 = ("You say goodbye to Amabilia and step out onto the street, looking for Efa. \"Efa,\" you greet him "
+           "again, as he works at his anvil.\n\n\"Ah! Welcome!\" Efa says with a grin. He sets aside the hammer in "
+           "his hand. \"What bringeth thee hither today?\"")
+RUN4_T6_LINE = "I'm Wren, a hedge-mage's apprentice. I'd like to buy one bread roll. I hand over 2 copper."
+
+
+class LockedPronounsInSpeech(unittest.TestCase):
+    """Census run 4: Efa Knight is "she"; the narration pass read no speech and no "you" sentence."""
+
+    def setUp(self):
+        _base_game()
+
+    def test_speech_about_a_locked_person_and_a_greeting_to_her_are_mended(self):
+        """Census run 4, T7: the baker on Efa, "Efa? The smith? He's quite skilled ... I've seen his work; he's
+        talented ... he can be stubborn"; T8: "\\"Efa,\\" you greet him again, as he works at his anvil." (left)
+        while "He sets aside the hammer in his hand." was mended."""
+        _set_clock(8 * 60 + 37)
+        _inside_bakery()
+        with _census_on():
+            seated = _seat_here("Amabilia Draper", "Efa Knight")
+            self.assertEqual(seated["Efa Knight"]["pronouns"], "she")
+            with _notes() as notes:
+                _play(RUN4_T7_LINE, RUN4_T7)
+            told = _scalar("SELECT content FROM journal WHERE kind = 'narration' ORDER BY id DESC LIMIT 1")
+            self.assertIn("She's quite skilled", told)
+            self.assertIn("I've seen her work; she's talented with metal", told)
+            self.assertIn("she can be stubborn", told)
+            self.assertIn("She wipes her hands on her apron", told)
+            fixed = [n[2] for n in notes if n[:2] == ("census", "pronouns_fixed")]
+            self.assertEqual(len(fixed), 3, fixed)
+            _set_clock(8 * 60 + 43)
+            _play(RUN4_T8_LINE, RUN4_T8)
+        told = _scalar("SELECT content FROM journal WHERE kind = 'narration' ORDER BY id DESC LIMIT 1")
+        self.assertIn("\"Efa,\" you greet her again, as she works at her anvil.", told)
+        self.assertIn("She sets aside the hammer in her hand.", told)
+
+    def test_two_candidates_or_a_possible_speaker_are_left(self):
+        from app import prose_state
+
+        cast = [{"names": ["Efa Knight", "Efa"], "key": "she", "census": True, "role": "smith"}]
+        for text in ("\"Efa? Ask Hal, he knows him better than I do.\"",
+                     "\"Efa,\" you call, and the man beside her turns his head.",
+                     "Efa Knight says, \"Efa is my name, and he is my brother.\""):
+            out, fixes = prose_state.repair_pinned_pronouns(text, cast, others=["Hal Brenner", "Hal"])
+            self.assertEqual((out, fixes), (text, []))
+        # Not a census person (switch off): speech is not read, as before.
+        plain = [{"names": ["Efa Knight", "Efa"], "key": "she", "role": "smith"}]
+        text = "\"Efa? The smith? He's quite skilled.\""
+        self.assertEqual(prose_state.repair_pinned_pronouns(text, plain), (text, []))
+
+
+class LeavingAVenue(unittest.TestCase):
+    """Census run 4, T8: the line and the prose stepped out of Cropper's Bakery; the save kept the player inside
+    and T9 was told in the bakery."""
+
+    def setUp(self):
+        _base_game()
+
+    def test_the_line_is_read_as_the_players_way_out(self):
+        """The "say goodbye to Amabilia" took "to" for a message ("tell Nell to ...") and blanked the step out."""
+        from app import world
+
+        acts = world._line_acts(RUN4_T8_LINE)[1]
+        self.assertIn("step back out onto the street", acts)
+        self.assertEqual(world.venue_move_intent(world._travel_scoring_text(acts)), "exit")
+        # A message is still a message: "ask Rafe to step outside" is Rafe's step.
+        self.assertNotIn("step outside", world._line_acts("I ask Rafe to step outside with me.")[1])
+
+    def test_looking_for_a_trade_is_no_walk_there_but_going_to_it_is(self):
+        """T8's "looking for the smith" planned a walk to a forge that was then held as untied (no move at all);
+        a line that goes to the trade's place still walks there."""
+        from app import town_moves as tm
+        from app.db import connect
+
+        _set_clock(8 * 60 + 43)
+        _inside_bakery()
+        with connect().closing() as conn:
+            plan = tm.plan_turn(conn, RUN4_T8_LINE)["plan"]
+            self.assertEqual((plan["kind"], plan["rule"]), ("exit", "town_exit"))
+            plan = tm.plan_turn(conn, "I step out of the bakery to the smithy.")["plan"]
+            self.assertEqual(plan["kind"], "walk")
+
+    def test_saying_goodbye_and_stepping_out_moves_the_player_to_the_street(self):
+        for on in (True, False):
+            with self.subTest(census=on):
+                _base_game()
+                _set_clock(8 * 60 + 43)
+                _inside_bakery()
+                bakery = _here()
+                parent = int(_scalar("SELECT parent_id FROM locations WHERE id = ?", bakery) or 0)
+                self.assertTrue(parent)
+                env = {"AI_RPG_CENSUS": "on"} if on else {}
+                with mock.patch.dict(os.environ, env):
+                    if on:
+                        _seat_here("Amabilia Draper")
+                    _play(RUN4_T8_LINE, RUN4_T8)
+                self.assertEqual(_here(), parent, "out of the bakery, onto its street")
+
+
+class PayingInAVenue(unittest.TestCase):
+    """Census run 4, T6 in Cropper's Bakery: the coins went to the oven hand, the conversation's newcomer, while
+    the baker served the player."""
+
+    def setUp(self):
+        _base_game()
+
+    def tearDown(self):
+        from app import clerk_read, clerk_scene
+
+        clerk_read.ASK_OVERRIDE[0] = None
+        clerk_scene.ASK_OVERRIDE[0] = None
+
+    def _conversation(self, target: str, why: str) -> None:
+        from app.db import connect
+
+        here = _rows("SELECT code FROM locations WHERE id = ?", _here())[0]["code"]
+        codes = [r["code"] for r in _rows("SELECT code FROM npcs WHERE location_id = ?", _here())]
+        state = {"version": 1, "turn": 6, "location": here, "here": codes, "present": codes, "target": [target],
+                 "group": False, "why": why, "revealed": codes if why == "revealed" else [], "last_speaker": "",
+                 "partner": [], "chosen": False}
+        with connect().closing() as conn:
+            conn.execute("INSERT INTO settings (key, value) VALUES ('conversation', ?) ON CONFLICT(key) DO UPDATE "
+                         "SET value = excluded.value", (json.dumps(state),))
+            conn.commit()
+
+    def _pay(self, why: str) -> tuple[dict, dict, list]:
+        from app import clerk_read, clerk_scene
+
+        clerk_read.ASK_OVERRIDE[0] = lambda phase, prompt, max_tokens: "yes"
+        clerk_scene.ASK_OVERRIDE[0] = lambda phase, prompt, max_tokens: "none" if "List" in prompt else "no"
+        _set_clock(8 * 60 + 31)
+        _inside_bakery()
+        narration = ("You step up to the counter where Amabilia works, flour dusting her apron. \"Two copper, eh? "
+                     "One fresh-baked roll then.\"")
+        with _census_on(), mock.patch.dict(os.environ, {"AI_RPG_CLERK": "on"}):
+            seated = _seat_here("Amabilia Draper", "Austin Truelove")
+            from app import census_play
+            from app.db import connect
+
+            with connect().closing() as conn:
+                # The run's keeper was pinned on the bakery when the player came in (T5).
+                self.assertEqual(census_play.venue_keeper(conn, _here()), seated["Amabilia Draper"]["id"])
+                conn.commit()
+            self._conversation(seated["Austin Truelove"]["code"], why)
+            with _notes() as notes:
+                _play(RUN4_T6_LINE, narration)
+        return seated["Amabilia Draper"], seated["Austin Truelove"], notes
+
+    def test_a_payment_naming_nobody_goes_to_the_keeper_not_the_newcomer(self):
+        keeper, hand, notes = self._pay("revealed")
+        self.assertEqual(_scalar("SELECT keeper_npc_id FROM locations WHERE id = ?", _here()), keeper["id"])
+        paid = _scalar("SELECT content FROM journal WHERE kind = 'trade' ORDER BY id DESC LIMIT 1")
+        self.assertEqual(paid, "Paid 2 copper to Amabilia Draper.", notes)
+        applied = [n[2]["applied"] for n in notes if n[:2] == ("clerk", "clerk_applied")]
+        self.assertEqual((applied[0]["npc_purse"], applied[0]["purse_delta"]), ({keeper["id"]: 2}, -2))
+        self.assertTrue([n for n in notes if n[:2] == ("clerk", "clerk_payee_keeper")])
+
+    def test_the_one_the_player_speaks_with_keeps_the_payment(self):
+        _keeper, hand, _notes_ = self._pay("last_speaker")
+        paid = _scalar("SELECT content FROM journal WHERE kind = 'trade' ORDER BY id DESC LIMIT 1")
+        self.assertEqual(paid, "Paid 2 copper to Austin Truelove.")
+
+
 class OneTownName(unittest.TestCase):
     """Census run 3: "Thornhallow [[L1]], inside Larkby [[L2]]": the setup's start name and the map's town name
     both reached the narrator, and the story used both."""

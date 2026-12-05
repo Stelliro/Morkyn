@@ -1235,6 +1235,163 @@ def _object_pronoun_of(sentence: str, key: str) -> bool:
     return False
 
 
+def _quote_spans(text: str) -> list[tuple[int, int]]:
+    """(start, end) of each quotation's inside, as _mask_speech reads them (a quote ends at a line break)."""
+    spans: list[tuple[int, int]] = []
+    opened = -1
+    for i, ch in enumerate(text):
+        if ch == "\n":
+            opened = -1
+        elif ch == '"':
+            if opened < 0:
+                opened = i + 1
+            else:
+                spans.append((opened, i))
+                opened = -1
+        elif ch == "“":
+            opened = i + 1
+        elif ch == "”" and opened >= 0:
+            spans.append((opened, i))
+            opened = -1
+    return spans
+
+
+_SELF_NAMING_RE = re.compile(r"\b(?:I['’]m|I am|my name|name['’]s|call me)\b", re.I)
+
+
+def _mend_locked_in_speech(
+    source: str,
+    people: list[dict[str, Any]],
+    known_caps: set[str],
+    others_re: re.Pattern[str] | None,
+    edits: list[tuple[int, int, str]],
+    fixes: list[dict[str, Any]],
+) -> None:
+    """A locked (census) person's he/she in speech about them and in "you" sentences that address them.
+
+    census run 4: Efa Knight is "she". T7, the baker on her: "Efa? The smith? He's quite
+    skilled ... I've seen his work; he's talented ... he can be stubborn" (the speaker is no
+    referent of a he/she in their own speech); T8: "\\"Efa,\\" you greet him again, as he works at
+    his anvil." (the only other person is the player). Both were left by the narration pass,
+    which reads no speech.
+
+    1. Inside one quotation that names one locked person and nobody else, the sentences from
+       the name on are mended, carried across the quote's following sentences until another
+       person (or a stranger word) appears. A quote where the person may be the speaker (named
+       in the paragraph's narration, or "I'm X") is left.
+    2. A quotation that addresses one locked person ("Efa," / ", Efa!") and the narration after
+       it up to the sentence's end, when that narration has "you" and no one else: mended.
+    A sentence with both sets of pronouns has two candidates and is left.
+    """
+    locked = [p for p in people if p.get("locked")]
+    taken = [(a, b) for a, b, _new in edits]
+
+    def overlaps(a: int, b: int) -> bool:
+        return any(a < y and x < b for x, y in taken)
+
+    def stranger(chunk: str, person: dict[str, Any]) -> bool:
+        probe = person["role_re"].sub(lambda m: " " * len(m.group(0)), chunk) if person.get("role_re") else chunk
+        if _PERSON_NOUN_RE.search(probe) or _GENDERED_THING_RE.search(chunk):
+            return True
+        if others_re is not None and others_re.search(chunk):
+            return True
+        if any(p is not person and p["re"].search(chunk) for p in people):
+            return True
+        capped = re.sub(r"\[\[[^\]]*\]\]", lambda m: " " * len(m.group(0)), chunk)
+        lead = len(capped) - len(capped.lstrip(" \t\"“'‘(—–-…."))
+        own = {w for n in person["names"] for w in re.findall(r"[A-Z][\w'’-]*", n)}
+        for cap in re.finditer(r"\b[A-Z][\w'’-]*", capped):
+            word = cap.group(0)
+            if cap.start() <= lead or word in known_caps or word in own:
+                continue
+            if word.lower() in {"he", "she", "his", "her", "him", "it", "they", "the", "a", "an", "i"}:
+                continue
+            # A capital after a sentence end inside the chunk opens a sentence.
+            if re.search(r"[.!?…]\W*$", capped[:cap.start()]):
+                continue
+            return True
+        return False
+
+    def mend(a: int, b: int, person: dict[str, Any], from_at: int = 0) -> list[str]:
+        chunk = source[a:b]
+        target = person["key"]
+        wrong = "she" if target == "he" else "he"
+        changed = []
+        for word in _WORDS_OF[wrong].finditer(chunk):
+            if word.start() < from_at:
+                continue
+            new = _swap(word.group(0), target, chunk, word.end())
+            edits.append((a + word.start(), a + word.end(), new))
+            taken.append((a + word.start(), a + word.end()))
+            changed.append(f"{word.group(0)}->{new}")
+        return changed
+
+    def both_sets(chunk: str) -> bool:
+        return bool(_WORDS_OF["he"].search(chunk)) and bool(_WORDS_OF["she"].search(chunk))
+
+    masked = _mask_speech(source)
+    for qa, qb in _quote_spans(source):
+        inner = source[qa:qb]
+        named = [p for p in people if p["re"].search(inner)]
+        if len(named) != 1 or named[0] not in locked:
+            continue
+        person = named[0]
+        line_a = source.rfind("\n", 0, qa) + 1
+        line_b = source.find("\n", qb)
+        line_b = len(source) if line_b < 0 else line_b
+        speaker_maybe = bool(person["re"].search(masked[line_a:line_b])) or bool(_SELF_NAMING_RE.search(inner))
+        target = person["key"]
+        wrong = "she" if target == "he" else "he"
+        # 1. Speech about the person.
+        if not speaker_maybe:
+            focus = False
+            pos = 0
+            for piece in re.split(r"(?<=[.!?…])[\"”’)]*\s+", inner):
+                at = inner.find(piece, pos)
+                pos = at + len(piece)
+                if not piece.strip():
+                    continue
+                a, b = qa + at, qa + at + len(piece)
+                hit = person["re"].search(piece)
+                if hit is not None:
+                    before = piece[:hit.start()]
+                    if stranger(piece, person) or both_sets(piece) or _WORDS_OF["he"].search(before) \
+                            or _WORDS_OF["she"].search(before) or _object_pronoun_of(piece[hit.end():], wrong):
+                        focus = False
+                        continue
+                    focus = True
+                    from_at = hit.end()
+                elif focus and not stranger(piece, person) and not both_sets(piece):
+                    from_at = 0
+                else:
+                    focus = False
+                    continue
+                if not _WORDS_OF[wrong].search(piece[from_at:]) or overlaps(a, b):
+                    continue
+                changed = mend(a, b, person, from_at)
+                if changed:
+                    fixes.append({"name": person["name"], "pronouns": target, "changed": changed,
+                                  "sentence": piece.strip()[:160], "where": "speech"})
+        # 2. The player addresses the person; the narration after the quote is about them.
+        names_alt = "|".join(re.escape(n) for n in sorted(person["names"], key=len, reverse=True))
+        if not (re.match(r"\s*(?:" + names_alt + r")\s*[,!]", inner)
+                or re.search(r",\s*(?:" + names_alt + r")\s*[.!]*\s*$", inner)):
+            continue
+        close = qb + 1
+        stop = close
+        while stop < len(source) and source[stop] not in ".!?\n\"“":
+            stop += 1
+        seg = source[close:stop]
+        if not re.search(r"\byou\b", seg, re.I) or stranger(seg, person) or both_sets(seg):
+            continue
+        if not _WORDS_OF[wrong].search(seg) or overlaps(close, stop):
+            continue
+        changed = mend(close, stop, person)
+        if changed:
+            fixes.append({"name": person["name"], "pronouns": target, "changed": changed,
+                          "sentence": source[qa - 1:stop + 1].strip()[:160], "where": "addressed"})
+
+
 def repair_pinned_pronouns(
     text: str,
     cast: list[dict[str, Any]],
@@ -1255,6 +1412,10 @@ def repair_pinned_pronouns(
     Anything less certain is left as written: a wrong flip ("You call out to him"
     about Rafe made "her" for Mabel named later, 8B run 150, T24) is worse than
     the slip it meant to mend.
+
+    A locked person (a census person, ``"census": True`` in the entry; only with
+    AI_RPG_CENSUS on) is also mended in speech about them and in a "you" sentence
+    that addresses them (_mend_locked_in_speech).
     """
     source = str(text or "")
     people = []
@@ -1267,7 +1428,8 @@ def repair_pinned_pronouns(
             # The person's own trade beside their name ("Orenge Bouchard, the tavern keeper") is them, not a
             # second person (census people, whose trade is the census's: census run 3, T8).
             role_re = re.compile(r"\b" + re.escape(role) + r"s?\b", re.I) if role else None
-            people.append({"name": names[0], "key": key, "re": pattern, "role_re": role_re})
+            people.append({"name": names[0], "names": names, "key": key, "re": pattern, "role_re": role_re,
+                           "locked": bool((entry or {}).get("census"))})
     if not source or not people:
         return source, []
     known_caps = set()
@@ -1379,6 +1541,9 @@ def repair_pinned_pronouns(
             edits.append((begin + word.start(), begin + word.end(), new))
             changed.append(f"{word.group(0)}->{new}")
         fixes.append({"name": person["name"], "pronouns": target, "changed": changed, "sentence": source[begin:end].strip()[:160]})
+    locked = [p for p in people if p["locked"]]
+    if locked:
+        _mend_locked_in_speech(source, locked, known_caps, others_re, edits, fixes)
     if not edits:
         return source, []
     out = source

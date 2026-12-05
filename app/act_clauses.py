@@ -99,6 +99,13 @@ _REPORTED_RE = re.compile(
     r"\s+(?=(?:to|that|if|whether|what|where|when|why|how|i|we|i" + _AP + r"ll|we" + _AP + r"ll)\b)",
     re.I,
 )
+# "to" before the one spoken to is no message: "I say goodbye to Amabilia and step back out
+# onto the street" (census run 4, T8) blanked the step out as what was said, and the player
+# stayed in the bakery. A message is "to" and a verb ("ask Rafe to hold the skiff"); the
+# hearer is "to" and a name, a code or a determiner or object pronoun.
+_TO_HEARER_RE = re.compile(
+    r"to\s+(?:[@#][\w]|[A-Z]|(?i:the|a|an|my|your|his|her|their|our|its|him|them|us|me|everyone|everybody|all|each)\b)"
+)
 _LET_ME_KNOW_RE = re.compile(r"\blet\s+(?:me|us)\s+(?:know|hear)\b", re.I)
 # The act after letting or watching someone is theirs (grammar: the object's
 # bare infinitive): "I let him leave", "I watch her go", "allow @B to pass"
@@ -403,6 +410,8 @@ def acts_now(
     # Inside the kept clauses: the reported tail, "let me know", the mental act, the denied clause.
     spans: list[tuple[int, int]] = []
     for m in _REPORTED_RE.finditer(masked_out):
+        if _TO_HEARER_RE.match(masked_out, m.end()):
+            continue
         tail_end = _clause_end(masked_out, m.end())
         spans.append((m.end(), tail_end))
     for m in _LET_ME_KNOW_RE.finditer(masked_out):

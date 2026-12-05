@@ -2190,6 +2190,13 @@ def plan_town_move(conn, chart: dict[str, Any], city: dict[str, Any], text: str,
     except Exception:
         trade_low = low
     word, kind = _trade_asked(trade_low, _era(conn))
+    if kind and inside and doorway == "exit" and not goes and not leave and not re.search(
+            rf"\b(?:to|toward|towards|into|onto|at)\s+(?:[a-z'-]+\s+){{0,3}}?{re.escape(word)}(?:s|es)?\b", trade_low):
+        # Out of the door is the line's only motion and the trade is not where it goes: what the
+        # player looks for, not a walk there. census run 4, T8: "I say goodbye to Amabilia and step
+        # back out onto the street, looking for the smith" planned a walk to a forge, held as untied,
+        # and the player stayed in the bakery. "step out of the bakery to the forge" still walks.
+        return _street_exit_plan(chart, view, pos, side, here_i, inside)
     if kind:
         # A door right here first: "enter the inn" at the inn's door.
         if enter:
@@ -2256,25 +2263,31 @@ def plan_town_move(conn, chart: dict[str, Any], city: dict[str, Any], text: str,
                               target=_target_entry(int(pos["cx"]), int(pos["cy"]), here_plot, side), enter=True,
                               context=context)
     if inside and doorway == "exit":
-        return {
-            "kind": "exit",
-            "rule": "town_exit",
-            "map_id": str(chart.get("id") or ""),
-            "city_id": view.city_id,
-            "from": {k: pos.get(k) for k in ("cx", "cy", "fx", "fy", "plot", "inside")},
-            "target": {"name": "the street", "plot": inside},
-            "legs": [{"cx": int(pos["cx"]), "cy": int(pos["cy"]), "side": side, "tiles": [here_i]}],
-            "steps": 0,
-            "minutes": 0,
-            "partial": False,
-            "remaining_minutes": 0,
-            "end": (int(pos["cx"]), int(pos["cy"]), here_i),
-            "heading": str(pos.get("heading") or ""),
-            "reached": True,
-            "enter": False,
-            "blocked": False,
-        }
+        return _street_exit_plan(chart, view, pos, side, here_i, inside)
     return None
+
+
+def _street_exit_plan(chart: dict[str, Any], view: "_CityView", pos: dict[str, Any], side: int, here_i: int,
+                      inside: str) -> dict[str, Any]:
+    """Out of the building the player is in, onto its street: no walk."""
+    return {
+        "kind": "exit",
+        "rule": "town_exit",
+        "map_id": str(chart.get("id") or ""),
+        "city_id": view.city_id,
+        "from": {k: pos.get(k) for k in ("cx", "cy", "fx", "fy", "plot", "inside")},
+        "target": {"name": "the street", "plot": inside},
+        "legs": [{"cx": int(pos["cx"]), "cy": int(pos["cy"]), "side": side, "tiles": [here_i]}],
+        "steps": 0,
+        "minutes": 0,
+        "partial": False,
+        "remaining_minutes": 0,
+        "end": (int(pos["cx"]), int(pos["cy"]), here_i),
+        "heading": str(pos.get("heading") or ""),
+        "reached": True,
+        "enter": False,
+        "blocked": False,
+    }
 
 
 def plan_to_plot(conn, chart: dict[str, Any], pos: dict[str, Any], plot_ref: str, *, enter: bool, rule: str,

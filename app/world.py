@@ -33238,6 +33238,62 @@ def _clerk_refused_line(req: dict[str, Any], verdict: dict[str, Any], who: str, 
     return f"{who} cannot do that"
 
 
+# Conversation rules that are the engine's guess, not someone the player spoke with: a person
+# who only just came into the scene (app/conversation.py RULE_TEXT).
+_CLERK_WEAK_ADDRESS_RULES = frozenset({"revealed", "none", ""})
+
+
+def _clerk_census_keeper_payee(addressed: str | None, rule: str, here_codes: set[str]) -> str | None:
+    """In a census venue, the keeper is the one a line pays or buys from when it names nobody and the
+    player is speaking with nobody in particular (AI_RPG_CENSUS on; else None).
+
+    census run 4, T6 in Cropper's Bakery: "I'd like to buy one bread roll. I hand over 2 copper." while
+    the baker, Amabilia Draper, served the player; the conversation's target was the oven hand, "just
+    revealed" the turn before, and the coins went to him ("2 copper pass from your hand to Austin
+    Truelove"). The person the player speaks with (named, tagged, chosen, the partner, the last to
+    speak to them) keeps the payment; a newcomer the engine only guessed does not.
+    """
+    from app import census
+
+    if not census.enabled() or rule not in _CLERK_WEAK_ADDRESS_RULES:
+        return None
+    try:
+        with connect().closing() as conn:
+            row = conn.execute(
+                "SELECT n.code, n.name FROM player p JOIN locations l ON l.id = p.current_location_id "
+                "JOIN npcs n ON n.id = l.keeper_npc_id WHERE p.id = 1 AND COALESCE(l.plot_id, '') != '' "
+                "AND n.location_id = l.id AND COALESCE(n.dead, 0) = 0 AND COALESCE(n.cast_id, '') != ''"
+            ).fetchone()
+            if row is None:
+                # No keeper pinned on the row yet: the census person who keeps this plot, seated here.
+                from app import census_play
+
+                spot = census_play.spot_of(conn)
+                if spot is not None and spot.get("plot") is not None:
+                    folk = census.people_of_plot(conn, spot["city_id"], spot["cx"], spot["cy"], int(spot["plot"]))
+                    keepers = sorted((p for p in folk if p.get("role") == "keeper" and p.get("workplace") is not None
+                                      and int(p["workplace"]) == int(spot["plot"])), key=lambda p: str(p["id"]))
+                    for person in keepers:
+                        row = conn.execute(
+                            "SELECT code, name FROM npcs WHERE cast_id = ? AND location_id = ? AND COALESCE(dead, 0) = 0",
+                            (str(person["id"]), int(spot["location_id"]))).fetchone()
+                        if row is not None:
+                            break
+    except Exception as exc:
+        turn_ledger.note("clerk", "clerk_keeper_unread", error=f"{type(exc).__name__}: {exc}"[:160])
+        return None
+    code = str(row["code"] or "").strip().upper() if row is not None else ""
+    if not code or code == str(addressed or "").upper():
+        return None
+    if code not in here_codes:
+        # Not among the people the scene has here: the line cannot bind to them.
+        turn_ledger.note("clerk", "clerk_keeper_not_in_scene", keeper=str(row["name"] or ""), code=code)
+        return None
+    turn_ledger.note("clerk", "clerk_payee_keeper", keeper=str(row["name"] or ""), code=code,
+                     was=str(addressed or ""), rule=rule or "none")
+    return code
+
+
 def _clerk_requests_for_line(
     player_input: str,
     context: dict[str, Any],
@@ -33271,6 +33327,10 @@ def _clerk_requests_for_line(
     people = attack_intent.people_here(context)
     conv = context.get("conversation_turn") if isinstance(context.get("conversation_turn"), dict) else {}
     addressed = next((str(c) for c in (conv.get("addressed") or []) if c), None)
+    keeper_code = _clerk_census_keeper_payee(addressed, str(conv.get("rule") or ""),
+                                             {str(p.get("code") or "").upper() for p in people if isinstance(p, dict)})
+    if keeper_code:
+        addressed = keeper_code
     player = context.get("player") if isinstance(context.get("player"), dict) else {}
     who = str(player.get("public_name") or player.get("name") or "you").strip() or "you"
     report: dict[str, Any] = {"asks": []}

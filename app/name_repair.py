@@ -22,9 +22,14 @@ census tile (elsewhere today's rules stand):
    given or family lists of the name registries (app/name_registry.py) or of
    a census person of this tile, that is also used as a name (``detect``):
    - never a function word, pronoun, greeting or title (``_HARD``), a
-     contraction of one ("He's", "You'll"), the player's own name, or a word
+     contraction of one ("He's", "You'll"), any contraction that is not a
+     possessive "'s" ("Don't", "Won't"), the player's own name, or a word
      inside a place's name (a place on record, the tile's streets, plots and
      wards, the world's towns, "X and Daughters", "X's Tavern", "X Alley");
+   - a place said by its name words alone is a place: "Cropper's" for
+     Cropper's Bakery, a possessive owning nothing, a shop or sign words
+     ("head to Hazelrigg's and see", "Hazelrigg's smithy", "\"Cropper's Bread &
+     Pastries\""), a name after a place noun and "of" ("the hills of X");
    - a word English also uses as a plain word (``_COMMON``: modals, months,
      days, a few hundred everyday words) is a name at the start of a sentence
      or quote only with evidence: a second name word joined to it, an
@@ -36,7 +41,12 @@ census tile (elsewhere today's rules stand):
      or in an introducing frame ("Mind your manners, Porter" is not a name).
    Not a fault: a person handed to the narrator this turn, a person on record
    in ``npcs`` (any part of their name), a census person anywhere named in full,
-   a word the player typed, a name followed by its code ("[[C]]").
+   a word the player typed (this turn, or capitalised in their recent lines),
+   a name followed by its code ("[[C]]").
+   **A cut removes story**, so a fault is asked about only when it is sure
+   (``_sure``): a census name of the tile, or a name introduced, joined, said
+   as an address, followed by a verb, owning a thing, or a name-only word
+   inside a sentence. Otherwise it is left and noted ``left_not_a_name``.
 2. **One small ask per sentence** (the interpreter's style, temperature 0):
    the sentence, the people here as a numbered list (name, trade, he or she),
    the fault said plainly, one question; the answer is a number, 0 for none.
@@ -209,6 +219,16 @@ _FRAME_BEFORE_RE = re.compile(
     re.I,
 )
 _PLAYER_RUN = 5  # words in a row of the player's line that make a sentence theirs
+_EARLIER_LINES = 30  # the player's earlier lines whose capitalised words are theirs
+_FINITE = frozenset("is was has had does did".split())
+# After a possessive, a word that makes "X's" a shop or a home ("Hazelrigg's smithy").
+_SHOP_NOUNS = frozenset(w.lower() for w in _VENUE_NOUNS.replace("?", "").split("|")) | _PLACE_WORDS | frozenset(
+    "shop stall booth workshop smithy bakery forge store stables premises door doorstep front".split())
+# After a possessive, words that show nothing is owned: "head to Hazelrigg's and see".
+_NOTHING_OWNED = frozenset("and or but then where when tonight today tomorrow later now instead first".split())
+# "the hills of Greywold", "the town of X": a name after a place noun and "of" is a place.
+_PLACE_OF_RE = re.compile(r"\b(?:" + "|".join(sorted(_PLACE_WORDS)) + r"|kingdom|realm|lands?|duchy|county|barony)"
+                          r"\s+of\s+(?:the\s+)?$", re.I)
 
 
 def set_pick_ask(ask: Ask | None) -> Ask | None:
@@ -260,13 +280,18 @@ def ask_pick(sentence: str, name: str, people: list[dict[str, Any]]) -> str:
 
 
 def read_pick(raw: Any, count: int) -> int | None:
-    """The number picked, 0 for none; None when the reply holds no number."""
+    """The number picked, 0 for none; None when the reply holds no number or two different ones.
+
+    census4 T10 answered "0 for none. The sentence" (the ask's own words echoed after
+    the answer): the first number is the answer. A reply naming two different numbers
+    ("1 or 2", the list echoed back) is no answer.
+    """
     from app.interpreter import _reply_text
 
-    found = re.search(r"\d+", _reply_text(raw))
-    if not found:
+    numbers = [int(n) for n in re.findall(r"\d+", _reply_text(raw))]
+    if not numbers or len(set(numbers)) > 1:
         return None
-    value = int(found.group(0))
+    value = numbers[0]
     return value if 0 <= value <= count else None
 
 
@@ -335,6 +360,21 @@ def _base(token: str) -> str:
     """A token without its "'s" / "'ll" / "'re": "He's" -> "He", "Cuthbert's" -> "Cuthbert"."""
     m = _CONTRACTION_RE.match(token.replace("’", "'"))
     return m.group(1) if m else token
+
+
+def _is_contraction(token: str) -> bool:
+    """A word with an apostrophe that is not a possessive "'s" ("Don't", "Won't", "I'd", "They'll"): never a name.
+
+    census4 T4: "Don't want to overstay your welcome." was read as the name "Don" and the
+    sentence cut.
+    """
+    m = _CONTRACTION_RE.match(token.replace("’", "'"))
+    return bool(m) and m.group(2) != "s"
+
+
+def _place_words_of(name: str) -> set[str]:
+    """The words of a place's name, a possessive's "'s" dropped: "Cropper's Bakery" -> {"cropper", "bakery"}."""
+    return {_base(w).lower() for w in re.findall(r"[A-Za-z][A-Za-z'’-]+", str(name or "")) if len(w) > 1}
 
 
 def place_phrases(conn, spot: dict[str, Any] | None) -> list[str]:
@@ -406,9 +446,11 @@ class Lookup:
         if row:
             self.not_names |= _words_of(row[0])
         self.places = place_phrases(conn, spot)
+        # The words of a place's name, short and possessive alike: "Cropper's" and
+        # "Hazelrigg's" for Cropper's Bakery and Hazelrigg's Forge (census4 T5, T10).
         self.place_words: set[str] = set()
         for phrase in self.places:
-            self.place_words |= _words_of(phrase)
+            self.place_words |= _words_of(phrase) | _place_words_of(phrase)
         self.fine: set[str] = set()
         for person in handed:
             self.fine |= _words_of(person.get("name") or "")
@@ -420,8 +462,19 @@ class Lookup:
         except Exception:
             pass
         self.typed = _words_of(player_input)
+        # A name the player wrote on an earlier turn is theirs too ("Hazelrigg's" asked
+        # about in census4 T8): the capitalised words of their recent lines.
+        try:
+            for (line,) in conn.execute(
+                    "SELECT content FROM journal WHERE kind = 'player' ORDER BY id DESC LIMIT ?", (_EARLIER_LINES,)):
+                self.typed |= {_base(w).lower() for w in re.findall(r"\b[A-Z][A-Za-z'’-]+", str(line or ""))
+                               if not _is_contraction(w)}
+        except Exception:
+            pass
 
     def is_name_word(self, word: str) -> bool:
+        if _is_contraction(word):
+            return False
         w = _base(word).lower()
         return (w in self.registry or w in self.tile_names) and w not in self.not_names and w not in _HARD
 
@@ -496,12 +549,54 @@ def _is_name_run(look: Lookup, kinds: list[str], tokens: list[str], ev: dict[str
     return ev["mid"] or ev["joined"] or ev["frame"] or ev["verb"] or ev["possessive"] or ev["address"]
 
 
+def _possessive_place(text: str, end: int, run_tokens: list[str]) -> bool:
+    """"X's" owning nothing, or a shop, or sign words: a place ("approach Cropper's, a red tile roof",
+    "\"Cropper's Bread & Pastries\"", "head to Hazelrigg's and see", "Hazelrigg's smithy")."""
+    if not run_tokens[-1].replace("’", "'").endswith("'s"):
+        return False
+    after = text[end:end + 40]
+    if not after.strip() or re.match(r"\s*[,.;:!?\"”’)…—–-]", after):
+        return True
+    nxt = re.match(r"\s+([A-Za-z]+)", after)
+    if not nxt:
+        return False
+    word = nxt.group(1)
+    return word[0].isupper() or word.lower() in _SHOP_NOUNS or word.lower() in _NOTHING_OWNED
+
+
+def _sure(look: Lookup, kinds: list[str], tokens: list[str], ev: dict[str, bool], text: str, end: int) -> bool:
+    """Strong enough to cut a sentence for (module doc, 4): a cut removes story, so a bare capital at a
+    sentence's start or a plain English word is not enough.
+
+    Sure: a word of a census person of this tile; a name introduced ("I'm X", "called X"), joined to a
+    second name word, followed by a speech verb or any verb in -s/-ed ("X raises a cup"), said as an
+    address, or owning a thing ("X's apron"); or a name-only word ("strong") inside a sentence.
+    """
+    if any(_base(t).lower() in look.tile_names for t in tokens):
+        return True
+    if ev["frame"] or ev["joined"] or ev["verb"] or ev["address"]:
+        return True
+    nxt = re.match(r"\s+([a-z]+)\b", text[end:end + 40])
+    if nxt and "strong" in kinds:
+        word = nxt.group(1)
+        if ev["possessive"] or word in _FINITE or (
+                len(word) > 3 and (word.endswith("ed") or (word.endswith("s") and not word.endswith("ss")))):
+            return True
+    return "strong" in kinds and ev["mid"]
+
+
 def find_faults(text: str, units: list[tuple[int, int, str]], look: Lookup) -> list[dict[str, Any]]:
-    """Name runs that are nobody's: [{"unit", "start", "end", "name"}], in text order, one per sentence."""
+    """Name runs that are nobody's: [{"unit", "start", "end", "name", "sure"}], in text order, one per sentence.
+
+    A sentence's first sure fault is the one returned; with none sure, its first fault, marked
+    ``sure: False`` (left and noted, never asked: repair_turn).
+    """
     out: list[dict[str, Any]] = []
     spans = place_spans(text, look.places)
     for index, (u_start, u_end, _sentence) in enumerate(units):
         tokens = [t for t in _TOKEN_RE.finditer(text, u_start, u_end) if not _in_spans(t.start(), spans)]
+        unsure: dict[str, Any] | None = None
+        found = False
         i = 0
         while i < len(tokens):
             tok = tokens[i]
@@ -530,6 +625,8 @@ def find_faults(text: str, units: list[tuple[int, int, str]], look: Lookup) -> l
             nxt = re.match(r"\s+([A-Za-z]+)", after)
             if _CODE_AFTER_RE.match(after) or (nxt and nxt.group(1).lower() in _PLACE_WORDS):
                 continue
+            if any(_is_contraction(t) for t in run_tokens):
+                continue
             words = {_base(w).lower() for w in run_tokens}
             if words & look.not_names:
                 continue
@@ -538,14 +635,25 @@ def find_faults(text: str, units: list[tuple[int, int, str]], look: Lookup) -> l
             ev = _evidence(text, start, end, run_tokens, opens)
             if not _is_name_run(look, kinds, run_tokens, ev):
                 continue
+            # A place said by its owner's name: "Cropper's" for the bakery, "the hills of Greywold".
+            if not ev["frame"] and (_possessive_place(text, end, run_tokens) or _PLACE_OF_RE.search(text[max(0, start - 40):start])):
+                continue
             # Typed by the player: every name word of the run ("Fowler" typed for the
             # tavern does not make "Baldric Fowler" the player's word).
             own = {_base(t).lower() for t, k in zip(run_tokens, kinds) if k in {"strong", "common"}} or words
             if words & look.fine or own <= look.typed or look.census_full_name(_POSSESSIVE_RE.sub("", run)):
                 continue
             bare = _POSSESSIVE_RE.sub("", run)
-            out.append({"unit": index, "start": start, "end": start + len(bare), "name": bare})
-            break  # one fault per sentence: one ask
+            fault = {"unit": index, "start": start, "end": start + len(bare), "name": bare,
+                     "sure": _sure(look, kinds, run_tokens, ev, text, end)}
+            if fault["sure"]:
+                out.append(fault)
+                found = True
+                break  # one fault per sentence: one ask
+            if unsure is None:
+                unsure = fault
+        if not found and unsure is not None:
+            out.append(unsure)
     return out
 
 
@@ -880,6 +988,9 @@ def repair_turn(result: dict[str, Any], player_input: str, prompt_context: dict[
             turn_ledger.note("name_repair", "left_for_binder", name=fault["name"], sentence=sentence[:200])
         elif not handed:
             turn_ledger.note("name_repair", "unbound_name", name=fault["name"], sentence=sentence[:240])
+        elif not fault.get("sure", True):
+            # Too weak to cut or fill for (module doc, 4): left, never asked.
+            turn_ledger.note("name_repair", "left_not_a_name", name=fault["name"], sentence=sentence[:200])
         else:
             open_faults.append(fault)
     if not open_faults:
