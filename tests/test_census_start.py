@@ -255,9 +255,10 @@ class StartWithAMap(unittest.TestCase):
         pos = _position()
         self.assertTrue(pos, "town_position is set at Start")
         here = _here()
-        # The setup's start place is filed under the map's town (the existing rule, town_moves.file_untied_here).
+        # The setup's start place is the map's town, under the setup's name (census run 3: "Thornhallow"
+        # and "Larkby" both reached the narrator; census_play._name_start_town).
         self.assertEqual(here["name"], "Thornhallow")
-        self.assertEqual(int(here["parent_id"]), _settlement_id())
+        self.assertEqual(int(here["id"]), _settlement_id())
         town = _rows("SELECT name, city_id FROM locations WHERE id = ?", _settlement_id())[0]
         self.assertEqual(town["city_id"], pos["city_id"])
         spot = _spot()

@@ -613,6 +613,305 @@ class KeeperAtHand(unittest.TestCase):
         self.assertIn(keeper["name"], names, f"the shop's door is {far} tiles off")
 
 
+# Census run 3 (Hermes 8B, the same game: Thornhallow on forest_march 4242), the recorded prose.
+RUN3_OPENING = ("You stand in the Copper Market ward of Thornhallow, a border town. The market street bustles with "
+                "morning business. Several other townsfolk are out and about - a tinker paces along the side street "
+                "to your left, two porters argue with each other as they haul a crate toward the market square, and "
+                "a bailiff on watch nods solemnly in your direction.")
+RUN3_T1 = ("Lapo Darcy [[J]] looks you over with a practiced eye before answering.\n\nAs he talks, other people stir "
+           "at their jobs: Sabine Botfield [[I]] greets a customer with a cheery \"morning!\" from her cart, while "
+           "Amabilia Draper [[A]] slides fresh loaves into the Cropper's Bakery oven. At Hazelrigg's Forge, Efa "
+           "Knight [[B]] is already hammering away at a new blade.")
+RUN3_T2_LINE = ("\"Pleased to meet you, Lapo. Do you know the woman selling from the cart over there? What can you "
+                "tell me about her?\"")
+RUN3_T2 = (RUN3_T2_LINE + " you ask.\nLapo regards you appraisingly. \"Ah, that would be Elara. She's a wandering "
+           "herb-woman, but I hear she's more than meets the eye. Dealing in potions and poisons as well as herbs.\" "
+           "He leans closer.\nSabine Botfield overhears Lapo's warning with a smirk. \"Oh come now, Lapo.\" She gives "
+           "Elara's cart an amused glance.")
+RUN3_T4 = ("Entering the warm light of the bakery, you find it filled with the rich aromas of breads and pastries. The "
+           "counter is staffed by an older woman in a white apron, her grey hair tied back.\n\n\"Good morrow,\" she "
+           "says with a smile. \"What can I get for you?\"")
+BAKERY = 1265  # Cropper's Bakery's plot in the run (C45.1.1.1265): Amabilia Draper keeps it, Austin Truelove its oven hand
+
+
+def _street_turns_to_t2() -> None:
+    """The run's opening and T1 on the start street: the tinker and the bailiff bound, the prose's words kept."""
+    _set_clock(8 * 60)
+    with _turn(RUN3_OPENING) as conn:
+        _bind(conn, role="tinker", kind="tinker", source="shell")
+        _bind(conn, role="bailiff", kind="bailiff", source="shell")
+    _set_clock(8 * 60 + 6)
+    with _turn(RUN3_T1, "I look around the street, then nod to the bailiff on watch."):
+        pass
+    _set_clock(8 * 60 + 12)
+
+
+def _inside_bakery() -> None:
+    from app import census_play, town_moves as tm
+    from app.db import connect
+    from app.tile_world import get_map
+
+    with connect().closing() as conn:
+        spot = census_play.spot_of(conn)
+        ref = f"{spot['city_id']}.1.1.{BAKERY}"
+        tm.arrive_at_plot(conn, ref)
+        venue = tm.realize_plot(conn, get_map(None, conn=conn), ref)
+        tm.mark_inside(conn, ref)
+        conn.execute("UPDATE player SET current_location_id = ? WHERE id = 1", (venue,))
+        conn.commit()
+
+
+class WhoTheSceneMeans(unittest.TestCase):
+    """Census run 3, T2 and T4: a figure is who the scene already has, by its words and the venue's counter."""
+
+    def setUp(self):
+        _base_game()
+
+    def test_the_woman_selling_from_the_cart_is_the_tinker_at_her_cart(self):
+        """Census run 3, T2: "Do you know the woman selling from the cart over there?" ... "Ah, that would be Elara.
+        She's a wandering herb-woman" (NPC_NEW Elara, wandering herb-woman) was bound to Amabilia Draper, the baker
+        in her bakery (rung f), and the bailiff was made to call the baker a poisoner. T1's prose had Sabine
+        Botfield, the tinker, "greets a customer ... from her cart"."""
+        with _census_on():
+            _street_turns_to_t2()
+            with _turn(RUN3_T2, RUN3_T2_LINE) as conn, _notes() as notes:
+                got = _bind(conn, name="Elara", role="wandering herb-woman", source="npc_op")
+                person = _person_of(conn, got["bound"])
+        self.assertEqual((person["name"], person["trade"]), ("Sabine Botfield", "tinker"), notes)
+        self.assertEqual(got["rule"], "a")
+        bound = [n[2] for n in notes if n[:2] == ("census", "figure_bound")][0]
+        self.assertIn("cart", bound["pointer"])
+
+    def test_rung_f_never_makes_a_handed_baker_a_herb_woman(self):
+        """Census run 3, T2, with nothing pointing at anyone: the only woman in view is the baker working in her
+        bakery. The figure is refused and noted rather than the baker rewritten; someone in view with no trade of
+        her own is taken first when there is one."""
+        from app import census, census_play
+
+        with _census_on():
+            _set_clock(8 * 60)
+            with _turn("The street is busy.") as conn:
+                handed, _view = _in_view(conn)
+                baker = next(p for p in handed if p.get("trade") == "baker")
+                spot = census_play.spot_of(conn)
+                plain = next(p for p in census.people_of_tile(conn, spot["city_id"], spot["cx"], spot["cy"])
+                             if p["sex"] == "female" and p["age_band"] == "adult" and not str(p.get("trade") or "")
+                             and p["id"] not in {h["id"] for h in handed})
+                census_play.set_turn_text("\"Ah, that would be Elara. She's a wandering herb-woman.\"", "")
+                with mock.patch.object(census_play, "_handed_people", return_value=[baker]), \
+                        mock.patch.object(census_play, "people_at", return_value=[]), \
+                        mock.patch.object(census_play, "passing_near", return_value=[]), \
+                        mock.patch.object(census_play, "_street_trade", return_value=([], [])), _notes() as notes:
+                    refused = _bind(conn, name="Elara", role="wandering herb-woman", source="npc_op")
+                self.assertIn("refused", refused, notes)
+                note = [n[2] for n in notes if n[:2] == ("census", "figure_refused")][0]
+                self.assertIn("Amabilia Draper (baker)", note["contradicted"])
+                self.assertFalse([n for n in notes if n[:2] == ("census", "figure_bound")])
+                with mock.patch.object(census_play, "_handed_people", return_value=[baker]), \
+                        mock.patch.object(census_play, "people_at", return_value=[plain]), \
+                        mock.patch.object(census_play, "passing_near", return_value=[]), \
+                        mock.patch.object(census_play, "_street_trade", return_value=([], [])):
+                    got = _bind(conn, name="Elara", role="wandering herb-woman", source="npc_op")
+                self.assertEqual((got["rule"], _person_of(conn, got["bound"])["id"]), ("f", plain["id"]))
+
+    def test_the_bakery_counter_woman_is_the_baker(self):
+        """Census run 3, T4, in Cropper's Bakery: "The counter is staffed by an older woman in a white apron" with
+        NPC_NEW "Petronel, cook" was bound to Orenge Bouchard, the keeper of a tavern down the street (rung d),
+        while the bakery's keeper, held with the player since T2's bad bind, was left out."""
+        from app import day_plan
+
+        for held in (False, True):
+            with self.subTest(held=held):
+                _base_game()
+                _set_clock(8 * 60 + 20)
+                _inside_bakery()
+                if held:
+                    from app.db import connect
+
+                    keeper = next(p for p in _plot_folk(BAKERY) if p.get("role") == "keeper")
+                    with connect().closing() as conn:
+                        day_plan.mark_elsewhere(conn, keeper["id"], "with the player at 1", until=9 * 60)
+                        conn.commit()
+                with _census_on(), _turn(RUN3_T4, "I head to Cropper's Bakery and step inside.") as conn:
+                    got = _bind(conn, name="Petronel", role="cook", sex="female", source="npc_op")
+                    person = _person_of(conn, got["bound"])
+                self.assertEqual((person["name"], person["trade"], int(person["workplace"])),
+                                 ("Amabilia Draper", "baker", BAKERY))
+                self.assertEqual(got["rule"], "v")
+
+    def test_a_customer_who_walks_in_may_come_from_elsewhere(self):
+        _set_clock(8 * 60 + 20)
+        _inside_bakery()
+        narration = ("The door swings open and a woman walks in, a cook from down the street by her floury sleeves. "
+                     "She asks for two loaves.")
+        with _census_on(), _turn(narration, "I wait.") as conn:
+            got = _bind(conn, role="cook", kind="woman", sex="female", source="npc_op",
+                        summary="A woman walks in, a cook from down the street.")
+            person = _person_of(conn, got["bound"])
+        self.assertNotEqual(int(person["workplace"] if person["workplace"] is not None else -1), BAKERY)
+        self.assertIn(got["rule"], ("d", "d_tile"))
+        self.assertEqual(person["sex"], "female")
+
+    def test_the_trade_families(self):
+        from app import census_play as cp
+
+        self.assertEqual(cp.trade_families(cp._words("tavern keeper")), {"barkeep"})
+        self.assertIn("seller", cp.trade_families(cp._words("wandering herb-woman")))
+        self.assertIn("healer", cp.trade_families(cp._words("wandering herb-woman")))
+        for a, b in (("tinker", "rag seller"), ("hawker", "tinker"), ("cook", "baker"), ("cook", "oven hand"),
+                     ("barkeep", "tavern keeper"), ("server", "tavern keeper"), ("bailiff", "guard"),
+                     ("herbalist", "apothecary"), ("carter", "porter")):
+            self.assertTrue(cp._trade_fits({"trade": b}, cp._words(a), set(), ""), (a, b))
+            self.assertFalse(cp._trade_fits({"trade": b}, cp._words(a), set(), "", family=False), (a, b))
+        for a, b in (("cook", "smith"), ("wandering herb", "baker"), ("bailiff", "tinker")):
+            self.assertFalse(cp._trade_fits({"trade": b}, cp._words(a), set(), ""), (a, b))
+        fig = {"words": cp._words("wandering herb")}
+        self.assertTrue(cp._contradicts({"trade": "baker"}, fig, set(), "bakery"))
+        self.assertFalse(cp._contradicts({"trade": "tinker"}, fig, set(), ""))
+        self.assertFalse(cp._contradicts({"trade": ""}, fig, set(), ""), "a resident with no trade may be anyone")
+        self.assertFalse(cp._contradicts({"trade": "baker"}, {"words": cp._words("airship pilot")}, set(), "bakery"))
+
+
+class LockedPronounsInProse(unittest.TestCase):
+    def setUp(self):
+        _base_game()
+
+    def test_he_for_a_census_woman_is_mended_where_she_is_alone_in_the_sentence(self):
+        """Census run 3, T8: "Orenge Bouchard [[M]], the tavern keeper from Fowler and Daughters, waving at you as he
+        jogs over. He's got a big smile on his face" for Orenge, she in the census and the save. The pin flip
+        was refused in the save (identity_refused, kept she, given he) but the prose kept "he"."""
+        from app import census_play
+        from app.db import connect
+
+        _set_clock(8 * 60 + 40)
+        orenge = next(p for p in _plot_folk(1269) if p.get("role") == "keeper")
+        self.assertEqual((orenge["name"], orenge["sex"]), ("Orenge Bouchard", "female"))
+        with _census_on():
+            with connect().closing() as conn:
+                census_play.seat_turn(conn)
+                census_play.seat(conn, orenge, _here())
+                conn.commit()
+            narration = ("\"Ahoy there!\" calls out a friendly voice from around the corner.\n\nYou turn to see Orenge "
+                         "Bouchard, the tavern keeper from Fowler and Daughters, waving at you as he jogs over. He's got "
+                         "a big smile on his face despite the early hour. \"Been out for an early run,\" says Orenge, "
+                         "wiping sweat from his brow with one arm.\n\nOrenge waves to Amabilia Draper as he passes "
+                         "the bakery.")
+            with _notes() as notes:
+                _play("I step out and look for Lapo to greet him again.", narration)
+        told = _scalar("SELECT content FROM journal WHERE kind = 'narration' ORDER BY id DESC LIMIT 1")
+        self.assertIn("waving at you as she jogs over", told)
+        self.assertIn("She's got a big smile on her face", told)
+        self.assertIn("wiping sweat from her brow", told)
+        self.assertIn("as he passes the bakery", told, "two people in the sentence: left as written")
+        self.assertEqual(_scalar("SELECT pronouns FROM npcs WHERE name = 'Orenge Bouchard'"), "she")
+        self.assertFalse([n for n in notes if n[1] == "pronoun_pin_flipped_to_prose"], notes)
+        fixed = [n[2] for n in notes if n[:2] == ("census", "pronouns_fixed")]
+        self.assertEqual(len(fixed), 3, fixed)
+        self.assertTrue([n for n in notes if n[:2] == ("census", "pronouns_left")], notes)
+
+
+class OneTownName(unittest.TestCase):
+    """Census run 3: "Thornhallow [[L1]], inside Larkby [[L2]]": the setup's start name and the map's town name
+    both reached the narrator, and the story used both."""
+
+    def test_the_start_town_wears_the_setups_name_everywhere_it_is_read(self):
+        from app import census_play, prompts, town_grid as tg, town_moves as tm
+        from app.db import connect
+
+        _base_game()
+        towns = _rows("SELECT * FROM locations WHERE COALESCE(kind, '') = '' AND COALESCE(plot_id, '') = ''")
+        self.assertEqual([(t["name"], t["city_id"], int(t["parent_id"] or 0)) for t in towns],
+                         [("Thornhallow", "C45", 0)], "one row: the town itself, no start place filed inside it")
+        self.assertEqual(_scalar("SELECT COUNT(*) FROM locations WHERE name LIKE '%Larkby%'"), 0)
+        with _census_on(), connect().closing() as conn:
+            chart = tm.world_chart(conn)
+            city = tm.city_by_id(chart, "C45")
+            self.assertEqual((city["name"], city["map_name"]), ("Thornhallow", "Larkby"))
+            spot = census_play.spot_of(conn)
+            self.assertEqual(spot["kind"], "street")
+            town = tg.get_cell(conn, chart, spot["cx"], spot["cy"])
+            names = [str(p.get("name") or "") for p in town["plots"]] + list(town["streets"])
+            self.assertFalse([n for n in names if "Larkby" in n])
+            self.assertTrue([n for n in names if "Thornhallow" in n], "the grid's '<Town> Bakery' names wear it")
+            view = tg.town_view(conn, chart)
+            self.assertEqual(view.get("name"), "Thornhallow")
+        # The map's own record keeps its name, also when the map is saved again.
+        from app.tile_world import _save_map_payload, get_map
+
+        sql = "SELECT meta_json FROM world_maps WHERE id = (SELECT value FROM settings WHERE key = 'active_world_map_id')"
+        before = json.loads(_scalar(sql))
+        with _census_on():
+            chart = get_map(None)
+            shown = {c.get("id"): c for c in chart.get("settlements_meta") or []}
+            self.assertEqual(shown["C45"]["name"], "Thornhallow")
+            _save_map_payload(chart)
+        meta = json.loads(_scalar(sql))
+        stored = {c.get("id"): c for c in meta.get("cities") or []}
+        self.assertEqual(stored["C45"]["name"], "Larkby")
+        self.assertEqual(meta["cities"], before["cities"])
+        self.assertEqual(meta["settlements_meta"], before["settlements_meta"])
+        _set_clock(8 * 60)
+        seen: dict = {}
+        with _census_on():
+            _play("I look around.", "The street is busy.", seen=seen)
+        text = prompts.build_user_prompt(seen["context"], "I look around.")
+        self.assertIn("Thornhallow", text)
+        self.assertNotIn("Larkby", text)
+
+    def test_the_census_is_the_same_with_and_without_the_start_name(self):
+        """Naming the town changes no seeded thing: the same people, plots and ids."""
+        import json as _json
+
+        from app import census_play, day_plan, town_grid as tg, world
+        from app.db import connect, init_db
+        from api_bridge_playtest import roll_world_map
+
+        _base_game()
+        named = Path(os.environ["AI_RPG_DB"])
+        os.environ["AI_RPG_DB"] = str(_TMP / "unnamed-start.db")
+        tg.clear_caches()
+        day_plan.clear_caches()
+        init_db()
+        setup = _json.loads((ROOT / "docs" / "showcase" / "thornhallow-setup.json").read_text(encoding="utf-8"))
+        setup = roll_world_map(setup, MAP_PRESET, MAP_SEED)
+        with _census_on(), _start_city_only(), mock.patch.object(census_play, "_name_start_town", return_value=False):
+            world.start_playthrough(setup)
+        plain = Path(os.environ["AI_RPG_DB"])
+        self.assertEqual(_scalar("SELECT name FROM locations WHERE city_id = 'C45' AND COALESCE(parent_id, 0) = 0 "
+                                 "AND COALESCE(kind, '') = ''"), "Larkby", "the map's name, as before")
+
+        def dump(path: Path) -> tuple:
+            import sqlite3
+
+            conn = sqlite3.connect(str(path))
+            try:
+                people = conn.execute("SELECT * FROM cast ORDER BY id").fetchall()
+                cells = conn.execute("SELECT cx, cy, city_id, gen_version, side, roads, segments, streets, plots "
+                                     "FROM town_cells ORDER BY cx, cy").fetchall()
+                tiles = conn.execute("SELECT * FROM cast_tiles ORDER BY city_id, cx, cy").fetchall()
+            finally:
+                conn.close()
+            return people, cells, tiles
+
+        a, b = dump(named), dump(plain)
+        self.assertGreater(len(a[0]), 0)
+        self.assertEqual(a[0], b[0], "the same people")
+        self.assertEqual(a[1], b[1], "the same stored town cells: plots, ids and names as drawn")
+        self.assertEqual(a[2], b[2], "the same tiles")
+
+    def test_no_name_from_the_setup_keeps_the_maps_name(self):
+        from app import census_play, town_moves as tm, world
+        from app.db import connect
+
+        _base_game()
+        with _census_on(), connect().closing() as conn:
+            conn.execute("UPDATE locations SET name = ?, city_id = '', settlement_size = '' WHERE id = 1",
+                         (world._START_LOCATION_LAST_RESORT,))
+            conn.execute("DELETE FROM settings WHERE key = ?", (census_play.TOWN_NAMES_KEY,))
+            self.assertFalse(census_play._name_start_town(conn, tm.world_chart(conn)))
+            self.assertEqual(tm.city_by_id(tm.world_chart(conn), "C45")["name"], "Larkby")
+
+
 class SwitchOff(unittest.TestCase):
     def test_off_nothing_is_bound_or_remembered(self):
         from app import census_play

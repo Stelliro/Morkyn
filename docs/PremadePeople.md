@@ -293,3 +293,32 @@ The keeper is at hand: inside a venue that is open, its keeper is seated even wh
 for a moment. On a street, a venue the prose names there is in view for three turns whatever the distance
 (the run's player was walked to the pawn shop in prose only; its door was 7 tiles off, past the 40 m view,
 so only its porter, held with the player, was handed and was called "the pawnbroker").
+
+### 7.3 What the scene already has (2026-12-05, census run 3)
+
+Census run 3 bound four figures wrongly or let the prose drift (tests/test_census_bind.py, behind the same
+switch):
+
+- **The scene's own words.** After each turn the words the prose gave each person seated here ("Sabine
+  Botfield greets a customer ... from her cart") are kept three turns in the figure memory (`scene`). A
+  figure's pointer words (the line's or the prose's clause around its head noun: "the woman selling from
+  the cart") and its kind of work decide rung a: same trade word 2, workplace kind 1, each shared scene word
+  2; the same kind of work in another word (`TRADE_FAMILIES`: seller, cook, barkeep, watch, smith, healer,
+  carrier, cloth, leather, wood, scribe, temple, from the trades app/cast.py gives) only after rung b's same
+  word. T2's "Elara, a wandering herb-woman", asked about as "the woman selling from the cart", is the
+  tinker at her cart, not the baker.
+- **Rung f** takes people in view not yet handed first, and never anyone whose own work the figure's words
+  contradict; when only they fit, the figure is refused (`figure_refused`, `contradicted`).
+- **Inside a venue** a figure at the counter, behind the bar, at the oven, serving, or greeting the customer
+  (or of the venue's kind of work) is its keeper or staff (rung v), also one held with the player. People
+  from other plots (rung d) come in only when the prose brings them in (enters, walks in, a customer).
+  T4's "Petronel, cook" at the bakery's counter is its baker.
+- **Locked pronouns.** A census person's pronoun pin is never flipped to the prose (the lock refused the
+  write, but the flipped pin had kept "he" for Orenge Bouchard, she). The existing mend now covers them:
+  their own trade beside their name ("Orenge Bouchard, the tavern keeper") and the town grid's place names
+  are no second person. Notes `pronoun_pin_kept`, `pronouns_fixed`, `pronouns_left`.
+- **One town name.** At Start the map town where play begins takes the setup's start name, stored with the
+  save (`census_town_names`) and laid over the map wherever the town is read (tile_world.get_map, the grid's
+  plot and street names, day_plan's tiles); the setup's start row becomes the town's settlement row. The map's
+  record and everything seeded stay as they were (the town grid still draws its names from the map's name).
+  Not done for Start's stand-in name, a name another town has, or one that reads as a building or street.

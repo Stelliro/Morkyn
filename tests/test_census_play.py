@@ -359,12 +359,13 @@ class Binding(unittest.TestCase):
                 shop_venue = tm.realize_plot(conn, get_map(None, conn=conn), self.info["shop"]["id"])
                 conn.execute("UPDATE player SET current_location_id = ? WHERE id = 1", (shop_venue,))
             _seat()
-            before = _scalar("SELECT COUNT(*) FROM npcs")
+            before = _scalar("SELECT COUNT(*) FROM npcs WHERE COALESCE(cast_id, '') = ''")
             with _notes() as notes:
                 got = _upsert({"name": "Bertram Vole", "role": "airship pilot"})
         row = _rows("SELECT * FROM npcs WHERE id = ?", got)[0]
         self.assertTrue(row["cast_id"])
-        self.assertEqual(_scalar("SELECT COUNT(*) FROM npcs"), before)
+        # Someone in view not yet handed comes first (census run 3), seated now: no row of the model's.
+        self.assertEqual(_scalar("SELECT COUNT(*) FROM npcs WHERE COALESCE(cast_id, '') = ''"), before)
         self.assertEqual(_scalar("SELECT COUNT(*) FROM npcs WHERE name = 'Bertram Vole'"), 0)
         self.assertTrue(any(n[:2] == ("census", "bound_trade_differs") for n in notes), notes)
         bound = [n[2] for n in notes if n[:2] == ("census", "figure_bound")]

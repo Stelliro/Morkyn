@@ -2086,7 +2086,8 @@ def _name_plots(world: dict[str, Any], city: dict[str, Any], cell: dict[str, Any
                 street = streets[name_id]
         one = dict(ctx)
         one["venue_kind"] = plot["vk"]
-        one["place_name"] = str(city.get("name") or "")
+        # The map's own name (a save may name the town otherwise: tile_world._lay_town_names).
+        one["place_name"] = str(city.get("map_name") or city.get("name") or "")
         if street:
             one["street_name"] = street
         one["street_form"] = False
@@ -2342,6 +2343,12 @@ def stored_cell(conn, chart: dict[str, Any], cx: int, cy: int) -> dict[str, Any]
     located = _locate(chart, cx, cy)
     local = (located[1].get("local") if located else None) or [0, 0]
     decoded = decode_row(row, local)
+    city = located[0] if located else {}
+    if city.get("map_name") and city.get("map_name") != city.get("name"):
+        # The save names this town its own way (tile_world._lay_town_names): "<Town> Pawn Shop" too.
+        from app import census_play
+
+        census_play.rename_town(decoded, {"name": str(city["name"]), "map_name": str(city["map_name"])})
     _CELL_CACHE.put(key, (sig, decoded))
     return decoded
 

@@ -29942,7 +29942,7 @@ def _cut_prose_at_refused_move(result: dict[str, Any], movement_report: Any, pla
 
 def _pinned_cast(conn) -> tuple[list[dict[str, Any]], list[str]]:
     """(people with a he/she pin and their names, capitalised names that are not people) for the pronoun mend."""
-    rows = conn.execute("SELECT name, pronouns FROM npcs").fetchall()
+    rows = conn.execute("SELECT name, pronouns, role, COALESCE(cast_id, '') AS cast_id FROM npcs").fetchall()
     firsts: dict[str, int] = {}
     for row in rows:
         first = str(row["name"] or "").split(" ")[0].strip()
@@ -29958,9 +29958,24 @@ def _pinned_cast(conn) -> tuple[list[dict[str, Any]], list[str]]:
         first = name.split(" ")[0]
         if first != name and len(first) > 2 and firsts.get(first) == 1:
             names.append(first)
-        cast.append({"names": names, "key": key})
+        entry: dict[str, Any] = {"names": names, "key": key}
+        if str(row["cast_id"] or ""):
+            # A census person (AI_RPG_CENSUS=on): the pin is the census's, locked; their own
+            # trade beside their name ("Orenge Bouchard, the tavern keeper") is no second person.
+            entry["census"] = True
+            entry["role"] = str(row["role"] or "")
+        cast.append(entry)
     things = [str(r["name"] or "") for r in conn.execute("SELECT name FROM locations").fetchall()]
     things += [str(r["name"] or "") for r in conn.execute("SELECT name FROM inventory").fetchall()]
+    if any(e.get("census") for e in cast):
+        # The town grid's buildings and streets the census player stands among ("Fowler and Daughters"
+        # before the player has been in): names of places, not people.
+        try:
+            from app import census_play, name_repair
+
+            things += list(name_repair.place_phrases(conn, census_play.spot_of(conn)))
+        except Exception:
+            pass
     # Unpinned people are left out of both lists, so their names read as a
     # second person and the sentence is not mended.
     return cast, [t for t in things if t]
@@ -30214,6 +30229,14 @@ def _reconcile_prose_with_state(
         for person in cast:
             evidence = prose_state.pronoun_evidence(text, person["names"])
             other = "she" if person["key"] == "he" else "he"
+            if person.get("census"):
+                # A census person's pronouns are locked (npcs_identity_lock): the save is right and the
+                # prose is mended to it below (census run 3, T8: Orenge Bouchard, she, written "he"; the
+                # flip was refused in the save but its "he" was then kept in the prose).
+                if evidence.get(other, 0):
+                    turn_ledger.note("census", "pronoun_pin_kept", name=person["names"][0], pronouns=person["key"],
+                                     evidence=evidence)
+                continue
             if evidence.get(other, 0) >= 2 and evidence.get(person["key"], 0) == 0:
                 try:
                     conn.execute("UPDATE npcs SET pronouns = ? WHERE name = ?", (other, person["names"][0]))
@@ -30241,6 +30264,19 @@ def _reconcile_prose_with_state(
         text, mended = prose_state.repair_pinned_pronouns(text, cast, not_people=not_people, others=unpinned)
         for entry in mended:
             report["trimmed"].append({"why": "pronouns_kept", **entry})
+        census_names = {p["names"][0] for p in cast if p.get("census")}
+        for entry in mended:
+            if entry.get("name") in census_names:
+                turn_ledger.note("census", "pronouns_fixed", name=entry["name"], pronouns=entry.get("pronouns"),
+                                 changed=entry.get("changed"), sentence=str(entry.get("sentence") or "")[:120])
+        for person in cast:
+            if person.get("census"):
+                other = "she" if person["key"] == "he" else "he"
+                left = prose_state.pronoun_evidence(text, person["names"]).get(other, 0)
+                if left:
+                    # Sentences with someone else in them, or unclear: left as written.
+                    turn_ledger.note("census", "pronouns_left", name=person["names"][0], wanted=person["key"],
+                                     sentences=int(left))
     except Exception:
         pass
 

@@ -944,8 +944,60 @@ def get_map(map_id: str | None = None, conn=None) -> dict[str, Any] | None:
     if scale == "world":
         from app.world_scale import index_cities
 
+        _lay_town_names(loaded, conn)
         loaded["cell_index"] = index_cities(loaded["cities"])
     return loaded
+
+
+def _lay_town_names(loaded: dict[str, Any], conn=None) -> None:
+    """A town this save names its own way (AI_RPG_CENSUS=on; census_play.TOWN_NAMES_KEY) wears that name.
+
+    The stored map is untouched: ``name`` is the save's and ``map_name`` the
+    map's own, which town generation keeps using for the names it draws.
+    """
+    try:
+        from app import census_play
+
+        if not census_play.active() or not loaded.get("cities"):
+            return
+        if conn is not None:
+            names = census_play.town_display_names(conn, str(loaded.get("id") or ""))
+        else:
+            owned = connect()
+            try:
+                names = census_play.town_display_names(owned, str(loaded.get("id") or ""))
+            finally:
+                owned.close()
+        if not names:
+            return
+        for key in ("cities", "settlements_meta"):
+            out = []
+            for city in loaded.get(key) or []:
+                rec = names.get(str(city.get("id") or "")) if isinstance(city, dict) else None
+                if rec and str(city.get("name") or "") == str(rec.get("map_name") or ""):
+                    city = {**city, "name": str(rec["name"]), "map_name": str(rec["map_name"])}
+                    if isinstance(city.get("summary"), str):
+                        city["summary"] = census_play.name_town_words(city["summary"], rec)
+                out.append(city)
+            loaded[key] = out
+    except Exception:
+        return
+
+
+def _map_own_names(entries: list[Any]) -> list[Any]:
+    """Towns as the map's own record has them: the save's name (_lay_town_names) taken off before a save."""
+    out = []
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("map_name"):
+            rec = {"name": str(entry["map_name"]), "map_name": str(entry.get("name") or "")}
+            entry = {k: v for k, v in entry.items() if k != "map_name"}
+            entry["name"] = rec["name"]
+            if isinstance(entry.get("summary"), str):
+                from app import census_play
+
+                entry["summary"] = census_play.name_town_words(entry["summary"], rec)
+        out.append(entry)
+    return out
 
 
 # The letter board the setup screen's Legacy button opens (static/app.js
@@ -1325,7 +1377,7 @@ def _save_map_payload(map_data: dict[str, Any], conn=None) -> None:
         knowledge = {"settlements": [], "danger": [], "notes": []}
     meta = {
         "landmarks": map_data.get("landmarks") or [],
-        "settlements_meta": map_data.get("settlements_meta") or [],
+        "settlements_meta": _map_own_names(map_data.get("settlements_meta") or []),
         "hidden_bases": map_data.get("hidden_bases") or [],
         "stats": map_data.get("stats") or {},
         "visited": map_data.get("visited") or [],
@@ -1340,7 +1392,7 @@ def _save_map_payload(map_data: dict[str, Any], conn=None) -> None:
         meta["density_source"] = map_data.get("density_source") or ""
         meta["theme"] = map_data.get("theme") or ""
         meta["scale_plan"] = map_data.get("scale_plan") or {}
-        meta["cities"] = map_data.get("cities") or []
+        meta["cities"] = _map_own_names(map_data.get("cities") or [])
         meta["roads"] = map_data.get("roads") or []
         meta["allows_slavery"] = bool(map_data.get("allows_slavery"))
         meta["notice_percent"] = map_data.get("notice_percent")

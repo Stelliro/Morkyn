@@ -1263,7 +1263,11 @@ def repair_pinned_pronouns(
         names = [str(n).strip() for n in (entry or {}).get("names") or [] if str(n or "").strip()]
         if key in _SETS and names:
             pattern = re.compile(r"\b(?:" + "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True)) + r")\b")
-            people.append({"name": names[0], "key": key, "re": pattern})
+            role = str((entry or {}).get("role") or "").strip()
+            # The person's own trade beside their name ("Orenge Bouchard, the tavern keeper") is them, not a
+            # second person (census people, whose trade is the census's: census run 3, T8).
+            role_re = re.compile(r"\b" + re.escape(role) + r"s?\b", re.I) if role else None
+            people.append({"name": names[0], "key": key, "re": pattern, "role_re": role_re})
     if not source or not people:
         return source, []
     known_caps = set()
@@ -1305,7 +1309,10 @@ def repair_pinned_pronouns(
         lead = len(plain) - len(stripped)
         # An animal or a boat can be the "her": "Odo finishes grooming the mare
         # and steps back, patting her gently" became "patting his" (7B run 39, T2).
-        stranger = bool(_PERSON_NOUN_RE.search(plain) or _GENDERED_THING_RE.search(plain))
+        probe = plain
+        if len(named) == 1 and named[0].get("role_re") is not None:
+            probe = named[0]["role_re"].sub(lambda m: " " * len(m.group(0)), plain)
+        stranger = bool(_PERSON_NOUN_RE.search(probe) or _GENDERED_THING_RE.search(plain))
         if not stranger and others_re is not None and others_re.search(plain):
             # A known person with no pin, even at the start of the sentence
             # where every word has a capital.

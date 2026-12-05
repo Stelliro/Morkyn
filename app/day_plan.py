@@ -1265,7 +1265,11 @@ def _load_town(conn, city_id: str, cx: int, cy: int, world: dict[str, Any] | Non
         except Exception:
             row = None
     if row is not None:
-        return tg.decode_row(row, [0, 0])
+        town = tg.decode_row(row, [0, 0])
+        # The save's own name for the town in its plot names ("heading to <Town> Pawn Shop").
+        from app import census_play
+
+        return census_play.rename_town(town, census_play.town_display_names(conn, map_id).get(str(city_id)))
     chart = world
     if chart is None and map_id and not map_id.startswith("seed:"):
         from app.tile_world import get_map
@@ -1279,7 +1283,12 @@ def _load_town(conn, city_id: str, cx: int, cy: int, world: dict[str, Any] | Non
     city, cell = located
     if str(city.get("id") or "") != str(city_id):
         return None
-    return tg.generate_cell(chart, city, cell, str(meta.get("era") or ""), culture=str(meta.get("culture") or "common"))
+    town = tg.generate_cell(chart, city, cell, str(meta.get("era") or ""), culture=str(meta.get("culture") or "common"))
+    if city.get("map_name") and city.get("map_name") != city.get("name"):
+        from app import census_play
+
+        census_play.rename_town(town, {"name": str(city["name"]), "map_name": str(city["map_name"])})
+    return town
 
 
 def _tile(conn, city_id: str, cx: int, cy: int, world: dict[str, Any] | None, meta: dict[str, str]) -> TileMap | None:
