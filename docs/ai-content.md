@@ -126,6 +126,9 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   (notes pronoun_pin_kept, pronouns_fixed, pronouns_left); census_play._name_start_town (settings
   `census_town_names`, laid over by tile_world.get_map, town_grid.stored_cell, day_plan._load_town);
   tests/test_census_bind.py.
+- Census run 4 fixes (2026-12-05): name_repair `sure` flag and note left_not_a_name, contractions and short place
+  names never names; prose_state._mend_locked_in_speech; act_clauses.acts_now ("say goodbye to <name>" is not a
+  relayed message) and town_moves.plan_town_move (an exit-only line steps out); world._clerk_census_keeper_payee.
 - The census (2026-12-05): app/census.py, everyone written at world creation and daily births and deaths rolled by
   tile, behind AI_RPG_CENSUS (off by default); tests/test_census.py.
 - People made before the game, slice A (2026-12-05): app/cast.py, the seeded cast of a town cell (keepers, staff,
