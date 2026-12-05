@@ -187,3 +187,25 @@ What went wrong, by class:
 
 I1 to I4 are being fixed: the engine answers a price asked and settles a buy at that price, and
 picks who answers before the draft.
+
+## Run 9 (21 turns, build 58318dc, same map): the first purchases
+
+No fallbacks, no exceptions; median turn 12.4 s. **Purchases settled for the first time in nine
+runs**: a bread roll (coin out, "bread roll" in the inventory), and ale the designed way: the
+price asked by name ("Arnulf, how much is a mug of ale?"), the engine's fact told ("He asks 50
+silver for a mug of ale."), the buy at that price settled ("mug of ale" in the inventory). Walks,
+the wait until the tavern opened and the entry applied; the walk's end was handed five times; an
+invented "tapster" became the tavern's own keeper.
+
+What went wrong, by class:
+
+| # | Class | What the run showed |
+|---|---|---|
+| J1 | **The model made a person** | The save has "Quentin Fowler, alchemist's runner" with no census link. T19: "I turn to a patron": the tavern, just opened, had nobody who is not staff (`addressed_none_here`), the narrator invented one, and a filing path put him in the save. The census's one guarantee; fixed first, at the insert. |
+| J2 | The street pick chose nobody | T7: "the first person I see" was the smith already met, though a drover and a rag seller stood in the street. |
+| J3 | A closed door answered by whoever is known | T13: the smith's face peers out of the closed tavern. |
+| J4 | A price asked of someone described | "I ask the young woman how much a bread roll costs" was read as the item "young woman how much": no price handed, the narrator said "two coppers" and the roll sold at that. Same with "the tapster". |
+| J5 | Name repair cut an introduction | "Tilda, dearie. Tilda Glover. And who might you be?" |
+| J6 | Prose | The place told wrong twice (a bench outside while the save is inside); the story writes the player's lines in most turns; the keeper's looks change turn to turn. |
+
+J1 to J5 are being fixed.
