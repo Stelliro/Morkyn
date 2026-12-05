@@ -63,3 +63,25 @@ What went wrong, by class:
 | D7 | Invented shared past | "hello again", "last night's conversation" on day one. An older class. |
 
 C1 to C5 of run 2 did not come back. D1 to D4 are being fixed by class; D5 to D7 are logged.
+
+## Run 4 (10 turns, build 6533742, same map): the census holds
+
+With the scene-aware binder, venue counters, locked pronouns mended and one town name. Census
+341,238 people in 29.3 s; no fallbacks, no exceptions; turns 8 to 18 s, the opening 51 s. The save
+ended with **13 people, all the engine's**, one town name ("Thornhallow" throughout), nobody
+renamed, re-gendered or re-employed, no figure bound to the wrong person. The bakery's counter
+woman was the baker; her oven hand was named when the player went in. D1, D2 and D4 of run 3 did
+not come back.
+
+What went wrong, by class:
+
+| # | Class | What the run showed |
+|---|---|---|
+| E1 | Name repair cuts true sentences | Four cuts: "Don't" (a contraction) taken for a name; "Cropper's" and "Hazelrigg's" (the short names of the bakery and the forge) taken for people. The new work's own fault. |
+| E2 | Pronouns against a locked identity, the remainder | Efa Knight is "she"; "He sets aside the hammer" was mended, but "he" inside another person's speech about her (T7) and in a sentence with "you" (T8) was left. |
+| E3 | Leaving a venue is not applied | T8: "step back out onto the street" in line and prose; the save kept the player in the bakery, so T9 was told inside it. A save fault in movement. |
+| E4 | A purchase pays the wrong person and grants nothing | T6: "2 copper pass from your hand to Austin Truelove" (the oven hand, not the keeper being spoken to); no bread roll in the inventory. A save fault in the Clerk. |
+| E5 | Unbound figure at a closed door | T10: "a heavyset man with grizzled hair steps outside" the closed tavern; prose only, no row. Logged. |
+| E6 | The story speaks for the player | T2, T3 and T6 write the player's lines out and add to them. An older class. |
+
+E1 to E4 are being fixed; E5 and E6 are logged.
