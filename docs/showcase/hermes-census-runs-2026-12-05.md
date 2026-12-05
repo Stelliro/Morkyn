@@ -209,3 +209,41 @@ What went wrong, by class:
 | J6 | Prose | The place told wrong twice (a bench outside while the save is inside); the story writes the player's lines in most turns; the keeper's looks change turn to turn. |
 
 J1 to J5 are being fixed.
+
+## Run 10 (100 turns, build 13f0411, same map): the second long run
+
+Four Sonnet players in turn (25 turns each), playing straight with lines that join a walk and a
+question: three days in town, shops, two jobs, the tavern, two nights. Recording:
+`2026-12-05-census10-100`. **No fallbacks, no exceptions, no empty turns; median turn 13.6 s,
+longest 46.5 s, 26.5 minutes of turns.**
+
+Against run 5 (the first long run, build af6f200):
+
+| | Run 5 | Run 10 |
+|---|---|---|
+| People in the save | 66: 65 census, 1 numbered stand-in | 72: 71 census, 1 engine-made outsider |
+| Census people with their own name and pronoun | all | all |
+| Rows the model made | 0 (one story-only person) | 0 |
+| Venues filed twice | 3 | 0 |
+| Name repair's acts | 4, all wrong | 0 cuts, 0 fills; 7 aliases, 2 swaps |
+| The player's place follows the line | walk alone: yes; walk joined to talk: no | yes |
+| Purchases settled | 0 (one item granted unpaid) | 10 Clerk settlements; 3 quotes |
+| Jobs | 1 filed and completed, not paid | 1 filed, completed and paid |
+| Who answers picked by the engine | none | 6 |
+| Where an absent person is, told | none | 16 |
+| A walk's end people handed before the draft | none | 18 |
+
+What went wrong, by class:
+
+| # | Class | What the run showed |
+|---|---|---|
+| L1 | Known people told as standing by | T76, T79: four or five people the player has met are "sitting outside" the bakery or "nearby, listening intently" inside the jeweller's; T26: the keeper answers as the patron asked for; T69, T70: the rag seller is both stalls at the market. To be traced: what was handed. |
+| L2 | The Clerk's edges | "rate x1" in the inventory (a room's rate taken as a thing); one loaf granted as "plain loaf of bread" and "loaf x2"; a price the narrator made up kept as the seller's standing offer and quoted back ("Two silver, friend" beside the engine's "asks 1 copper"); a room paid to two people who were not the keeper (T73); "There is no one here to hand it to." and "You do not have 60 gold to pay." told inside scenes that then sell anyway. |
+| L3 | The engine-made outsider's trade is "loc" | A field word of the model's line taken as the trade. |
+| L4 | "I count my coins" gets no number | T49, T74, T75. The purse is not handed as a fact for the line. |
+| L5 | A job paid without the work | T79 to T84: a box to fetch from the guildhall; "There is no box here to take"; the jeweller pays 5 gold all the same. The contested-end design is not built (QUESTIONS_FOR_STELL.md 21). |
+| L6 | Jobs pile up | 21 rows, 18 never taken, titles repeated. An older class. |
+| L7 | The player's sex | "Mr Ashcombe", "young man", "lad" for a woman (T20, T58). |
+| L8 | Prose | The story writes the player's lines in most turns; time of day drifts against the clock; looks and side trades of people change in the telling (the tavern keeper's wife "a baker"). Older classes. |
+
+L1 to L4 and L7 are next.
