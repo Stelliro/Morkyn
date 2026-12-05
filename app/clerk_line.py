@@ -667,6 +667,55 @@ def _show_answer(text: str, pack: dict[str, Any], report: dict[str, Any], mode: 
     return _append_end(text, beat)
 
 
+def _show_quote(text: str, pack: dict[str, Any], report: dict[str, Any], mode: str) -> str:
+    """The engine's quote for a price the line asked (world._clerk_quote_asked, census run 8 S1) is shown: kept when a
+    sentence says that sum; a sentence naming the thing with another sum has the sum set to the quote (_settle_sum);
+    with neither, the engine's line goes in at the end. Read only in shadow mode."""
+    quote = pack.get("quote") if isinstance(pack.get("quote"), dict) else None
+    if not quote or int(quote.get("price") or 0) <= 0:
+        return text
+    cset = pack.get("cset") if isinstance(pack.get("cset"), dict) else currency.current_set()
+    price = int(quote["price"])
+    item = str(quote.get("item") or "").strip().lower()
+    beat = str(quote.get("beat") or "").strip()
+    heads = {w for w in re.findall(r"[a-z]+", item)[-1:]}
+    heads |= {h + "s" for h in heads} | {h[:-1] for h in heads if h.endswith("s") and len(h) > 3}
+    every = _sentences(text)
+    for _s, _e, sent in every:
+        sums = [int(s) for s in _sums_in(sent, cset)] + [int(m.group(1)) for m in re.finditer(r"\$(\d{1,9})\b", sent)]
+        if price in sums:
+            turn_ledger.note("clerk", "clerk_line_shown", act="quote", item=item, ok=True, sentence=sent[:300])
+            return text
+    for s, e, sent in every:
+        low = sent.lower()
+        if not any(re.search(r"(?<![\w'])" + re.escape(h) + r"(?![\w])", low) for h in heads if h):
+            continue
+        if not _sums_in(sent, cset):
+            continue
+        if mode != "on":
+            turn_ledger.note("clerk", "clerk_line_shadow", act="quote", item=item, ok=True, state="contradicted",
+                             would="sum_fixed", where="sentence", beat=beat, kept=[sent[:200]])
+            return text
+        new, fixed = _settle_sum(text, (s, e), price, cset)
+        if fixed:
+            turn_ledger.note("clerk", "clerk_line_contradicted", act="quote", item=item, ok=True, beat=beat,
+                             where="sentence", why="sum", kept=[], removed=[], fixed_sum=fixed)
+            report.setdefault("clerk_beats", []).append({"act": "quote", "item": item, "ok": True, "beat": beat,
+                                                         "state": "contradicted", "action": "sum_fixed",
+                                                         "fixed_sum": fixed})
+            return new
+    if not beat:
+        return text
+    if mode != "on":
+        turn_ledger.note("clerk", "clerk_line_shadow", act="quote", item=item, ok=True, state="missing",
+                         would="inserted", where="end", beat=beat, kept=[])
+        return text
+    turn_ledger.note("clerk", "clerk_line_inserted", act="quote", item=item, ok=True, beat=beat, where="end")
+    report.setdefault("clerk_beats", []).append({"act": "quote", "item": item, "ok": True, "beat": beat,
+                                                 "state": "missing", "action": "inserted", "where": "end"})
+    return _append_end(text, beat)
+
+
 def show(text: str, pack: dict[str, Any] | None, report: dict[str, Any], *, records: dict[str, Any] | None = None) -> str:
     """The engine's line for every form the clerk settled or refused, put in where the draft leaves it out or
     says otherwise (on mode); read only, noted as ``clerk_line_shadow``, in shadow mode. ``pack`` is
@@ -677,6 +726,7 @@ def show(text: str, pack: dict[str, Any] | None, report: dict[str, Any], *, reco
     if mode == "off":
         return text
     text = _show_answer(text, pack, report, mode)
+    text = _show_quote(text, pack, report, mode)
     if not isinstance(pack.get("requests"), list) or not pack["requests"]:
         return text
     cset = pack.get("cset") if isinstance(pack.get("cset"), dict) else currency.current_set()

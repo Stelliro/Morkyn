@@ -918,6 +918,209 @@ class CensusRun7Hands(unittest.TestCase):
         self.assertTrue(bound, [n for n in notes if n[0] == "census"])
 
 
+def _purse_units() -> int:
+    from app import purse
+    from app.db import connect
+
+    with connect().closing() as conn:
+        return int(purse.purse_units(conn))
+
+
+def _done(seen: dict) -> list[str]:
+    """The clerk's done facts the narrator was handed this turn."""
+    mech = seen["context"].get("mechanics_context") or {}
+    return list(((mech.get("clerk") or {}).get("done")) or [])
+
+
+def _yes(phase, prompt, max_tokens):
+    return "yes"
+
+
+class CensusRun8Facts(unittest.TestCase):
+    """Census run 8 (2026-12-05, Hermes 8B, this map): the save was right; no purchase settled (S1), the narrator
+    picked who answered an unspecified address (S2), an alias swap rewrote the forge's name (S3) and a locked
+    person's pronouns were missed across a paragraph or in speech (S4). The engine decides each fact before the
+    draft and hands it as a fact."""
+
+    def setUp(self):
+        _base_game()
+        from app import clerk_read
+
+        clerk_read.ASK_OVERRIDE[0] = _yes
+
+    def tearDown(self):
+        from app import clerk_read
+
+        clerk_read.ASK_OVERRIDE[0] = None
+
+    def _into_bakery(self) -> None:
+        _set_clock(8 * 60 + 16)
+        _opening()
+        _set_clock(8 * 60 + 16)
+        _play("I go to the bakery and ask the person at the counter their name.",
+              'You step into Cropper\'s Bakery. Amabilia Draper looks up. "Amabilia," she says.')
+        self.assertEqual(_here()["plot_id"], BAKERY)
+
+    def test_s1_a_price_asked_is_handed_as_a_fact_and_filed_and_a_buy_at_it_settles(self):
+        """T4 "I ask Amabilia how much a bread roll costs.": the narrator, handed no price, said one silver; T5 "I buy a
+        bread roll for one silver coin." was haggled at the reference and nothing settled. The engine's asking price
+        is handed as a done fact ($ units) and filed as her offer; a buy at that price moves the purse by exactly it
+        and the roll is the player's."""
+        from app import trade
+
+        with _census_on(), mock.patch.dict(os.environ, {"AI_RPG_CLERK": "on"}), _notes() as notes:
+            self._into_bakery()
+            baker = _npc("Amabilia Draper")
+            seen: dict = {}
+            _set_clock(8 * 60 + 20)
+            _play("I ask Amabilia how much a bread roll costs.",
+                  'Amabilia Draper smiles. "A single roll is just one silver coin. A pair goes for two."', seen)
+            price = int(trade.reference_price("bread roll", _currency_set()))
+            fact = f"Amabilia Draper [[{baker['code']}]] asks ${price} for a bread roll."
+            self.assertIn(fact, _done(seen))
+            offers = _rows("SELECT * FROM trade_offers WHERE status IN ('offered', 'countered')")
+            self.assertEqual([(o["item_name"], int(o["total_price"]), int(o["seller_npc_id"])) for o in offers],
+                             [("bread roll", price, int(baker["id"]))], offers)
+            self.assertTrue([n for n in notes if n[:2] == ("clerk", "clerk_quote")], notes)
+            before = _purse_units()
+            seen5: dict = {}
+            _set_clock(8 * 60 + 24)
+            _play(f"I buy a bread roll for ${price}.", "Amabilia hands you a warm roll across the counter.", seen5)
+        self.assertEqual(_purse_units(), before - price)
+        held = _rows("SELECT name, quantity FROM inventory WHERE name LIKE '%roll%' AND quantity > 0")
+        self.assertTrue(held, _rows("SELECT name, quantity FROM inventory"))
+        self.assertTrue(any("bread roll" in d and "Amabilia Draper" in d for d in _done(seen5)), _done(seen5))
+        self.assertFalse([n for n in notes if n[:2] == ("clerk", "clerk_offer_answered") and n[2].get("item") == "bread roll"],
+                         "no haggle at the quoted price")
+
+    def test_s1_a_lower_bid_after_the_quote_goes_to_the_haggle(self):
+        """A bid under the engine's quote is a haggle as before (trade.answer_from_line), not a settlement."""
+        with _census_on(), mock.patch.dict(os.environ, {"AI_RPG_CLERK": "on"}), _notes() as notes:
+            self._into_bakery()
+            _set_clock(8 * 60 + 20)
+            _play("I ask Amabilia how much a bread roll costs.", "Amabilia Draper names her price.")
+            before = _purse_units()
+            _set_clock(8 * 60 + 24)
+            _play("I buy a bread roll for one silver coin.", "Amabilia frowns at the coin.")
+        self.assertTrue([n for n in notes if n[:2] == ("clerk", "clerk_offer_answered")
+                         or (n[0] == "clerk" and n[1] == "clerk_on" and (n[2].get("answer") or {}).get("action") == "haggle")],
+                        [n for n in notes if n[0] == "clerk"])
+        self.assertLessEqual(before - _purse_units(), 100)
+
+    def test_s1_the_scenes_two_is_no_thing(self):
+        """T4's scene, "A single roll is just one silver coin. A pair goes for two.", filed an offer for an item "two";
+        T5's accept of the bread roll was dropped as "another thing than the offer's two". A count is never a thing."""
+        from app import clerk_read
+
+        cset = _currency_set()
+        for noun in ("two", "a pair", "both", "one", "a few more", "12"):
+            self.assertTrue(clerk_read.is_count_only(noun), noun)
+            self.assertFalse(clerk_read._is_thing(noun, cset), noun)
+        self.assertTrue(clerk_read._is_thing("bread roll", cset))
+        self.assertFalse(clerk_read.is_count_only("two loaves"))
+
+    def test_s5_the_nearest_tavern_asked_is_handed_from_the_town_grid(self):
+        """T2 "I ask Efa what the nearest tavern is called.": the town block listed Fowler and Daughters, a few steps
+        north, closed (11:00-02:00), and the scene never named it. The grid's answer is one of the clerk's facts."""
+        from app import world
+
+        town = {"places_here": [
+            {"name": "Fowler and Daughters", "kind": "tavern", "where": "a few steps north", "open": False,
+             "hours": "11:00-02:00"},
+            {"name": "Hazelrigg's Forge", "kind": "smithy", "where": "1 min west", "open": True}]}
+        fact = world._town_place_answer({"town_contract": town}, "I ask Efa what the nearest tavern is called.")
+        self.assertEqual(fact, "the nearest tavern: Fowler and Daughters, a few steps north, closed (hours 11:00-02:00).")
+        self.assertEqual(world._town_place_answer({"town_contract": town}, "I ask Efa her name."), "")
+        with _census_on(), mock.patch.dict(os.environ, {"AI_RPG_CLERK": "on"}):
+            _set_clock(8 * 60 + 5)
+            _opening()
+            _set_clock(8 * 60 + 5)
+            seen: dict = {}
+            _play("I ask the passer-by where the nearest tavern is.", "They point down the street.", seen)
+        places = [p for p in (seen["context"].get("town_contract") or {}).get("places_here") or []
+                  if p.get("kind") == "tavern"]
+        self.assertTrue(places, (seen["context"].get("town_contract") or {}).get("places_here"))
+        self.assertTrue(any(d.startswith("the nearest tavern: " + places[0]["name"]) for d in _done(seen)),
+                        _done(seen))
+
+    def _picked(self, seen: dict, notes: list) -> tuple[dict, dict]:
+        picks = [n for n in notes if n[:2] == ("census", "addressed_picked")]
+        self.assertEqual(len(picks), 1, [n for n in notes if n[0] == "census"])
+        conv = seen["context"].get("conversation_turn") or {}
+        first = (seen["context"].get("current_location") or {}).get("npcs")[0]
+        self.assertEqual(conv.get("addressed"), [first["code"]], conv)
+        self.assertEqual(conv.get("rule"), "chosen")
+        self.assertEqual(first["name"], picks[0][2]["person"])
+        return picks[0][2], first
+
+    def test_s2_whoever_answers_a_knocked_house_is_picked_from_its_household_before_the_draft(self):
+        """T11 "I knock on the door of a house nearby and ask whoever answers their name." (outside the bakery): the
+        narrator was handed nobody and had Amabilia, the baker at her shop door, open a house. The engine picks a
+        member of the nearest house's household, adult first, and hands them as the one spoken to."""
+        with _census_on(), _notes() as notes:
+            _set_clock(9 * 60)
+            _opening()
+            _set_clock(9 * 60)
+            seen: dict = {}
+            _play("I knock on the door of a house nearby and ask whoever answers their name.",
+                  "You knock. A woman opens the door.", seen)
+        pick, entry = self._picked(seen, notes)
+        self.assertEqual(pick["kind"], "knock")
+        self.assertIs(entry.get("name_known"), False)
+        self.assertNotIn("Amabilia", entry["name"])
+        bound = [n for n in notes if n[:2] == ("census", "figure_bound")]
+        self.assertTrue(not bound or bound[0][2].get("person") == pick["person"] or bound[0][2].get("rule") == "picked",
+                        bound)
+
+    def test_s2_a_patron_in_the_tavern_is_a_guest_not_the_staff(self):
+        """T18 in the Red Thimble "I turn to a patron and ask their name and trade.": handed only the keeper and the
+        server, the narrator had a "gruff man" answer. The engine picks someone inside who does not work there."""
+        with _census_on(), _notes() as notes:
+            _set_clock(18 * 60)
+            _opening()
+            _set_clock(18 * 60)
+            _play("I go into the Red Thimble tavern.", "You step into the tavern.")
+            self.assertEqual(_here()["plot_id"], RED_THIMBLE)
+            seen: dict = {}
+            _set_clock(18 * 60 + 5)
+            _play("I turn to a patron and ask their name and trade.", "A man at the bar looks up.", seen)
+        picks = [n for n in notes if n[:2] in (("census", "addressed_picked"), ("census", "addressed_none_here"))]
+        self.assertTrue(picks, [n for n in notes if n[0] == "census"])
+        self.assertEqual(picks[0][1], "addressed_picked", picks)
+        pick, entry = self._picked(seen, notes)
+        self.assertEqual(pick["kind"], "patron")
+        from app.db import connect
+
+        with connect().closing() as conn:
+            from app import census
+
+            person = census.person(conn, str(entry["cast_id"]))
+        self.assertNotEqual(str(person.get("workplace")), RED_THIMBLE, "a patron is not the staff")
+
+    def test_s2_the_first_person_i_see_is_a_street_person_not_a_keeper_at_a_door(self):
+        """T7 "I step out onto the street and ask the first person I see their name and trade.": the engine picks the
+        nearest person in the street not yet met who is no keeper at a shop's door."""
+        with _census_on(), _notes() as notes:
+            _set_clock(10 * 60)
+            _opening()
+            _set_clock(10 * 60)
+            seen: dict = {}
+            _play("I ask the first person I see their name and trade.", "A man stops.", seen)
+        pick, entry = self._picked(seen, notes)
+        self.assertEqual(pick["kind"], "street")
+        from app.census_play import at_a_door
+
+        self.assertFalse(at_a_door(entry.get("doing")), entry)
+
+
+def _currency_set() -> dict:
+    from app import currency
+    from app.db import connect
+
+    with connect().closing() as conn:
+        return currency.active_set(conn)
+
+
 class SwitchOff(unittest.TestCase):
     def test_off_a_new_game_writes_no_census_stands_nobody_and_plots_no_named_venue(self):
         from app import world

@@ -947,8 +947,19 @@ def _name_run(text: str, start: int, end: int) -> tuple[int, int]:
     return s, e
 
 
+def venue_words(phrases: Iterable[str]) -> set[str]:
+    """The words of the places on record, lower case, possessives stripped ("Hazelrigg's Forge" -> hazelrigg, forge)."""
+    out: set[str] = set()
+    for phrase in phrases:
+        for word in re.findall(r"[A-Za-z][A-Za-z-]+", re.sub(r"['’]s\b", "", str(phrase or ""))):
+            if len(word) > 2:
+                out.add(word.lower())
+    return out
+
+
 def _swap(text: str, alias: str, person: dict[str, Any], protected: list[tuple[int, int]],
-          places: list[tuple[int, int]], *, grow: bool = False, grown: list[str] | None = None) -> tuple[str, int]:
+          places: list[tuple[int, int]], *, grow: bool = False, grown: list[str] | None = None,
+          place_words: set[str] | None = None) -> tuple[str, int]:
     """Every mention of ``alias`` (full, given, family, possessive) becomes the person's name; the count.
 
     An invented full name is replaced as a whole, once, and never word by word
@@ -962,6 +973,11 @@ def _swap(text: str, alias: str, person: dict[str, Any], protected: list[tuple[i
     person's code is never grown.
     """
     forms = _name_forms(alias, person["name"])
+    # A word of a place's name on record, where it stands as that place, is never swapped, in any turn (census run 8,
+    # S3, T12-T13: the alias "Brida Hazelrigg" swapped its family form in "Hazelrigg's smithy", the forge the census
+    # names "Hazelrigg's Forge", and the shop took a person's name). As the place: possessive ("Hazelrigg's") or
+    # followed by another word of a place's name. The bare word used as a person ("Later Colley nods") is still theirs.
+    venue_forms = {f.lower() for f in forms if " " not in f and f.lower() in (place_words or set())}
     if not forms:
         return text, 0
     pattern = re.compile(r"(?<![\w'’])(?:" + "|".join(re.escape(f) for f in sorted(forms, key=len, reverse=True))
@@ -979,6 +995,14 @@ def _swap(text: str, alias: str, person: dict[str, Any], protected: list[tuple[i
         start, end = m.start(), m.end()
         if _in_spans(start, protected) or _in_spans(start, places):
             continue
+        if m.group(0).lower() in venue_forms:
+            after = re.match(r"(['’]s\b)?\s*([A-Za-z-]+)?", text[end:end + 40])
+            follow = str((after.group(2) if after else "") or "").lower()
+            if (after and after.group(1)) or (follow and follow in (place_words or set())):
+                turn_ledger.note("name_repair", "alias_form_is_a_venue_word", was=alias, form=m.group(0),
+                                 person=person["name"], at=text[max(0, start - 20):end + 20][:80],
+                                 why="a word of a place's name on record, standing as the place, is not swapped")
+                continue
         run_start, run_end = _name_run(text, start, end)
         if (run_start, run_end) != (start, end):
             run = text[run_start:run_end]
@@ -1053,10 +1077,13 @@ def _apply_swaps(conn, text: str, pairs: list[tuple[str, dict[str, Any]]], playe
     from app import census_play
 
     protected = _protected_spans(text, player_line)
-    places = place_spans(text, place_phrases(conn, census_play.spot_of(conn)))
+    phrases = place_phrases(conn, census_play.spot_of(conn))
+    places = place_spans(text, phrases)
+    words_of_places = venue_words(phrases)
     for alias, person in pairs:
         fuller: list[str] = []
-        new_text, count = _swap(text, alias, person, protected, places, grow=grown is not None, grown=fuller)
+        new_text, count = _swap(text, alias, person, protected, places, grow=grown is not None, grown=fuller,
+                                place_words=words_of_places)
         if not count:
             continue
         if grown is not None and fuller:
@@ -1065,7 +1092,7 @@ def _apply_swaps(conn, text: str, pairs: list[tuple[str, dict[str, Any]]], playe
                          mentions=count, **({"fuller": fuller[:3]} if fuller else {}))
         text = _mend_pronouns(conn, new_text, person, alias)
         protected = _protected_spans(text, player_line)
-        places = place_spans(text, place_phrases(conn, census_play.spot_of(conn)))
+        places = place_spans(text, phrases)
     return text
 
 

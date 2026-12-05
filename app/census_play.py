@@ -1495,6 +1495,7 @@ def _turn_binds(conn) -> dict[str, Any]:
 
 def _reset_turn_binds() -> None:
     _TURN.binds = None
+    _TURN.picked = None
 
 
 def _turn_now(conn) -> int:
@@ -2052,6 +2053,11 @@ def _recall(conn, spot: dict[str, Any], tile, fig: dict[str, Any],
             continue
         if fig["name"] and e.get("name") and not _same_name(fig["name"], e["name"]):
             continue  # two names the model gave: two people
+        if fig["name"] and e.get("name") and _family_differs(fig["name"], str(e["name"])) \
+                and not fig["head"] and not fig["desc"] and not fig["words"]:
+            # A bare full name with another family name is another person (census run 8, S3, T9: "Brida Hazelrigg",
+            # named and nothing more, was recalled as the "Brida Radley" bound before by the first name alone).
+            continue
         # What the prose said of that person here counts as describing them ("carries a heavy load").
         e_said = e_desc | said.get(str(e.get("cast")), set())
         overlap = len(set(fig["desc"]) & e_said)
@@ -2059,29 +2065,36 @@ def _recall(conn, spot: dict[str, Any], tile, fig: dict[str, Any],
             bool(e_said & line_words) or bool(_BACK_RE.search(fig.get("line") or "")))
         score = None
         if fig["name"] and _same_name(fig["name"], e.get("name") or ""):
-            score = 4
+            score, matched = 4, ("same name" if str(fig["name"]).lower() == str(e.get("name") or "").lower()
+                                 else "same first name")
         elif referred:
-            score = 3
+            score, matched = 3, "the line refers back"
         elif fig["head"] and fig["head"] == str(e.get("head") or "") and (
                 overlap or (fig["head"] not in BARE_HEADS and not fig["name"]
                             and (len(fig["desc"]) < 2 or len(e_desc) < 2))):
-            score = 2
+            score, matched = 2, "same head noun"
         elif fig["words"] and set(e_trade) & set(fig["words"]):
-            score = 1
+            score, matched = 1, "same trade word"
         elif anonymous and turn - int(e.get("turn") or 0) <= 1 and (
                 not fig["door"] or str(e.get("rule") or "") == "c"):
-            score = 0  # at a door: only the one who answered it before
+            score, matched = 0, "no words, bound here last turn"  # at a door: only the one who answered it before
         if score is None or (score <= 2 and fig.get("coming_in")):
             continue  # someone who walks in now is not the one already here, unless named or referred to
         key = (score, overlap, int(e.get("turn") or 0))
         if best is None or key > best[0]:
-            best = (key, e)
+            best = (key, {**e, "_matched": matched})
     if best is None:
         return None
     person = census.person(conn, str(best[1]["cast"]))
     if person is None or not _alive(conn, person):
         return None
     return best[1], person
+
+
+def _family_differs(a: str, b: str) -> bool:
+    """Two full names whose family (last) words differ."""
+    wa, wb = str(a or "").lower().split(), str(b or "").lower().split()
+    return len(wa) > 1 and len(wb) > 1 and wa[-1] != wb[-1]
 
 
 def forget_figures(conn, spot: dict[str, Any] | None, turn: int) -> None:
@@ -2253,7 +2266,7 @@ def bind_figure(conn, location_id: int, *, role: str = "", kind: str = "", sex: 
             return False  # "about ten years old" is a child, not a young bailiff (census run 6, T9)
         return not trade or _trade_fits(person, words, role_kinds, workplace_kind(person), family=family)
 
-    def done(person: dict[str, Any], rule: str) -> dict[str, Any] | None:
+    def done(person: dict[str, Any], rule: str, matched: str = "") -> dict[str, Any] | None:
         if not _alive(conn, person):
             return None
         npc_id = seat(conn, person, here)
@@ -2269,7 +2282,8 @@ def bind_figure(conn, location_id: int, *, role: str = "", kind: str = "", sex: 
                          head=fig["head"], desc=fig["desc"][:6], sex=fig["sex"], sex_from=fig["sex_from"],
                          age=fig["age"], person=str(person["name"]), person_sex=str(person.get("sex") or ""),
                          person_trade=str(person.get("trade") or ""), candidates=len(considered), source=source,
-                         pointer=fig["pointer"][:6], families=sorted(fig["fams"])[:4])
+                         pointer=fig["pointer"][:6], families=sorted(fig["fams"])[:4],
+                         **({"matched": matched} if matched else {}))
         if words and not _trade_fits(person, words, role_kinds, workplace_kind(person)):
             turn_ledger.note("census", "bound_trade_differs", figure=str(label)[:60], figure_trade=" ".join(words)[:40],
                              person=str(person["name"]), person_trade=str(person.get("trade") or role_of(person)))
@@ -2301,6 +2315,25 @@ def bind_figure(conn, location_id: int, *, role: str = "", kind: str = "", sex: 
             return {"refused": str(same_head["refused"])}
         if conn.execute("SELECT 1 FROM npcs WHERE id = ?", (int(same_head.get("npc") or 0),)).fetchone():
             return {"bound": int(same_head["npc"]), "rule": "same_figure"}
+    # The one the engine picked before the draft for the line's unspecified address (pick_addressed, census run 8 S2):
+    # the figure the prose brings in for that address is them, before memory or anyone in view. Not a figure with a
+    # name someone on record wears, a venue's own worker for a patron, or someone whose work the figure contradicts.
+    picked = picked_this_turn()
+    if picked and str(picked.get("cast") or "") not in taken and not (
+            fig["name"] and conn.execute("SELECT 1 FROM npcs WHERE name = ? COLLATE NOCASE", (fig["name"],)).fetchone()):
+        from app import census as _census
+
+        person = _census.person(conn, str(picked["cast"]))
+        kind_ok = {
+            "knock": bool(fig["door"]) or source == "knock",
+            "patron": fig["head"] not in VENUE_ROLE_HEADS and not _COUNTER_RE.search(fig["cue"] or ""),
+            "street": True,
+        }.get(str(picked.get("kind") or ""), False)
+        if person is not None and kind_ok and fits(person, age=False) \
+                and not _contradicts(person, fig, role_kinds, workplace_kind(person)):
+            got = done(person, "picked")
+            if got:
+                return got
     # A knock at a house is answered by its household (rung house_c) before anyone remembered here, unless
     # that one answered a door here before (census run 6, T12: the answer was the opening's man by memory).
     houses = _houses_knocked(spot, tile, plot, fig["line"])
@@ -2308,7 +2341,8 @@ def bind_figure(conn, location_id: int, *, role: str = "", kind: str = "", sex: 
     recalled = _recall(conn, spot, tile, fig, taken, door_only=bool(houses))
     if recalled is not None:
         considered.add(str(recalled[1]["id"]))
-        got = done(recalled[1], "memory") if _sex_fits(recalled[1], fig["sex"]) else None
+        got = done(recalled[1], "memory", str(recalled[0].get("_matched") or "")) \
+            if _sex_fits(recalled[1], fig["sex"]) else None
         if got:
             return got
     remembered = {str(e.get("cast")) for e in _figures_here(conn, spot, tile)}
@@ -2792,6 +2826,142 @@ def bind_knock_answer(conn, player_line: str, narration: str) -> dict[str, Any] 
         return None
     head, desc, sex, _sentence = intro[0] if intro else ("", [], "", "")
     return bind_figure(conn, here, name=name, kind=head, sex=sex, source="knock", appearance=" ".join(desc))
+
+
+# ---------------------------------------------------------------------------
+# Who answers a line said to someone not yet singled out (census run 8, S2)
+# ---------------------------------------------------------------------------
+#
+# Census run 8: T11 "I knock on the door of a house nearby and ask whoever answers their name." had the baker open a
+# house door; T18 in the tavern "I turn to a patron and ask their name and trade." had the keeper answer as "a gruff
+# man"; T7 "I step out onto the street and ask the first person I see their name and trade." was bound afterwards by
+# luck. The narrator was handed nobody in particular, so it reused whoever it knew. Before the draft the engine picks
+# that person (deterministic), seats and holds them, and hands them as the one the player speaks to.
+
+_TALK_TO_RE = re.compile(
+    r"\b(?:ask\w*|greet\w*|talk\w*|speak\w*|say|says|said|tell\w*|turn(?:s|ed)?\s+to|approach\w*|hail\w*|"
+    r"call(?:s|ed)?\s+(?:out\s+)?to|introduc\w*|question\w*|chat\w*|whoever)\b", re.I)
+_PATRON_RE = re.compile(
+    r"\b(?:a|an|another|one|some|any)\s+(?:of\s+the\s+)?(?:other\s+)?(?:patrons?|customers?|drinkers?|regulars?|guests?|"
+    r"shoppers?|diners?|visitors?)\b|\bsomeone\s+(?:drinking|eating|at\s+(?:the|a)\s+(?:bar|table|counter|hearth))\b", re.I)
+_STREET_ONE_RE = re.compile(
+    r"\b(?:the\s+first\s+(?:person|passer-?by|man|woman|one|soul|local)|a\s+passer-?by|one\s+of\s+the\s+passers-?by|"
+    r"someone\s+(?:on|in)\s+the\s+(?:street|road|lane|square|way)|someone\s+(?:nearby|passing(?:\s+by)?|walking\s+by)|"
+    r"a\s+(?:stranger|local|townsperson|townsman|townswoman)|a\s+(?:man|woman|person)\s+(?:passing|walking\s+by|nearby))\b",
+    re.I)
+
+
+def address_kind(line: str, spot: dict[str, Any] | None) -> str:
+    """What kind of unspecified person the line speaks to: "knock" (whoever answers a house door knocked), "patron"
+    (one of the people inside a venue who do not work it), "street" (the first person seen on a street); "" else."""
+    if not spot:
+        return ""
+    text = _flat(line)
+    if not _TALK_TO_RE.search(text):
+        return ""
+    if knocks_at_house(text) and spot.get("point") is not None:
+        return "knock"
+    if spot.get("plot") is not None and _PATRON_RE.search(text):
+        return "patron"
+    if spot.get("point") is not None and _STREET_ONE_RE.search(text):
+        return "street"
+    return ""
+
+
+def _adult_first(p: dict[str, Any], seed: int) -> tuple:
+    return (1 if str(p.get("age_band") or "") == "child" else 0, seed_from(seed, _TAG_SEAT, str(p["id"])))
+
+
+def _known_ids(conn) -> set[str]:
+    return {str(c) for c in load_state(conn).get("known") or []}
+
+
+def _pick_pool(conn, kind: str, spot: dict[str, Any], line: str, minute: int) -> list[tuple[dict[str, Any], str]]:
+    """(person, what they are doing) candidates for ``kind``, best first."""
+    from app import day_plan, venues
+
+    seed = _seed(conn)
+    known = _known_ids(conn)
+    party = _party_cast_ids(conn)
+    taken = set(_turn_binds(conn)["taken"])
+    out: list[tuple[dict[str, Any], str]] = []
+    if kind == "knock":
+        tile = _tile_map(conn, spot)
+        for n in _houses_knocked(spot, tile, _faced_plot(conn, spot), line):
+            home = [p for p in day_plan_who_is_at(conn, spot, n, minute)
+                    if p.get("home") is not None and int(p["home"]) == int(n) and _alive(conn, p)
+                    and p.get("doing") != "sleeping"]
+            home.sort(key=lambda p: _adult_first(p, seed))
+            out += [(p, "answering the door of their house") for p in home]
+            if out:
+                break
+    elif kind == "patron":
+        tile = _tile_map(conn, spot)
+        plot = int(spot["plot"])
+        if tile is None or str(tile.kind.get(plot, "")) not in venues.VENUE_KINDS:
+            return []
+        folk = [p for p in people_at(conn, spot, minute)
+                if not (p.get("workplace") is not None and int(p["workplace"]) == plot) and _alive(conn, p)]
+        folk.sort(key=lambda p: (1 if str(p["id"]) in known else 0,) + _adult_first(p, seed))
+        out = [(p, str(p.get("doing") or "here")) for p in folk]
+    elif kind == "street":
+        folk = [p for p in people_at(conn, spot, minute)
+                if p.get("view") != "venue" and not at_a_door(p.get("doing")) and _alive(conn, p)
+                and str(p.get("age_band") or "") != "child"]
+        folk.sort(key=lambda p: (1 if str(p["id"]) in known else 0, day_plan.VIEW_RANK.get(str(p.get("view") or ""), 4),
+                                 int(p.get("dist") or 0), seed_from(seed, _TAG_SEAT, str(p["id"]))))
+        out = [(p, str(p.get("doing") or "on the street")) for p in folk]
+    return [(p, d) for p, d in out if str(p["id"]) not in party and str(p["id"]) not in taken]
+
+
+def pick_addressed(conn, line: str, spot: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """The person an unspecified address in the line falls to, picked by the engine before the draft.
+
+    ``spot``: where the line is said (the walk's end when the turn walks, else the player's spot). Knock: a member of
+    the household of the nearest house knocked at, adult first; patron: one of the people in the venue who do not
+    work it, someone not yet met first; street: the nearest person in the street not yet met who is no keeper at a
+    shop's door. The person is seated at the spot's place row and held there, remembered for the after-draft binder
+    (bind_figure's rung "picked"), and noted ``census/addressed_picked``. Returns {"kind", "entry" (the narrator's
+    people row), "npc_id", "code", "name"} or None (nothing of that kind, or nobody there: noted
+    ``census/addressed_none_here``).
+    """
+    if not active():
+        return None
+    spot = spot or spot_of(conn)
+    kind = address_kind(line, spot)
+    if not kind:
+        return None
+    minute = _minute(conn)
+    pool = _pick_pool(conn, kind, spot, line, minute)
+    if not pool:
+        turn_ledger.note("census", "addressed_none_here", kind=kind, spot=figure_place(spot),
+                         why="nobody of that kind here now")
+        return {"kind": kind, "entry": None, "npc_id": 0, "code": "", "name": ""}
+    person, doing = pool[0]
+    here = int(spot.get("location_id") or 0)
+    npc_id = seat(conn, person, here) if here else 0
+    if npc_id:
+        _hold(conn, person, here, spot)
+    _TURN.picked = {"cast": str(person["id"]), "npc": int(npc_id), "kind": kind}
+    row = conn.execute("SELECT code FROM npcs WHERE id = ?", (int(npc_id),)).fetchone() if npc_id else None
+    code = str((row["code"] if row else "") or "")
+    entry: dict[str, Any] = {
+        "id": int(npc_id), "code": code, "name": str(person.get("name") or ""), "role": role_of(person),
+        "pronouns": str(person.get("pronouns") or ""), "cast_id": str(person["id"]), "presence": "full",
+        "doing": doing, "location_id": here,
+    }
+    if str(person["id"]) not in _known_ids(conn):
+        entry["name_known"] = False
+    _report()["held"].append(f"{person['name']} (addressed: {kind})")
+    turn_ledger.note("census", "addressed_picked", kind=kind, person=str(person.get("name") or ""), code=code,
+                     trade=role_of(person), sex=str(person.get("sex") or ""), doing=doing, seated=bool(npc_id),
+                     candidates=len(pool), spot=figure_place(spot))
+    return {"kind": kind, "entry": entry, "npc_id": int(npc_id), "code": code, "name": str(person.get("name") or "")}
+
+
+def picked_this_turn() -> dict[str, Any] | None:
+    got = getattr(_TURN, "picked", None)
+    return got if isinstance(got, dict) else None
 
 
 def _street_trade(conn, spot: dict[str, Any], tile, plot: int | None, words: list[str], role_kinds: set[str],

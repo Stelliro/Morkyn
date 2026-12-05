@@ -7517,6 +7517,71 @@ def _census_hand_walk_end(context: dict[str, Any], player_input: str) -> dict[st
     return {"spot": spot, "people": people}
 
 
+# Conversation rules where the player's own line chose who is spoken to: no pick replaces them.
+_CENSUS_OWN_PICK_RULES = frozenset({"tag", "name", "called", "group", "unknown_name", "unseen"})
+
+
+def _census_pick_addressed(context: dict[str, Any], player_input: str,
+                           walk_end: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Census run 8, S2: a line said to someone not yet singled out ("whoever answers" a knocked house door, "a
+    patron", "the first person I see") falls to a person the engine picks before the draft (census_play.
+    pick_addressed: seated, held, remembered for the binder). None when the switch is off, the line names someone
+    or is no such address."""
+    from app import census as _census_switch
+
+    if not _census_switch.enabled():
+        return None
+    conv = context.get("conversation_turn") if isinstance(context.get("conversation_turn"), dict) else {}
+    if str(conv.get("rule") or "") in _CENSUS_OWN_PICK_RULES:
+        return None
+    from app import census_play
+
+    with connect().closing() as conn:
+        spot = (walk_end or {}).get("spot") if isinstance(walk_end, dict) else None
+        picked = census_play.pick_addressed(conn, _player_line(player_input), spot or census_play.spot_of(conn))
+        conn.commit()
+    return picked
+
+
+def _census_hand_addressed(context: dict[str, Any], picked: dict[str, Any] | None) -> None:
+    """The picked person is first among the people handed, and the one the line is said to (rule "chosen"). With
+    nobody of that kind here, the line is said to nobody in particular (not the last partner)."""
+    if not isinstance(picked, dict):
+        return
+    conv = context.get("conversation_turn") if isinstance(context.get("conversation_turn"), dict) else None
+    if conv is None or str(conv.get("rule") or "") in _CENSUS_OWN_PICK_RULES:
+        return
+    entry = picked.get("entry") if isinstance(picked.get("entry"), dict) else None
+    code = str((entry or {}).get("code") or "").upper()
+    current = context.get("current_location") if isinstance(context.get("current_location"), dict) else None
+    if entry and current is not None:
+        current = dict(current)
+        people = [p for p in current.get("npcs") or [] if isinstance(p, dict)
+                  and str(p.get("cast_id") or "") != str(entry.get("cast_id") or "")
+                  and not (code and str(p.get("code") or "").upper() == code)]
+        current["npcs"] = [dict(entry)] + people
+        context["current_location"] = current
+        here_id = current.get("id")
+        context["locations"] = [
+            {**loc, "npcs": [dict(p) for p in current["npcs"]]}
+            if isinstance(loc, dict) and here_id is not None and loc.get("id") == here_id else loc
+            for loc in context.get("locations") or []
+        ]
+    if code:
+        conv["addressed"] = [code]
+        conv["rule"] = "chosen"
+        conv["group"] = False
+        conv["names"] = {**(conv.get("names") or {}), code: str(entry.get("name") or "")}
+        present = [c for c in conv.get("present") or [] if c != code]
+        conv["present"] = [code] + present
+        conv["listening"] = present
+    else:
+        conv["addressed"] = []
+        conv["rule"] = "none"
+        conv["group"] = False
+        conv["listening"] = list(conv.get("present") or [])
+
+
 def _census_trim_conversation(context: dict[str, Any], conv: dict[str, Any]) -> dict[str, Any]:
     """A census street person handed at a shop's door away from the player is no one a line falls to by memory.
 
@@ -33757,6 +33822,18 @@ def _clerk_requests_for_line(
         requests = kept_requests
         if applied:
             conn.commit()
+        # A price the line asks, with no trade in it: the engine's asking price, handed and filed (census run 8, T4/T16).
+        quote: dict[str, Any] | None = None
+        if not any(r.get("act") in ("buy", "sell") for r in requests) and not answer_out and not offers \
+                and not report.get("answer"):
+            try:
+                quote = _clerk_quote_asked(conn, line, people=people, addressed=addressed, rows=rows, cset=cset,
+                                           ask=chosen, report=report, turn=turn, here=here, mode=mode)
+            except Exception as exc:
+                turn_ledger.note("clerk", "clerk_quote_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+                quote = None
+            if quote and mode == "on":
+                done.append(quote["fact"])
         # What is here to take or buy (stage 3): the narrator is told it in on mode.
         holdings = _clerk_holdings_here(conn) if mode == "on" else []
         # What the player owes whom, at the creditor's place (stage 4): one plain line each, on mode.
@@ -33772,6 +33849,8 @@ def _clerk_requests_for_line(
         "offers": offers,
         "cset": cset,
     }
+    if quote:
+        pack["quote"] = quote
     answer_seen = report.get("answer") if isinstance(report.get("answer"), dict) else None
     if answer_seen or answer_out:
         pack["answer"] = {k: (answer_seen or {}).get(k) for k in ("action", "offer_id", "bid", "item")}
@@ -34178,6 +34257,138 @@ def _clerk_spoken_price(conn, req: dict[str, Any], context: dict[str, Any], ask:
     return 0
 
 
+def _clerk_quote_asked(conn, line: str, *, people: list[dict[str, Any]], addressed: str | None, rows: list[dict[str, Any]],
+                       cset: dict[str, Any], ask: Any, report: dict[str, Any], turn: int, here: int,
+                       mode: str) -> dict[str, Any] | None:
+    """A price the player's line asks of someone here who sells the thing: the engine answers it before the draft.
+
+    Census run 8, T4 "I ask Amabilia how much a bread roll costs.": the narrator, handed no price, said "one silver
+    coin", and T5's buy at that sum was haggled at the reference and nothing settled; T16 "I ask Orenge what a mug of
+    ale costs." got no price at all and T17's bid was refused. The asking price is the one a buy would meet (an offer
+    on record with that seller first, else the ledger, else the reference: clerk._price_on_record, clerk._asking_price),
+    filed as that seller's offer on record (on mode) and handed to the narrator as a done fact with the sum as
+    ``$<units>``, so the next line's buy at that price settles through clerk.check. The engine finds the thing and the
+    seller (the line's name or code, else the one spoken to; their holding, their quote or their trade stocks it); the
+    clerk's own yes/no confirms the line asks it. Returns {"item", "price", "basis", "seller", "seller_name",
+    "offer_id", "fact", "beat"} or None (no price asked, no thing, nobody here sells it, no price known, the ask says
+    no). Noted ``clerk_quote`` / ``clerk_quote_*``."""
+    from app import clerk, clerk_read, trade
+    from app.clerk_line import a as clerk_line_a
+    from app.interpreter import _ask, plain, yes_no
+
+    if not here:
+        return None
+    name = clerk_read.price_question(line, cset)
+    if not name:
+        return None
+    if clerk_read.held_item_in(line, rows) is not None:
+        return None  # the player's own thing: a sale's question, the scene's to answer
+    other = clerk_read.other_in(line, people, addressed=addressed)
+    code = str((other or {}).get("code") or "").strip().upper() if (other or {}).get("kind") == "npc" else ""
+    here_codes = {str(p.get("code") or "").upper() for p in people if isinstance(p, dict)}
+    if not code and addressed and str(addressed).upper() in here_codes:
+        code = str(addressed).upper()
+    npc = clerk._npc_by_code(conn, code) if code else None
+    if npc is None or int(npc["location_id"] or 0) != int(here) or int(clerk._row_get(npc, "dead", 0) or 0):
+        turn_ledger.note("clerk", "clerk_quote_nobody", item=name, code=code or "",
+                         why="nobody here the line asks the price of")
+        return None
+    npc_id = int(npc["id"])
+    on_offer = clerk._offer_for(conn, "buy", name, npc_id)
+    if on_offer is not None and clerk._offer_price(on_offer) <= 0:
+        on_offer = None  # a thing held out as a gift names no price
+    why_seller = ("an offer on record" if on_offer is not None else
+                  "their holding" if clerk.seller_stock(conn, npc_id, name, here) else
+                  clerk.stock_plausible(conn, npc_id, name, here) or "")
+    if not why_seller:
+        turn_ledger.note("clerk", "clerk_quote_not_a_seller", item=name, seller=str(npc["name"] or ""), code=code,
+                         why="no holding, quote or trade of theirs sells it")
+        return None
+    seller_name = str(npc["name"] or "").strip()
+    phrase = f"ask {seller_name} the price of {clerk_line_a(name)}"
+    if ask is None:
+        turn_ledger.note("clerk", "clerk_quote_unasked", item=name, seller=seller_name, why="no model")
+        return None
+    answer = yes_no(_ask(ask, report, "clerk_ask_price",
+                         clerk_read.ask_commits(plain(clerk_read.shown_line(line, people, rows)), phrase)))
+    if answer is not True:
+        turn_ledger.note("clerk", "clerk_quote_not_asked", item=name, seller=seller_name, answer=answer)
+        return None
+    offer_id = 0
+    if on_offer is not None:
+        price, basis, offer_id = int(clerk._offer_price(on_offer)), "offer", int(on_offer.get("id") or 0)
+    else:
+        price, basis = clerk._asking_price(conn, name, 1, cset)
+    if price <= 0:
+        turn_ledger.note("clerk", "clerk_quote_no_price", item=name, seller=seller_name,
+                         why="no offer, ledger or reference price for it")
+        return None
+    if mode == "on" and not offer_id:
+        offer = trade.open_offer(conn, trade.make_offer(
+            kind="buy", item_name=name, quantity=1, unit_price=int(price), cset=cset, seller_npc_id=npc_id,
+            location_id=int(here), turn=int(turn), price_basis=str(basis)[:20],
+            note=f"the engine's quote: {str(line or '')[:200]}",
+        ))
+        offer_id = int(offer.get("id") or 0)
+        conn.commit()
+    label = f"{seller_name} [[{code}]]"
+    quote = {
+        "item": name, "price": int(price), "basis": basis, "seller": code, "seller_name": seller_name,
+        "offer_id": offer_id,
+        # The narrator's fact: the sum as the money command, the engine shows the coins (m1).
+        "fact": f"{label} asks ${int(price)} for {clerk_line_a(name)}.",
+        # The engine's own line where the draft leaves the price out (clerk_line.show; the coins already rendered).
+        "beat": f"{label} asks {_currency.format_amount(int(price), cset)} for {clerk_line_a(name)}.",
+    }
+    turn_ledger.note("clerk", "clerk_quote", mode=mode, item=name, price=int(price), basis=basis, seller=seller_name,
+                     code=code, offer_id=offer_id, seller_why=why_seller)
+    return quote
+
+
+# The player asks after the nearest place of a kind ("what the nearest tavern is called", "where is the closest
+# inn"): census run 8, T2.
+_PLACE_ASK_RE = re.compile(
+    r"\b(?:nearest|closest|near(?:by)?|local)\s+(?P<kind>[a-z][a-z' -]{1,30}?)\s+(?:is|are|called|named|lies|be|\?|$|[.,!])"
+    r"|\bwhere\s+(?:is|are|can\s+i\s+find|might\s+i\s+find)\s+(?:the\s+|a\s+|an\s+)?(?:nearest\s+|closest\s+)?"
+    r"(?P<kind2>[a-z][a-z' -]{1,30}?)\s*(?:\?|$|[.,!])",
+    re.I)
+
+
+def _town_place_answer(context: dict[str, Any], line: str) -> str:
+    """The town grid's answer to a line asking after the nearest place of a kind, as one fact; "" for none.
+
+    Census run 8, T2 "I ask Efa what the nearest tavern is called.": the town block listed Fowler and Daughters a few
+    steps north, closed till 11:00, and the scene never named it. From the places beside the player (the movement
+    contract's town.places_here, nearest first): name, where, open or closed. No new reading of the map."""
+    m = _PLACE_ASK_RE.search(str(line or ""))
+    if not m:
+        return ""
+    asked = str(m.group("kind") or m.group("kind2") or "").strip().lower()
+    asked = re.sub(r"^(?:the|a|an)\s+", "", asked)
+    if not asked or asked in {"one", "place", "places", "thing", "person", "people"}:
+        return ""
+    town = context.get("town_contract") if isinstance(context.get("town_contract"), dict) else {}
+    places = [p for p in (town or {}).get("places_here") or [] if isinstance(p, dict)]
+    head = asked.split()[-1]
+    stem = head[:-1] if head.endswith("s") and len(head) > 3 else head
+    for place in places:
+        kind = str(place.get("kind") or "").strip().lower()
+        if not kind or not (kind == stem or kind.startswith(stem) or stem.startswith(kind)):
+            continue
+        name = str(place.get("name") or "").strip()
+        if not name:
+            continue
+        where = str(place.get("where") or "").strip()
+        state = "open" if place.get("open") else "closed"
+        hours = str(place.get("hours") or "").strip()
+        fact = f"the nearest {stem}: {name}" + (f", {where}" if where else "") + f", {state}"
+        if hours and not place.get("open"):
+            fact += f" (hours {hours})"
+        turn_ledger.note("clerk", "town_place_answered", asked=asked, name=name, where=where, open=bool(place.get("open")))
+        return fact + "."
+    return ""
+
+
 def _clerk_open_offers_here(conn, here: int) -> list[dict[str, Any]]:
     """The open trade offers the player can answer here (stage 4): those at this place or at no place, with
     the other side's code and name added for the forms."""
@@ -34448,6 +34659,9 @@ def _clerk_scene_read(conn, result: dict[str, Any], narration: str, player_input
     # told to the narrator as fact; a price the scene says for them is never a re-price (persist T4).
     decided_offers = {int((o or {}).get("offer_id") or 0) for o in pack.get("offers") or [] if isinstance(o, dict)}
     decided_offers |= {int((e or {}).get("offer") or 0) for e in pack.get("applied") or [] if isinstance(e, dict)}
+    # The engine's quote for a price the line asked (census run 8, S1): the scene saying another sum is no re-price.
+    if isinstance(pack.get("quote"), dict):
+        decided_offers.add(int(pack["quote"].get("offer_id") or 0))
     decided_offers.discard(0)
     if proposals:
         # A thing on record as held by a person here is theirs, never also a find lying here (staged-full6 2026-11-23,
@@ -36131,6 +36345,14 @@ def play_turn(
 
     context["conversation_turn"] = _census_trim_conversation(
         context, resolve_conversation(context, player_input if input_kind == "player" else ""))
+    # Who answers a line said to someone not yet singled out: the engine's pick (census run 8, S2).
+    census_addressed: dict[str, Any] | None = None
+    if census_on and input_kind == "player":
+        try:
+            census_addressed = _census_pick_addressed(context, player_input, census_walk_end)
+            _census_hand_addressed(context, census_addressed)
+        except Exception as exc:
+            turn_ledger.note("census", "addressed_pick_failed", error=f"{type(exc).__name__}: {exc}"[:200])
     # What the player is in the middle of, after this line (playtest #20). The
     # draft, verify and paragraph passes read context["scene_thread"]; apply_turn
     # stores the thread after the quest report and the move.
@@ -36149,6 +36371,11 @@ def play_turn(
                 turn_ledger.note("census", "walk_end_hand_failed", error=f"{type(exc).__name__}: {exc}"[:200])
         context["conversation_turn"] = _census_trim_conversation(
             context, resolve_conversation(context, player_input if input_kind == "player" else ""))
+        if census_addressed:
+            try:
+                _census_hand_addressed(context, census_addressed)
+            except Exception as exc:
+                turn_ledger.note("census", "addressed_pick_failed", error=f"{type(exc).__name__}: {exc}"[:200])
         context["scene_thread"] = begin_scene_thread(
             context, player_input if input_kind == "player" else "", context["conversation_turn"]
         )
@@ -37111,6 +37338,20 @@ def play_turn(
         town_turn = None
     if town_turn and isinstance(town_turn.get("contract"), dict):
         context["town_contract"] = town_turn["contract"]
+    # The nearest place of a kind the line asks after, from the town grid, as one of the clerk's facts (census run 8,
+    # T2: "I ask Efa what the nearest tavern is called." and the scene never named the tavern the town block held).
+    if input_kind == "player" and _clerk_mode() == "on" and context.get("town_contract"):
+        try:
+            place_fact = _town_place_answer(context, _player_line(player_input))
+        except Exception as exc:
+            turn_ledger.note("clerk", "town_place_answer_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+            place_fact = ""
+        if place_fact:
+            mechanics_context = dict(context.get("mechanics_context") or mechanics_context or {})
+            clerk_facts = dict(mechanics_context.get("clerk") or {"mode": "on"})
+            clerk_facts["done"] = list(clerk_facts.get("done") or []) + [place_fact]
+            mechanics_context["clerk"] = clerk_facts
+            context["mechanics_context"] = mechanics_context
 
     prompt_context = build_prompt_context(context, model_input)
     # A typed answer to a walk-with (TODO n21): the engine is walking the player

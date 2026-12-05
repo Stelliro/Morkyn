@@ -214,6 +214,13 @@ _GERUND_OBJECT_LEAD = {"the", "a", "an", "my", "your", "his", "her", "their", "o
 _ASKED_FOR_RE = re.compile(r"\b(?:sell|give|hand|pass|bring|fetch|get)\s+(?:me|us)\s+(?P<rest>.+)", re.I)
 _NUMBER_WORDS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
                  "a pair of": 2, "a couple of": 2}
+# Words that only count or point (is_count_only): never a thing's name on their own.
+_COUNT_WORDS = frozenset("""
+    a an the one two three four five six seven eight nine ten eleven twelve twenty dozen dozens score hundred
+    pair pairs couple both few several many more most less each every another other others either neither single
+    half all none some any lot lots rest same first second third last next he she him her it its they them those
+    these this that you me us we i ones mine yours his hers theirs ours
+""".split())
 
 
 def _norm(text: Any) -> str:
@@ -294,10 +301,21 @@ def held_item_in(text: str, inventory_rows: list[dict[str, Any]]) -> dict[str, A
     return {"name": str(best.get("name") or ""), "code": str(best.get("code") or "") or None, "by": "name"}
 
 
+def is_count_only(noun: str) -> bool:
+    """A noun phrase made only of number, quantity or pronoun words names no thing: "two", "a pair", "both", "one",
+    "a few more" (census run 8, T4: "A single roll is just one silver coin. A pair goes for two." filed an offer for
+    an item "two" at one silver, and the next turn's buy of the bread roll was haggled at the reference price)."""
+    words = [w.strip(".,;:!?\"'’“”").lower() for w in str(noun or "").split()]
+    words = [w for w in words if w]
+    return bool(words) and all(w.isdigit() or w in _COUNT_WORDS for w in words)
+
+
 def _is_thing(noun: str, cset: dict[str, Any]) -> bool:
     """A noun phrase that names a thing: its head (last word) is no non-thing, it is no pronoun and no sum."""
     words = noun.split() if noun else []
     if not words or words[-1] in _NOT_A_THING or words[0] in {"it", "them", "one", "me", "us"}:
+        return False
+    if is_count_only(noun):
         return False
     if len(words) > 1 and len(words[0]) > 4 and words[0].endswith("ing") and words[1] in _GERUND_OBJECT_LEAD:
         # "five silver for driving the bandits off": an act paid for, not a thing (staged-full 2026-11-18, magic T8).
@@ -425,6 +443,23 @@ def asked_price_thing(line: str, cset: dict[str, Any]) -> str | None:
                 if noun and noun not in {"price", "cost"} and _is_thing(noun, cset):
                     return noun
     return None
+
+
+# A price asked in the player's own report of the question (census run 8, T4 "I ask Amabilia how much a bread roll
+# costs.", T16 "I ask Orenge what a mug of ale costs."): no "?", so asks_a_price never read them.
+_REPORTED_PRICE_ASK_RE = re.compile(
+    r"\b(?:ask|asks|asking|inquire|inquires|enquire|enquires|wonder|wonders)\b[^.!?]{0,60}?"
+    r"\b(?:how\s+much|what\b[^.!?]{0,50}?\b(?:costs?|sells?\s+for|goes\s+for|runs?)\b|the\s+(?:price|cost)\s+of)",
+    re.I)
+
+
+def price_question(line: str, cset: dict[str, Any]) -> str | None:
+    """The thing the line asks someone the price of, as a question or in the player's report of one ("I ask her how
+    much a bread roll costs"); None when it asks no price or names no thing."""
+    text = _norm(line)
+    if not text or not (asks_a_price(text) or _REPORTED_PRICE_ASK_RE.search(text)):
+        return None
+    return asked_price_thing(text, cset)
 
 
 def person_object(after: str, people_here: list[dict[str, Any]] | None) -> bool:

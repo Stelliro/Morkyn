@@ -1257,6 +1257,103 @@ def _quote_spans(text: str) -> list[tuple[int, int]]:
 
 
 _SELF_NAMING_RE = re.compile(r"\b(?:I['’]m|I am|my name|name['’]s|call me)\b", re.I)
+# "I'll", "I'm", "I'd", "I've" are the speaker, never a second person (census run 8, S4, T10: Efa's "I'll" made her
+# speech about Leofgyth look like it named a stranger, and "He's a scrivener ... he owes" was left).
+_I_CONTRACTION_RE = re.compile(r"I['’](?:ll|m|d|ve)")
+_RUN_PIECE_RE = re.compile(r"(?<=[.!?])[\"”’)]*[ \t]+")
+
+
+def _mend_locked_runs(
+    source: str,
+    masked: str,
+    people: list[dict[str, Any]],
+    known_caps: set[str],
+    others_re: re.Pattern[str] | None,
+    edits: list[tuple[int, int, str]],
+    fixes: list[dict[str, Any]],
+) -> None:
+    """A locked (census) person's he/she carried through a run of paragraphs that are about them alone.
+
+    census run 8, S4: T8 "... he muses" and T15 "he greets" opened a new paragraph that named nobody after one that
+    named the person, and the sentence pass drops its focus at every line break. A run is consecutive paragraphs
+    whose narration (speech masked) names exactly one locked person, or nobody, with no other person, person noun,
+    known name or unknown capital in it; from that person's first mention to the run's end, a sentence with only the
+    other set's he/she is mended. A sentence with both sets, or the other set's object pronoun after the name, is
+    left; so is any span another mend already touched.
+    """
+    taken = [(a, b) for a, b, _new in edits]
+
+    def stranger(plain: str, person: dict[str, Any] | None) -> bool:
+        probe = person["role_re"].sub(lambda m: " " * len(m.group(0)), plain) \
+            if person is not None and person.get("role_re") is not None else plain
+        if _PERSON_NOUN_RE.search(probe) or _GENDERED_THING_RE.search(plain):
+            return True
+        if others_re is not None and others_re.search(plain):
+            return True
+        capped = re.sub(r"\[\[[^\]]*\]\]", lambda m: " " * len(m.group(0)), plain)
+        lead = len(capped) - len(capped.lstrip(" \t\"“'‘(—–-…."))
+        for cap in re.finditer(r"\b[A-Z][\w'’-]*", capped):
+            word = cap.group(0)
+            if cap.start() <= lead or word in known_caps or _I_CONTRACTION_RE.fullmatch(word):
+                continue
+            if word.lower() in {"he", "she", "his", "her", "him", "it", "they", "the", "a", "an"}:
+                continue
+            return True
+        return False
+
+    focus: dict[str, Any] | None = None
+    at = 0
+    for para in masked.split("\n"):
+        p_a, p_b = at, at + len(para)
+        at = p_b + 1
+        if not para.strip():
+            continue
+        pieces: list[tuple[int, int]] = []
+        start = 0
+        for m in _RUN_PIECE_RE.finditer(para):
+            pieces.append((start, m.start()))
+            start = m.end()
+        pieces.append((start, len(para)))
+        named = [p for p in people if p["re"].search(para)]
+        if len(named) > 1 or (named and not named[0].get("locked")):
+            focus = None
+            continue
+        person = named[0] if named else focus
+        if person is None or any(stranger(para[a:b], person) for a, b in pieces if para[a:b].strip()):
+            focus = None
+            continue
+        focus = person
+        target = person["key"]
+        wrong = "she" if target == "he" else "he"
+        seen_name = not named
+        for a, b in pieces:
+            plain = para[a:b]
+            hit = person["re"].search(plain)
+            from_at = 0
+            if not seen_name:
+                if hit is None:
+                    continue
+                seen_name, from_at = True, hit.end()
+                if _WORDS_OF["he"].search(plain[:hit.start()]) or _WORDS_OF["she"].search(plain[:hit.start()]):
+                    continue
+            if _WORDS_OF[target].search(plain) or not _WORDS_OF[wrong].search(plain[from_at:]):
+                continue
+            if _object_pronoun_of(plain[hit.end() if hit else 0:], wrong) and hit is not None:
+                continue
+            g_a, g_b = p_a + a, p_a + b
+            if any(g_a < y and x < g_b for x, y in taken):
+                continue
+            changed = []
+            for word in _WORDS_OF[wrong].finditer(plain):
+                if word.start() < from_at:
+                    continue
+                new = _swap(word.group(0), target, plain, word.end())
+                edits.append((g_a + word.start(), g_a + word.end(), new))
+                taken.append((g_a + word.start(), g_a + word.end()))
+                changed.append(f"{word.group(0)}->{new}")
+            if changed:
+                fixes.append({"name": person["name"], "pronouns": target, "changed": changed,
+                              "sentence": source[g_a:g_b].strip()[:160], "where": "run"})
 
 
 def _mend_locked_in_speech(
@@ -1304,7 +1401,8 @@ def _mend_locked_in_speech(
             word = cap.group(0)
             if cap.start() <= lead or word in known_caps or word in own:
                 continue
-            if word.lower() in {"he", "she", "his", "her", "him", "it", "they", "the", "a", "an", "i"}:
+            if word.lower() in {"he", "she", "his", "her", "him", "it", "they", "the", "a", "an", "i"} \
+                    or _I_CONTRACTION_RE.fullmatch(word):
                 continue
             # A capital after a sentence end inside the chunk opens a sentence.
             if re.search(r"[.!?…]\W*$", capped[:cap.start()]):
@@ -1544,6 +1642,7 @@ def repair_pinned_pronouns(
     locked = [p for p in people if p["locked"]]
     if locked:
         _mend_locked_in_speech(source, locked, known_caps, others_re, edits, fixes)
+        _mend_locked_runs(source, masked, people, known_caps, others_re, edits, fixes)
     if not edits:
         return source, []
     out = source
