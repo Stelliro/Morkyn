@@ -1355,6 +1355,144 @@ def _turn_now(conn) -> int:
     return census_play._turn_now(conn)
 
 
+START_STREET, FORGE_DOOR, BAKERY_DOOR = "C45.1.1.1279", "C45.1.1.1270", "C45.1.1.1265"
+
+
+def _on_street_at(plot_ref: str, minute: int) -> None:
+    """The player on the town's street before ``plot_ref``'s door, as the run's save had them (never inside)."""
+    _at_tavern_door(minute)
+    _walk_to(plot_ref)
+
+
+class CensusRun6Figures(unittest.TestCase):
+    """Census run 6 (2026-12-05, Hermes 8B, this map; M2 and M4 of its faults): the binder's memory merged a man of
+    the opening, a lad and a man at a house door into one person, a lad "about ten years old" became a young
+    bailiff, the kind word "lad" was filed as a creature, and the Red Thimble's keeper became the smith."""
+
+    def setUp(self):
+        _base_game()
+
+    T9_LINE = "I step out onto the street and stop a child or young lad, if there is one, and ask their name."
+    T9 = ("You step out onto the street and spot a young lad, about ten years old, walking ahead of you. He's dressed in "
+          "rough clothing that appears to be worn but clean. You call out to him.\n\n\"Excuse me! Young man!\"\n\n"
+          "The boy turns to look at you, a bit startled by being called out like that. He approaches you hesitantly.")
+
+    def test_a_lad_about_ten_years_old_is_a_child_and_his_kind_word_no_creature(self):
+        """T9 (trace 000010): NPC_NEW "Orabel Strand" (drawn again as "Ambrose"), ROLE "young lad", outside Cropper's
+        Bakery, was bound by rung f to Lionel Hobson, a young bailiff; the figure reader's "lad" was filed as an
+        outsider "a creature" (row "Lad 1"). An age under fourteen in years is a child only; a person noun is never
+        a creature, and the one lad of the turn is one figure."""
+        from app import census_play
+
+        self.assertEqual(census_play.years_of("a young lad, about ten years old, walking"), 10)
+        self.assertEqual(census_play.years_of("a lad of nine"), 9)
+        self.assertIsNone(census_play.years_of("about ten paces away"))
+        _on_street_at(BAKERY_DOOR, 9 * 60 + 40)
+        with _census_on(), _notes() as notes, _turn(self.T9, self.T9_LINE) as conn:
+            self.assertFalse(census_play._is_creature(conn, "lad"))
+            self.assertFalse(census_play._is_creature(conn, "young lad"))
+            got = _bind(conn, name="Ambrose", role="young lad", sex="male", source="npc_op")
+            person = _person_of(conn, got["bound"]) if got and got.get("bound") else None
+            again = _bind(conn, kind="lad", source="shell", summary="a young lad, about ten years old")
+        self.assertIsNotNone(person, notes)
+        self.assertEqual((person["age_band"], person["sex"]), ("child", "male"), person)
+        self.assertEqual(again.get("bound"), got["bound"], "the turn's one lad")
+        self.assertFalse([n for n in notes if n[:2] == ("census", "figure_outsider")], notes)
+        bound = [n[2] for n in notes if n[:2] == ("census", "figure_bound")]
+        self.assertEqual(bound[0]["age"], "child", "the age in years, not the softer 'young'")
+        # With no child about, the lad is left unbound: a young person (the run's young bailiff) does not fit.
+        _base_game()
+        _on_street_at(BAKERY_DOOR, 9 * 60 + 40)
+        real = census_play.people_at
+
+        def no_children(conn, spot, minute=None):
+            return [p for p in real(conn, spot, minute) if p.get("age_band") != "child"]
+
+        with _census_on(), _notes() as notes, mock.patch.object(census_play, "people_at", side_effect=no_children), \
+                mock.patch.object(census_play, "passing_near", return_value=[]), _turn(self.T9, self.T9_LINE) as conn:
+            got = _bind(conn, name="Ambrose", role="young lad", sex="male", source="npc_op")
+            person = _person_of(conn, got["bound"]) if got.get("bound") else None
+        if person is not None:
+            self.assertEqual(person["age_band"], "child", person)
+        else:
+            refused = [n[2] for n in notes if n[:2] == ("census", "figure_refused")]
+            self.assertTrue(refused[-1].get("child_word"), refused)
+
+    def test_a_bare_man_is_the_same_figure_only_by_a_shared_word_or_the_line_pointing_back(self):
+        """Trace 000001: the opening's "another man carries a heavy load on his back" was bound to Donnchad Coldwell
+        (rung b). Trace 000013 (T12): "Reinald Brooke", a man who steps out of a house door down the street, was
+        bound to Donnchad again by memory (the same head noun "man"). A bare man word is the same figure only by a
+        describing word in common, the same name, or the line pointing back."""
+        _on_street_at(START_STREET, 8 * 60)
+        opening = "A porter drags a sedan chair towards the bakery while another man carries a heavy load on his back."
+        with _census_on(), _turn(opening) as conn:
+            first = _bind(conn, kind="man", source="shell", summary="another man carries a heavy load on his back")
+            self.assertTrue(first and first.get("bound"), first)
+        _set_clock(8 * 60 + 20)
+        later = "A man steps out of a doorway, shielding his eyes against the light rain. \"Morning,\" he says."
+        with _census_on(), _turn(later, "I look around.") as conn:
+            stranger = _bind(conn, name="Reinald Brooke", role="resident", sex="male", source="npc_op")
+        self.assertNotEqual(stranger.get("rule"), "memory", stranger)
+        self.assertNotEqual(stranger.get("bound"), first["bound"])
+        _set_clock(8 * 60 + 30)
+        back = "The man with the heavy load sets it down and wipes his brow."
+        with _census_on(), _turn(back, "I ask the man from before where he is taking the load.") as conn:
+            same = _bind(conn, kind="man", source="shell", summary="The man with the heavy load sets it down.")
+        self.assertEqual(same.get("bound"), first["bound"])
+        self.assertEqual(same.get("rule"), "memory")
+
+    def test_a_knock_at_a_house_is_answered_by_its_household_before_memory(self):
+        """T12 (trace 000013): "I walk along the street and knock on the door of a house, and ask whoever answers for
+        their name."; the npc op ("Reinald Brooke", resident) reached the binder before bind_knock_answer (which then
+        did nothing: a bind was made this turn), and memory, the first rung, took the opening's man. A knock answer
+        goes to the households of the houses nearest (house_c) first."""
+        line = "I walk along the street and knock on the door of a house, and ask whoever answers for their name."
+        _on_street_at(FORGE_DOOR, 8 * 60)
+        with _census_on(), _turn("A man carries a heavy load past you.") as conn:
+            first = _bind(conn, kind="man", source="shell", summary="A man carries a heavy load")
+        _set_clock(8 * 60 + 40)
+        narration = ("As you reach Stag Street, a door opens ahead. A man steps out, shielding his eyes against the "
+                     "light rain.\n\n\"Morning,\" he says with a nod. \"Looking for me?\"")
+        with _census_on(), _turn(narration, line) as conn:
+            got = _bind(conn, name="Reinald Brooke", role="resident", sex="male", source="npc_op")
+        self.assertEqual(got.get("rule"), "house_c", got)
+        self.assertNotEqual(got.get("bound"), (first or {}).get("bound"))
+
+    def test_the_keeper_of_a_named_venue_is_of_that_venue_whatever_door_the_player_is_at(self):
+        """T5 (trace 000006): "I knock at the Red Thimble's door and ask whoever is there for their name." with the
+        save still at the forge's door (T4's walk was not made): NPC_NEW "Finn", ROLE "tavern keeper", at the Red
+        Thimble Tavern, was bound by rung c to Efa Knight, the smith whose forge the player faced. A figure the prose
+        places at a named venue is that venue's; closed with nobody there, it is left unbound and noted."""
+        line = "I knock at the Red Thimble's door and ask whoever is there for their name."
+        narration = ("The door to the Red Thimble Tavern creaks slowly as you knock. A moment later, you hear "
+                     "footsteps approaching. The bolt slides back and the door swings wide.")
+        from app import census_play
+
+        tavern = int(RED_THIMBLE_PLOT.rsplit(".", 1)[1])
+        _on_street_at(FORGE_DOOR, 8 * 60 + 20)
+        with _census_on(), _turn(narration, line) as conn:
+            got = _bind(conn, name="Finn", role="tavern keeper", source="npc_op")
+            self.assertTrue(got and got.get("bound"), got)
+            person = _person_of(conn, got["bound"])
+        # Closed at twenty past eight, but its keeper is in the house: he answers, not the smith.
+        self.assertEqual(got["rule"], "venue")
+        self.assertEqual(int(person["workplace"]), tavern, person)
+        self.assertNotEqual(person["trade"], "smith")
+        # Closed with nobody there by the day plan: the figure is left unbound and noted.
+        _base_game()
+        _on_street_at(FORGE_DOOR, 8 * 60 + 20)
+        with _census_on(), _notes() as notes, mock.patch.object(census_play, "day_plan_who_is_at", return_value=[]), \
+                _turn(narration, line) as conn:
+            got = _bind(conn, name="Finn", role="tavern keeper", source="npc_op")
+        self.assertTrue(got.get("refused"), got)
+        refused = [n[2] for n in notes if n[:2] == ("census", "figure_refused")]
+        self.assertEqual(refused[-1].get("venue"), "Red Thimble Tavern", notes)
+        self.assertIn("venue closed, nobody there", refused[-1]["why"])
+
+
+RED_THIMBLE_PLOT = "C45.1.1.1274"
+
+
 class WhereTheKnownPersonIs(unittest.TestCase):
     """Census run 5, F6 (trace 000086, T85): "I say goodbye to Swein and walk to the jeweller to greet Edgar Cotton."
     at half past three at night; Edgar (met on day one) was asleep at home and the narrator, told nothing of him,

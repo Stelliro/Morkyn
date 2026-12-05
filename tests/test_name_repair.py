@@ -763,6 +763,78 @@ class CensusRun5(unittest.TestCase):
         self.assertEqual([f["name"] for f in found], ["Bertram Jessop"])
 
 
+class CensusRun6(unittest.TestCase):
+    """Census run 6 (2026-12-05, M3): a shop sign's words were filled with a person's name."""
+
+    def setUp(self):
+        from app import name_repair
+
+        self.info = play._fresh()
+        with play._census_on():
+            play._seat()
+        self.people = play._rows("SELECT * FROM npcs WHERE COALESCE(cast_id, '') != '' ORDER BY id")
+        self.asked: list[str] = []
+        self.previous = name_repair.set_pick_ask(lambda phase, prompt, n: self.asked.append(prompt) or "1")
+
+    def tearDown(self):
+        from app import name_repair
+
+        name_repair.set_pick_ask(self.previous)
+
+    def _repair(self, text: str, player_input: str = "I look around.") -> tuple[str, list]:
+        from app import name_repair, world
+
+        result = {"narration": text, "narration_segments": [{"label": "scene", "text": text}],
+                  "_model_trace": [{"event": "request"}]}
+        context = {"current_location": {"id": int(self.info["venue"]), "npcs": [dict(r) for r in self.people]}}
+        with play._census_on(), play._notes() as notes:
+            name_repair.repair_turn(result, player_input, context)
+        return world._narration_text_of(result), notes
+
+    def _add_place(self, name: str) -> None:
+        from app.db import connect
+
+        with connect().closing() as conn:
+            conn.execute("INSERT INTO locations (code, name, summary) VALUES ('LZ9', ?, '')", (name,))
+            conn.commit()
+
+    def test_a_signs_words_are_never_a_person(self):
+        """T14 (trace 000015): 'A sign above the door reads "Thornhallow Jeweller - Fine Jewelry and Artisanal Goods."'
+        was asked about as "Fine Jewelry", answered 6, and filled with Marjorie Stafford's name. "Fine" is a given
+        name of a registry and a plain word; "Jewelry" is in no registry, but as a capitalised word joined to it the
+        run counted as a sure name. Written text is skipped whole; a run whose only name word is a plain word, joined
+        to words no registry holds, is not sure; a venue's title after its name and a dash is the venue's."""
+        from app import name_repair
+
+        self._add_place("Thornhallow Jeweller")
+        text = ("The jeweller's door stands slightly ajar as you approach. "
+                "A sign above the door reads \"Thornhallow Jeweller - Fine Jewelry and Artisanal Goods.\" "
+                "Inside, glass cases glitter in the lamplight.")
+        shipped, _notes = self._repair(text, "I walk to the jeweller's, or another shop I have not visited, and ask "
+                                             "the keeper's name.")
+        self.assertEqual(self.asked, [])
+        self.assertEqual(shipped, text)
+        # Each rule alone: the written span; the title after the venue's name; a plain-word run not sure.
+        plaque = 'A plaque by the door says "Garrick Stone, Fine Wares".'
+        self.assertEqual([plaque[a:b] for a, b in name_repair.written_spans(plaque)], ['"Garrick Stone, Fine Wares"'])
+        self.assertEqual(name_repair.written_spans('He hands you a letter and says "Garrick waits by the well."'), [])
+        untitled = ("The jeweller's door stands slightly ajar. Over it hangs Thornhallow Jeweller - Fine Jewelry. "
+                    "The window is full of Fine Jewelry and old coins.")
+        shipped, notes = self._repair(untitled)
+        self.assertEqual(self.asked, [])
+        self.assertEqual(shipped, untitled)
+        left = [n[2]["name"] for n in notes if n[:2] == ("name_repair", "left_not_a_name")]
+        self.assertIn("Fine Jewelry", left)
+
+    def test_a_name_in_a_letter_handed_over_is_still_read(self):
+        """The written-text rule needs the thing to be what reads: a speaker's quote after "a letter and says" is
+        speech, and an unknown name in it is still asked about."""
+        bad = _unused_names(1)[0]
+        text = f"The keeper looks up. He hands you a letter and says \"{bad} waits by the well.\""
+        self._repair(text)
+        self.assertTrue(self.asked, "the name in the speech is asked about")
+
+
 class Off(unittest.TestCase):
     def test_off_nothing_is_read_or_asked(self):
         from app import name_repair, world

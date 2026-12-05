@@ -247,6 +247,28 @@ _PLACE_PREP_RE = re.compile(
     re.I)
 _TOKEN_RE = re.compile(r"[A-Z][a-z]+(?:['’-][A-Za-z]+)?")
 _CODE_AFTER_RE = re.compile(r"\s*\[\[[A-Z]{1,3}\]\]")
+# Written text: what a sign, board, plaque, label, letter or inscription reads, says, has painted or carved,
+# proclaims (census run 6, T14: 'A sign above the door reads "Thornhallow Jeweller - Fine Jewelry and
+# Artisanal Goods."' had "Fine Jewelry" filled with the jeweller's name). The quoted span is words on a
+# thing, never a person.
+_WRITTEN_RE = re.compile(
+    r"\b(?:sign|signs|signboard|signpost|board|boards|plaque|plate|label|labels|letter|letters|lettering|note|notice|"
+    r"placard|poster|banner|inscription|inscriptions|engraving|carving|writing|motto|legend|scroll|ledger|lintel)\b"
+    # The words between hold no one who could be speaking ("a letter and says", "the note, he says").
+    r"(?:(?!\b(?:and|he|she|they|you|i|we|then|while|who)\b)[^.!?\"“”\n]){0,60}?"
+    r"\b(?:reads?|reading|said|says|saying|is\s+painted|are\s+painted|painted|is\s+carved|"
+    r"are\s+carved|carved|is\s+written|written|is\s+inscribed|inscribed|proclaims?|proclaiming|announces?|"
+    r"declares?|bears?|bearing|spells?\s+out|is\s+lettered|lettered|is\s+etched|etched|stamped)\b"
+    r"[^\"“\n]{0,24}?(?P<quote>\"[^\"\n]*\"|“[^”\n]*”)",
+    re.I,
+)
+# A venue named, then the rest of its title after a dash or colon ("Thornhallow Jeweller - Fine Jewelry").
+_TITLE_TAIL_RE = re.compile(r"\s*[-–—:]\s*$")
+
+
+def written_spans(text: str) -> list[tuple[int, int]]:
+    """The quoted spans that are words written on a thing (``_WRITTEN_RE``)."""
+    return [(m.start("quote"), m.end("quote")) for m in _WRITTEN_RE.finditer(str(text or ""))]
 _POSSESSIVE_RE = re.compile(r"['’]s\b")
 _CONTRACTION_RE = re.compile(r"^([A-Za-z]+)['’](s|re|ll|d|ve|m|t)$")
 _FRAME_BEFORE_RE = re.compile(
@@ -699,6 +721,12 @@ def _sure(look: Lookup, kinds: list[str], tokens: list[str], ev: dict[str, bool]
     """
     if any(_base(t).lower() in look.tile_names for t in tokens):
         return True
+    # A run whose only name words are plain English words too ("Fine"), joined to words no registry
+    # holds ("Jewelry"), is no one's name (census run 6, T14: "Fine Jewelry" was sure by "joined" alone,
+    # the unknown "Jewelry" counted as a name-only word).
+    names = [t for t in tokens if look.is_name_word(t)]
+    if len(names) < len(tokens) and not any(look.kind(t) == "strong" for t in names):
+        return False
     if ev["frame"] or ev["joined"] or ev["verb"] or ev["address"]:
         return True
     nxt = re.match(r"\s+([a-z]+)\b", text[end:end + 40])
@@ -717,7 +745,8 @@ def find_faults(text: str, units: list[tuple[int, int, str]], look: Lookup) -> l
     ``sure: False`` (left and noted, never asked: repair_turn).
     """
     out: list[dict[str, Any]] = []
-    spans = place_spans(text, look.places)
+    places = place_spans(text, look.places)
+    spans = places + written_spans(text)
     for index, (u_start, u_end, _sentence) in enumerate(units):
         tokens = [t for t in _TOKEN_RE.finditer(text, u_start, u_end) if not _in_spans(t.start(), spans)]
         unsure: dict[str, Any] | None = None
@@ -756,6 +785,11 @@ def find_faults(text: str, units: list[tuple[int, int, str]], look: Lookup) -> l
             # somewhere ("bound for X", "to the X"), or a place on record or typed by the player with a
             # one-letter slip ("Halfpenny Bride").
             if _PLACE_PREP_RE.search(text[max(0, start - 60):start]) or look.slip_of_place(_POSSESSIVE_RE.sub("", run)):
+                continue
+            # The rest of a venue's title after its name and a dash or colon ("Thornhallow Jeweller - Fine
+            # Jewelry and Artisanal Goods"): the venue's words, not a person (census run 6, T14).
+            if any(b <= start and not text[b:start].strip(" \t-–—:") and _TITLE_TAIL_RE.search(text[b:start])
+                   for _a, b in places):
                 continue
             words = {_base(w).lower() for w in run_tokens}
             if words & look.not_names:

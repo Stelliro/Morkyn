@@ -1595,6 +1595,107 @@ def find_kind(view: _CityView, kind: str, *, lookup: bool) -> tuple[str, tuple[i
     return "unknown", None
 
 
+def _find_kind_or_family(view: _CityView, kind: str, *,
+                         lookup: bool) -> tuple[str, tuple[int, int, dict[str, Any]] | None]:
+    """find_kind with the census on, then the kind's family: a place of that kind (one the player knows, in
+    view, read or filed, first; else the nearest in the town), else one of its kind family the player knows
+    ("the inn" in a town with no inn is the tavern the narrator named), else the nearest of the family."""
+    how, found = find_kind(view, kind, lookup=lookup)
+    if found is not None:
+        return how, found
+    near = view.nearest((c for c in view.plots(known=True) if _family_matches(c[2], kind)))
+    if near is not None:
+        return "known", near
+    near = view.nearest((c for c in view.plots(known=False) if _family_matches(c[2], kind)))
+    if near is not None:
+        return "generated", near
+    return how, None
+
+
+def _family_matches(plot: dict[str, Any], kind: str) -> bool:
+    return bool(kind) and plot.get("k") in _DOOR_KINDS and venues.same_kind_family(str(plot.get("vk") or ""), kind)
+
+
+# Where a line goes: the words after "to / into / toward / back to / inside", up to the clause's end.
+_DEST_PHRASE_RE = re.compile(
+    r"\b(?:back\s+to|up\s+to|down\s+to|over\s+to|across\s+to|on\s+to|to|into|toward|towards|inside)\s+"
+    r"(?P<dest>[a-z0-9'’-]+(?:\s+[a-z0-9'’-]+){0,5}?)(?=\s*(?:[,.;:!?]|\band\b|\bthen\b|\bto\b|\bfor\b|\bwith\b|$))",
+    re.I,
+)
+
+
+def _plot_by_short_name(conn, view: _CityView, city: dict[str, Any], words: str) -> tuple[int, int, dict[str, Any]] | None:
+    """The plot a line walks to by a short form of its name, with the census on, else None.
+
+    "I walk to the Red Thimble" is the grid's "Red Thimble Tavern"; "to Cropper's" is "Cropper's Bakery"
+    (census run 6, T4: the walk was never made, so the knock of T5 and every scene after were told at the
+    tavern's door while the save stood the player at the forge). The words after the going word, less
+    articles, the town's name and kind words (census_play.venue_name_words), are exactly the distinctive
+    words of a plot's name, its filed row's name or an alias of that row. One the player knows (in view,
+    read, filed) first, the nearest; else the nearest in the town's generated cells. No distinctive words,
+    no match ("the bakery" is a kind, read by the trade words).
+    """
+    from app import census_play
+
+    town = census_play._town_words(conn, settlement_row(conn, city, create=False))
+    wanted = []
+    for m in _DEST_PHRASE_RE.finditer(str(words or "")):
+        dest = census_play.venue_name_words(m.group("dest"), town)
+        if dest:
+            wanted.append(dest)
+    if not wanted:
+        return None
+    alias_names: dict[str, list[str]] = {}
+    for pid, row in view.realized.items():
+        names = [str(row.get("name") or "")]
+        try:
+            names += [str(r[0] or "") for r in conn.execute(
+                "SELECT alias FROM aliases WHERE entity_type = 'location' AND entity_code = ?", (str(row.get("code") or ""),))]
+        except Exception:
+            pass
+        alias_names[pid] = names
+
+    def hits(known: bool) -> list[tuple[int, int, dict[str, Any]]]:
+        out = []
+        for cx, cy, plot in view.plots(known=known):
+            names = [str(plot.get("name") or "")] + alias_names.get(str(plot.get("id") or ""), [])
+            if any(n and census_play.venue_name_words(n, town) in wanted for n in names):
+                out.append((cx, cy, plot))
+        return out
+
+    return view.nearest(hits(True)) or view.nearest(hits(False))
+
+
+# The rest of a line that walks somewhere is talk with the people of that place: asking, greeting, speaking,
+# buying, seeing who is there. Read after the going word and a clause break ("and", "then", a comma, "to").
+_GO_WORD_RE = re.compile(r"\b(?:to|into|toward|towards|inside)\b", re.I)
+_CLAUSE_BREAK_RE = re.compile(r",|\band\b|\bthen\b|\bto\s+(?=[a-z])", re.I)
+_TALK_IN_RE = re.compile(
+    r"\b(?:ask|asks|asking|greet|greets|greeting|speak|speaks|speaking|talk|talks|talking|chat|chats|chatting|"
+    r"introduce|introduces|introducing|buy|buys|buying|purchase|purchases|purchasing|haggle|haggles|haggling|"
+    r"barter|barters|bartering|(?<!in\s)order|(?<!in\s)orders|see\s+who|find\s+out\s+who|say\s+(?:hello|good\s+\w+))\b",
+    re.I,
+)
+_TALK_OUTSIDE_RE = re.compile(
+    r"\b(?:outside|out\s+front|at\s+the\s+(?:door|gate|window)|on\s+the\s+(?:step|steps|doorstep|street|road)|"
+    r"in\s+the\s+(?:street|road|lane|yard)|passers?-?by|passing)\b",
+    re.I,
+)
+
+
+def _talks_inside_after(words: str) -> bool:
+    """The line walks somewhere and then talks with someone there (not someone outside it)."""
+    text = str(words or "")
+    go = _GO_WORD_RE.search(text)
+    if go is None:
+        return False
+    brk = _CLAUSE_BREAK_RE.search(text, go.end())
+    if brk is None:
+        return False
+    later = text[brk.end():]
+    return bool(_TALK_IN_RE.search(later)) and not _TALK_OUTSIDE_RE.search(later)
+
+
 def _plot_named(view: _CityView, text_norm: str, *, known: bool = True) -> tuple[int, int, dict[str, Any]] | None:
     best, best_len = None, 0
     for cx, cy, plot in view.plots(known=known):
@@ -2160,8 +2261,20 @@ def plan_town_move(conn, chart: dict[str, Any], city: dict[str, Any], text: str,
                               context=context)
 
     enter = doorway == "enter"
+    # A walk then talk with the people of the place: "I walk to Cropper's Bakery and ask the person at the
+    # counter their name" (census run 6, T7) ended at the door while the prose went to the counter, so the
+    # save stood the player on the street for the rest of the scene. The talk is had inside: the walk goes
+    # in when the place is open (closed, the plan stops at the door and says so, as an asked entry does).
+    talk_in = doorway != "exit" and _talks_inside_after(words)
     named = _plot_named(view, low) or _known_row_plot(conn, view, city, low)
+    if named is None:
+        from app import census as _census_switch
+
+        if _census_switch.enabled():
+            # "I walk to the Red Thimble" for the grid's Red Thimble Tavern (census run 6, T4).
+            named = _plot_by_short_name(conn, view, city, words)
     if named is not None:
+        enter = enter or talk_in
         cx, cy, plot = named
         target = _target_entry(cx, cy, plot, side)
         row_name = str((view.realized.get(str(plot["id"])) or {}).get("name") or "")
@@ -2198,6 +2311,7 @@ def plan_town_move(conn, chart: dict[str, Any], city: dict[str, Any], text: str,
         # and the player stayed in the bakery. "step out of the bakery to the forge" still walks.
         return _street_exit_plan(chart, view, pos, side, here_i, inside)
     if kind:
+        enter = enter or talk_in
         # A door right here first: "enter the inn" at the inn's door.
         if enter:
             near = max(1, int(round(NEAR_METRES / tg.tile_metres(side))))
@@ -2214,7 +2328,12 @@ def plan_town_move(conn, chart: dict[str, Any], city: dict[str, Any], text: str,
                 return _plan_walk(view, (int(pos["cx"]), int(pos["cy"])), {int(f[1]) * side + int(f[0])},
                                   kind="enter", rule="town_enter", target=_target_entry(int(pos["cx"]), int(pos["cy"]), plot, side),
                                   enter=True, context=context)
-        how, found = find_kind(view, kind, lookup=generate)
+        from app import census as _census_switch
+
+        if _census_switch.enabled():
+            how, found = _find_kind_or_family(view, kind, lookup=generate)
+        else:
+            how, found = find_kind(view, kind, lookup=generate)
         if found is None:
             return {
                 "kind": "none" if how == "none" else "unknown",

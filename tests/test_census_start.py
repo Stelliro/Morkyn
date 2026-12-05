@@ -612,6 +612,93 @@ class DeathAndRewind(unittest.TestCase):
         self.assertIsNone(_scalar("SELECT value FROM settings WHERE key = 'census_seating'"))
 
 
+FORGE, RED_THIMBLE, BAKERY, JEWELLER = "C45.1.1.1270", "C45.1.1.1274", "C45.1.1.1265", "C45.1.1.1262"
+
+
+def _seated_staff(plot_ref: str) -> list[dict]:
+    """The census people seated at the player's place who work the plot ``plot_ref``."""
+    n = int(plot_ref.rsplit(".", 1)[1])
+    return [p for p in _rows("SELECT c.* FROM npcs n JOIN player pl ON pl.id = 1 JOIN cast c ON c.id = n.cast_id "
+                             "WHERE n.location_id = pl.current_location_id") if p["workplace"] is not None
+            and int(p["workplace"]) == n]
+
+
+class CensusRun6Walks(unittest.TestCase):
+    """Census run 6 (2026-12-05, Hermes 8B, this map): every walk ended at a door or not at all, so the save stood
+    the player on the street for 20 turns while the prose went to counters and doors (M1 of the run's faults)."""
+
+    def setUp(self):
+        _base_game()
+
+    def _walk(self, line: str, narration: str, minute: int) -> None:
+        _set_clock(minute)
+        _play(line, narration)
+
+    def test_a_walk_then_talk_goes_in_and_the_keeper_is_there(self):
+        """T1 "I walk to Hazelrigg's Forge and greet the smith.", T7 "I walk to Cropper's Bakery and ask the person
+        at the counter their name.", T10 "I walk back to Hazelrigg's Forge and see who is with me there." and T14
+        "I walk to the jeweller's, or another shop I have not visited, and ask the keeper's name.": each walked to
+        the door only (town_contract "at the door"), the prose went to the counter, and the save kept the player on
+        the street. The walk is made first and the talk is had inside, with the place's own people seated."""
+        with _census_on():
+            _set_clock(9 * 60 + 30)
+            _opening()
+            for line, plot in (
+                ("I walk to Hazelrigg's Forge and greet the smith.", FORGE),
+                ("I walk to Cropper's Bakery and ask the person at the counter their name.", BAKERY),
+                ("I walk back to Hazelrigg's Forge and see who is with me there.", FORGE),
+                ("I walk to the jeweller's, or another shop I have not visited, and ask the keeper's name.", JEWELLER),
+            ):
+                self._walk(line, "You step inside. Someone looks up from the counter.", 10 * 60)
+                here = _here()
+                self.assertEqual(here["plot_id"], plot, line)
+                self.assertEqual(_position()["inside"], plot, line)
+                self.assertTrue(_seated_staff(plot), f"{line}: the place's own keeper or staff are seated")
+
+    def test_a_short_name_walks_to_the_grid_venue(self):
+        """T4 "Thank you, Efa. I walk to the Red Thimble." (the grid's "Red Thimble Tavern", named in the narrator's
+        places_here) planned nothing (travel_unresolved); the knock of T5 was then told at the tavern's door while
+        the save stood the player at the forge. A walk alone goes to the door; the tavern opens at eleven."""
+        with _census_on():
+            _set_clock(8 * 60)
+            _opening()
+            self._walk("I walk to Hazelrigg's Forge.", "You walk to the forge.", 8 * 60 + 2)
+            self.assertEqual(_position()["plot"], FORGE)
+            self._walk("Thank you, Efa. I walk to the Red Thimble.", "You walk down to the tavern's door.", 8 * 60 + 10)
+            self.assertEqual(_position()["plot"], RED_THIMBLE)
+            self.assertFalse(_position()["inside"], "a walk alone stops at the door")
+            # "Cropper's" alone is Cropper's Bakery; a kind word reaches the nearest of its kind family.
+            self._walk("I walk over to Cropper's.", "You cross to the bakery.", 9 * 60)
+            self.assertEqual(_position()["plot"], BAKERY)
+
+    def test_a_closed_place_stops_the_walk_at_its_door(self):
+        """T17 "I go back into the jeweller's shop and ask for the keeper, Marjorie Stafford, by name." at dusk: the
+        jeweller (09:00-17:00) is closed, so the walk ends at its door, as the run's save had it."""
+        with _census_on(), _notes() as notes:
+            _set_clock(9 * 60 + 30)
+            _opening()
+            self._walk("I walk to the jeweller's and ask the keeper's name.", "You step inside.", 10 * 60)
+            self.assertEqual(_here()["plot_id"], JEWELLER)
+            self._walk("I leave and wait on the street until evening.", "You step out and wait.", 10 * 60 + 5)
+            self._walk("I go back into the jeweller's shop and ask for the keeper, Marjorie Stafford, by name.",
+                       "The shop is dark.", 18 * 60 + 30)
+        self.assertNotEqual(_here()["plot_id"], JEWELLER)
+        self.assertEqual(_position()["plot"], JEWELLER)
+        self.assertFalse(_position()["inside"])
+
+    def test_off_the_walk_then_talk_goes_in_too(self):
+        """The walk-then-talk rule is the town grid's, not the census's: with the switch off the same line goes in.
+        The short name ("the Red Thimble") is read with the census on only. (Off, the opening's fake street reads
+        no shop's name, so the line names the bakery by its kind.)"""
+        _start("off-walk.db", with_map=True, census=False)
+        _set_clock(9 * 60 + 30)
+        _opening()
+        self._walk("I walk to the bakery and ask the person at the counter their name.", "You step inside.",
+                   10 * 60)
+        self.assertEqual(_here()["plot_id"], BAKERY)
+        self.assertEqual(_position()["inside"], BAKERY)
+
+
 class SwitchOff(unittest.TestCase):
     def test_off_a_new_game_writes_no_census_stands_nobody_and_plots_no_named_venue(self):
         from app import world

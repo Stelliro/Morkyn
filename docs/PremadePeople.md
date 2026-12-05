@@ -386,3 +386,33 @@ The rest of census run 5's faults (tests/test_census_bind.py, tests/test_name_re
 - **The towns near.** With a line about towns, villages, travel or the nearest place, the narrator's map view has
   `settlements_near`: the map's three nearest settlements with direction and distance (km, days on foot).
   Walking between settlements is not built: the nearest is hundreds of kilometres away on this map.
+
+### 7.6 Walks, children, bare nouns, named venues and signs (2026-12-05, census run 6)
+
+Census run 6's faults (tests/test_census_start.py, tests/test_census_bind.py, tests/test_name_repair.py):
+
+- **A walk then talk goes in.** "I walk to Cropper's Bakery and ask the person at the counter their name" walked to
+  the door only, so the save kept the player on the street while the prose stood at the counter. A town walk whose
+  later clause asks, greets, speaks, buys, orders or sees who is there (and not outside) goes in when the place is
+  open; closed, it stops at the door as an asked entry does (`town_moves._talks_inside_after`). This is the town
+  grid's rule, switch on or off.
+- **A short name or a kind is a venue of the grid** (switch on). "the Red Thimble" is the grid's Red Thimble Tavern,
+  "Cropper's" is Cropper's Bakery: the words after the going word, less articles, the town's name and kind words,
+  are exactly a plot's distinctive words (its grid name, its filed row's name or an alias), one the player knows
+  first (`town_moves._plot_by_short_name`). A kind with no plot of its own kind takes its kind family ("the inn" is
+  a tavern), known first.
+- **An age in years under fourteen is a child, and only a child fits** ("a young lad, about ten years old" had been
+  bound to a young bailiff). A person noun (man, lad, child, stranger ...) is never a creature, and an unnamed figure
+  of a bare person noun this turn is the figure of that noun already bound or refused this turn.
+- **Bare nouns need more than the noun.** Two figures of a bare person noun (man, woman, lad, figure ...) are the same
+  figure only by a describing word in common (the prose's words about the person count), the same name, or the
+  player's line pointing back ("the man from before"). A knock at a house is answered by its household before anyone
+  remembered, unless that one answered a door before.
+- **A figure placed at a named venue is that venue's.** A venue-role, door or counter figure whose own sentences (or,
+  for a role or door figure, the player's line) name a filed or known venue that is not the plot the player is at
+  is bound to the people at that venue now, its staff first; with nobody there it is refused (`figure_refused`,
+  "venue closed, nobody there").
+- **Written words are no one's name.** A quoted span a sign, board, plaque, label, letter or inscription reads, says,
+  has painted or carved, or proclaims is skipped whole; a venue's title after its name and a dash is the venue's;
+  and a run whose only name words are plain English words, joined to words no registry holds ("Fine Jewelry"), is
+  not sure and never asked.
