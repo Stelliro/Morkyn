@@ -82,7 +82,15 @@ census tile (elsewhere today's rules stand):
    so is someone saying their own name ("I'm X"), whom the prose readers
    propose (census run 5, F2).
 6. **The player's own words** (a sentence holding their quoted words, or five
-   words in a row of their line retold) are never cut or rewritten here.
+   words in a row of their line retold) are never cut or rewritten here. The
+   quoted words the story wrote for the player (a quote tagged "you say", or a
+   bare quote after a sentence opening on "You") are never cut either: a name
+   there that is only an address is dropped ('"Morning, Lucette."' ->
+   '"Morning."', ``address_dropped``), else the sentence stays
+   (``player_speech_left``) (census run 12, T18).
+7. **Another given name on a right family name** (``swap_wrong_given``, before
+   any of the above): "Nesta Knight" for Efa Knight, "Lucette Cropper" in
+   Cropper's Bakery for its baker; the person's own name goes in, no ask.
 
 At most MAX_REPAIRS asks a turn. Asks only when the turn's trace holds a real
 model request (check_outcome / where_ended's rule); the ask is injectable
@@ -1332,6 +1340,126 @@ def swap_picked_intro(conn, result: dict[str, Any], npc_id: int, player_input: s
     return "swapped"
 
 
+# "Given Family": two capitalised words, the run the story wrote for someone (census run 12).
+_FULL_RUN_RE = re.compile(r"(?<![\w'’])([A-Z][a-z]+(?:-[A-Z][a-z]+)?) ([A-Z][a-z]+)(?![\w'’])")
+# Kin beside a name: "her father, Hywel Knight" is another person of that family, never her under another name.
+_KIN_RE = re.compile(r"\b(?:father|mother|brother|sister|son|daughter|wife|husband|uncle|aunt|cousin|nephew|niece|"
+                     r"grand\w+|widow\w*|kin|kinsman|kinswoman|twin|pa|ma|da|mam|papa|mama|late|"
+                     r"ancestor|forebear|parents?|children|child)\b", re.I)
+
+
+def _registry_sex(given: str) -> str:
+    """The sex every registry gives a given name, when they agree; "" otherwise."""
+    from app import name_registry
+
+    sexes: set[str] = set()
+    for reg in name_registry.registries():
+        for sex, names in (reg.get("given") or {}).items():
+            if given in names:
+                sexes.add(str(sex))
+    return next(iter(sexes)) if len(sexes) == 1 else ""
+
+
+def _sentence_around(text: str, start: int, end: int) -> str:
+    a = max(text.rfind(ch, 0, start) for ch in ".!?\n") + 1
+    hits = [i for i in (text.find(ch, end) for ch in ".!?\n") if i >= 0]
+    return text[a:(min(hits) + 1) if hits else len(text)]
+
+
+def swap_wrong_given(conn, text: str, prompt_context: dict[str, Any] | None, player_line: str) -> str:
+    """Someone here told under another given name with their own family name, or the name of the place they keep,
+    wears their own name (no ask, nothing cut; census run 12).
+
+    T1: Efa Knight, the smith the player greeted, was "Nesta Knight" (an engine rename then); T18: in Cropper's Bakery
+    the baker Amabilia Draper was "Lucette Cropper", and the name repair asked about '"Morning, Lucette. ..."' (the
+    story's own words for the player) and "Lucette's smile widens." one sentence at a time; the 8B said 0 to both and
+    both were cut. A run "Given Family" whose given name is in the registries and on no one on record (nor typed by
+    the player), whose family name is the family of a person handed here, or a word of the name of the place a
+    person handed here works at, is that person: one candidate after the sex the prose (else the registry) gives the
+    name, the one spoken with or the place's keeper when there are more. A run beside a kin word ("her father, X
+    Knight") is someone else. Swapped by the alias swap (every mention, the given name too), kept as an alias, noted
+    ``name_repair/wrong_given_swapped``.
+    """
+    from app import census_play
+    from app.prompts import _location_with_people
+
+    source = _location_with_people(prompt_context or {}) if isinstance(prompt_context, dict) else {}
+    current = (prompt_context or {}).get("current_location") if isinstance(prompt_context, dict) else None
+    here_id = int((current or {}).get("id") or 0) if isinstance(current, dict) else 0
+    here_name = str((current or {}).get("name") or "") if isinstance(current, dict) else ""
+    seated = [n for n in (source or {}).get("npcs") or []
+              if isinstance(n, dict) and int(n.get("id") or 0) and str(n.get("name") or "").strip()
+              and not int(n.get("dead") or 0)]
+    if not seated or not text.strip():
+        return text
+    on_record = {w for (n,) in conn.execute("SELECT name FROM npcs") for w in _words_of(str(n or ""))}
+    on_record |= {w for (n,) in conn.execute("SELECT name FROM player WHERE id = 1") for w in _words_of(str(n or ""))}
+    typed = _words_of(player_line)
+    conv = (prompt_context or {}).get("conversation_turn") if isinstance(prompt_context, dict) else None
+    spoken = {str(c).upper() for c in ((conv or {}).get("addressed") or []) if c} if isinstance(conv, dict) else set()
+    for t in ((conv or {}).get("talking_to") or []) if isinstance(conv, dict) else []:
+        if isinstance(t, dict) and t.get("code"):
+            spoken.add(str(t["code"]).upper())
+    picked = census_play.picked_this_turn() or {}
+    flat = census_play._flat(text)
+    aliases = load_aliases(conn)
+    todo: list[tuple[str, dict[str, Any]]] = []
+    seen: set[str] = set()
+    for m in _FULL_RUN_RE.finditer(text):
+        given, family = m.group(1), m.group(2)
+        full = f"{given} {family}"
+        if full in seen or full in aliases:
+            continue
+        seen.add(full)
+        low = given.lower()
+        if low not in given_words() or low in on_record or low in typed or low in _HARD or low in _TITLES:
+            continue
+        if _KIN_RE.search(_sentence_around(text, m.start(), m.end())):
+            turn_ledger.note("name_repair", "wrong_given_left", name=full, why="kin beside the name")
+            continue
+        fam = family.lower()
+        cands = [n for n in seated if str(n["name"]).split()[-1].lower() == fam and str(n["name"]).split()[0] != given]
+        by = "family"
+        if not cands:
+            by = "place"
+
+            def works_at(n: dict[str, Any]) -> str:
+                if n.get("workplace"):
+                    return str(n["workplace"])
+                return here_name if here_id and int(n.get("workplace_id") or 0) == here_id else ""
+
+            cands = [n for n in seated if fam in _place_words_of(works_at(n))]
+        if not cands:
+            continue
+        sex = census_play._prose_sex(flat, [full, given]) or _registry_sex(given)
+        want = {"male": "he", "female": "she"}.get(sex, "")
+        if want:
+            cands = [n for n in cands if _pronoun(n) == want]
+        if len(cands) > 1:
+            pick = [n for n in cands if str(n.get("code") or "").upper() in spoken
+                    or (picked.get("npc") and int(picked["npc"]) == int(n["id"]))]
+            if len(pick) != 1:
+                keepers = {int(r[0] or 0) for r in conn.execute(
+                    "SELECT keeper_npc_id FROM locations WHERE COALESCE(keeper_npc_id, 0) != 0")}
+                pick = [n for n in cands if int(n["id"]) in keepers]
+            cands = pick
+        if len(cands) != 1:
+            turn_ledger.note("name_repair", "wrong_given_left", name=full, why="no one person", by=by,
+                             candidates=len(cands))
+            continue
+        person = _person_row(conn, npc_id=int(cands[0]["id"]))
+        if person is None or person["name"].lower() == full.lower():
+            continue
+        todo.append((full, person))
+    if not todo:
+        return text
+    for name, person in todo:
+        aliases[name] = {"npc_id": int(person["id"]), "code": str(person.get("code") or ""),
+                         "person": str(person["name"]), "turn": _turn_of(conn)}
+    save_aliases(conn, aliases)
+    return _apply_swaps(conn, text, todo, player_line, "wrong_given_swapped")
+
+
 def _turn_of(conn) -> int:
     from app import world as W
 
@@ -1421,6 +1549,39 @@ def _fill(text: str, start: int, end: int, unit_end: int, name: str, person: dic
     return head + first + tail + rest
 
 
+_YOU_SAY_RE = re.compile(r"\byou\s+(?:\w+\s+){0,2}?(?:say|reply|greet|call|ask|answer|add|tell|offer|murmur|mutter|"
+                         r"whisper|shout|begin|venture|respond|speak)\w*\b", re.I)
+_QUOTED_RE = re.compile(r"\"[^\"]*\"|“[^”]*”")
+
+
+def narrated_player_speech(spans: list[tuple[int, int, str]], i: int, text: str) -> bool:
+    """The sentence is the player's quoted words the story wrote ('"Morning, Lucette." ' after "You smile.", or
+    '"...," you say'): a quote whose own tag is "you", or a bare quote right after a sentence that opens on "You"."""
+    sentence = spans[i][2]
+    if not _QUOTED_RE.search(sentence):
+        return False
+    outside = _QUOTED_RE.sub(" ", sentence)
+    if _YOU_SAY_RE.search(outside):
+        return True
+    if re.search(r"[A-Za-z]", outside) or i == 0:
+        return False
+    prev_start, prev_end, prev = spans[i - 1]
+    if "\n" in text[prev_end:spans[i][0]]:
+        return False
+    return bool(re.match(r"\s*You\b", prev)) and not _QUOTED_RE.search(prev)
+
+
+def drop_address(sentence: str, name: str) -> str | None:
+    """The sentence with ``name`` taken out where it is only a name of address inside a quote ('"Morning, Lucette."'
+    -> '"Morning."', '"Lucette, how are you?"' -> '"How are you?"'); None when the name stands otherwise too."""
+    n = re.escape(name)
+    out = re.sub(r",\s*" + n + r"(?=\s*[.!?,;:\"”])", "", sentence)
+    out = re.sub(r"([\"“]\s*)" + n + r",\s*(\w)", lambda m: m.group(1) + m.group(2).upper(), out)
+    if out == sentence or re.search(r"(?<![\w'’])" + n + r"(?![\w])", out):
+        return None
+    return out
+
+
 def repair_turn(result: dict[str, Any], player_input: str, prompt_context: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Swap aliases, then find, ask, fill or cut (module doc). Writes the turn's prose back when it changed."""
     from app import census_play
@@ -1441,6 +1602,12 @@ def repair_turn(result: dict[str, Any], player_input: str, prompt_context: dict[
         spot = census_play.spot_of(conn)
         if spot is None:
             return []
+        # Someone here under another given name keeps theirs, before anything is asked or cut (census run 12).
+        renamed = swap_wrong_given(conn, text, prompt_context, player_line)
+        conn.commit()
+        if renamed != text:
+            W._set_narration_text(result, renamed)
+            text = renamed
         handed = handed_people(prompt_context)
         proposed = [str(n.get("name") or "") for n in result.get("npcs") or []
                     if isinstance(n, dict) and not str(n.get("code") or "").strip()]
@@ -1485,6 +1652,7 @@ def repair_turn(result: dict[str, Any], player_input: str, prompt_context: dict[
     repairs: list[dict[str, Any]] = []
     to_cut: list[tuple[int, int, str]] = []
     fills: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    addresses: list[tuple[str, str]] = []
     for fault in open_faults[:MAX_REPAIRS]:
         u_start, u_end, sentence = spans[fault["unit"]]
         reply: Any = None
@@ -1508,6 +1676,16 @@ def repair_turn(result: dict[str, Any], player_input: str, prompt_context: dict[
             person = handed[picked - 1]
             record.update(done="filled", person=person["name"], code=person["code"])
             fills.append((fault, person))
+        elif narrated_player_speech(spans, fault["unit"], text):
+            # The player's quoted words, even the ones the story wrote for them, are never cut (census run 12, T18:
+            # '"Morning, Lucette. Just passing through but thought I'd say hello."' went, reply "0"): the name is
+            # dropped where it is only an address, else the sentence stays as written.
+            dropped = drop_address(sentence, fault["name"])
+            if dropped is not None:
+                record["done"] = "address_dropped"
+                addresses.append((sentence, dropped))
+            else:
+                record["done"] = "player_speech_left"
         else:
             record["done"] = "cut"
             if fault["unit"] == 0:
@@ -1515,11 +1693,14 @@ def repair_turn(result: dict[str, Any], player_input: str, prompt_context: dict[
             else:
                 to_cut.append((u_start, u_end, sentence))
         repairs.append(record)
-    # Fills back to front, so the earlier offsets hold; cuts after, on the filled text.
+    # Fills back to front, so the earlier offsets hold; address drops and cuts after, on the filled text.
     new_text = text
     for fault, person in sorted(fills, key=lambda fp: -fp[0]["start"]):
         u_start, u_end, _s = spans[fault["unit"]]
         new_text = _fill(new_text, fault["start"], fault["end"], u_end, fault["name"], person, u_start)
+    for was, now in addresses:
+        if was in new_text:
+            new_text = new_text.replace(was, now, 1)
     if to_cut:
         filled_spans = units(new_text)
         wanted = {plain(s).strip() for _a, _b, s in to_cut}

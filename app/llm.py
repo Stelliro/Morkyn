@@ -12279,6 +12279,23 @@ def _coded_names_in_stored_case(text: str, code_map: dict[str, str]) -> str:
     return out
 
 
+def _person_on_record(name: str, code_map: dict[str, str]) -> bool:
+    """The name is a person's in the code map (a person's code: one to three capitals), in full or as one of its
+    words written with its capital: "Efa" for Efa Knight."""
+    want = str(name or "").strip()
+    if not want or " " in want and not want.replace(" ", "").isalpha():
+        return False
+    for code, full in (code_map or {}).items():
+        if not re.fullmatch(r"[A-Z]{1,3}", str(code or "")):
+            continue
+        full = str(full or "").strip()
+        if not full:
+            continue
+        if want.lower() == full.lower() or (" " not in want and len(want) >= 2 and want in full.split()):
+            return True
+    return False
+
+
 def _repair_entity_names_in_turn(result: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
     """Deterministic name/code repair on narration after model output."""
     if not isinstance(result, dict):
@@ -12297,6 +12314,8 @@ def _repair_entity_names_in_turn(result: dict[str, Any], context: dict[str, Any]
         ) & 0x7FFFFFFFFFFFFFFF
 
     code_map = _entity_code_name_map(context, result)
+    # The people on record before this turn (never the turn's own proposals, whose names are what is checked).
+    record_map = _entity_code_name_map(context)
     # Bad → good renames so we can rewrite prose (e.g. "System pings a local job" → "Ashwalker")
     rename_pairs: list[tuple[str, str]] = []
 
@@ -12344,6 +12363,12 @@ def _repair_entity_names_in_turn(result: dict[str, Any], context: dict[str, Any]
                     continue
             except Exception:
                 pass
+        if name and not is_plausible_person_name(name) and _person_on_record(name, record_map):
+            # A person's own name, or their given name, is a name whatever the pools hold: "Efa" (Efa Knight, a
+            # census smith; three letters and in no example pool) was read as a code, swapped for a drawn "Nesta"
+            # in the prose and "That's Nesta Knight to you" stood (census run 12, T1).
+            cleaned_npcs.append(npc)
+            continue
         if not name or not is_plausible_person_name(name):
             fallback = ""
             if code and code_map.get(code) and is_plausible_person_name(code_map[code]):

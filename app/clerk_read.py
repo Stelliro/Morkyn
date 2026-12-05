@@ -365,6 +365,21 @@ def noun_after(text: str, cset: dict[str, Any], people_here: list[dict[str, Any]
     return noun, max(1, count)
 
 
+# A venue's service, paid for and never filed as a thing (they are in _NOT_A_THING): "take the room", "buy a bed for
+# the night", "have a meal". Read only for a take or buy of one at a sum the clause states.
+_SERVICE_WORDS = frozenset({"room", "rooms", "bed", "beds", "night", "nights", "lodging", "lodgings", "stay", "meal",
+                            "meals", "bath", "passage", "ride", "drinks"})
+
+
+def service_after(text: str, people_here: list[dict[str, Any]] | None = None) -> str | None:
+    """The venue service a clause names right after its verb ("the room for two silver" -> "room"); else None."""
+    m = _NOUN_RE.match(re.sub(r"^\s*back\s+", " ", _strip_person(text, people_here), flags=re.I))
+    if not m:
+        return None
+    words = _norm(m.group("noun")).lower().split()
+    return words[-1] if words and words[-1] in _SERVICE_WORDS else None
+
+
 def thing_for(text: str, cset: dict[str, Any]) -> str | None:
     """The thing a sum is offered for: "five caps for the board" -> "board"."""
     m = _FOR_THING_RE.search(text)
@@ -1071,6 +1086,9 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
                     item = {"name": wanted, "code": None}
                 elif held:
                     item, by = held, held["by"]
+                elif clause_amounts and service_after(after, people_here):
+                    # "buy a room for the night for 2 silver": a service at a sum is a payment (census run 12, T14).
+                    act = "pay"
                 else:
                     continue
             elif act == "pay":
@@ -1118,9 +1136,16 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
                     by = "coin"
                 elif held and held["by"] == "code":
                     item, by = held, "code"
+                elif clause_amounts and service_after(after, people_here):
+                    # "I'll take the room for two silver." (census run 12, T14, after the keeper named two silver): a
+                    # venue's service taken at a sum is paid for, never a thing taken; the clause's sum goes to the
+                    # one the line is to (the venue's keeper, world._clerk_census_keeper_payee).
+                    act = "pay"
                 else:
                     continue  # "take it": nothing on record to take
-                if clause_amounts and re.search(r"\bfor\s+(?:" + _DETERMINER + r"\s+)?(?:\$|\w+\s+" + currency.coin_pattern(cset) + ")", after, re.I):
+                if act == "pay":
+                    pass
+                elif clause_amounts and re.search(r"\bfor\s+(?:" + _DETERMINER + r"\s+)?(?:\$|\w+\s+" + currency.coin_pattern(cset) + ")", after, re.I):
                     act = "buy"  # "take it for 4 gold": a purchase at that price
                 else:
                     amount = None

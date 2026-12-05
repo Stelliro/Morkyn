@@ -1356,6 +1356,14 @@ def _mend_locked_runs(
                               "sentence": source[g_a:g_b].strip()[:160], "where": "run"})
 
 
+# The bare tag between two quotes of one speaker: ' he says. ', ', she adds quietly, ', ' Ernest replies. '.
+_SAY_TAG_RE = re.compile(
+    r"\s*[,.]?\s*(?:[Hh]e|[Ss]he|(?!You\b|I\b)[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+(?:\w+ly\s+)?"
+    r"(?:says|said|replies|replied|adds|added|continues|continued|answers|answered|mutters|muttered|murmurs|murmured|"
+    r"explains|explained|admits|admitted|goes\s+on|went\s+on)(?:\s+\w+ly)?\s*[,.]?\s*"
+)
+
+
 def _mend_locked_in_speech(
     source: str,
     people: list[dict[str, Any]],
@@ -1428,7 +1436,8 @@ def _mend_locked_in_speech(
         return bool(_WORDS_OF["he"].search(chunk)) and bool(_WORDS_OF["she"].search(chunk))
 
     masked = _mask_speech(source)
-    for qa, qb in _quote_spans(source):
+    quotes = _quote_spans(source)
+    for qa, qb in quotes:
         inner = source[qa:qb]
         named = [p for p in people if p["re"].search(inner)]
         if len(named) != 1 or named[0] not in locked:
@@ -1437,7 +1446,12 @@ def _mend_locked_in_speech(
         line_a = source.rfind("\n", 0, qa) + 1
         line_b = source.find("\n", qb)
         line_b = len(source) if line_b < 0 else line_b
-        speaker_maybe = bool(person["re"].search(masked[line_a:line_b])) or bool(_SELF_NAMING_RE.search(inner))
+        # "I'm" / "my name" names the speaker only with the person's name after it: '"I'm not sure what I could
+        # tell you about Hild Slatehelm,"' is someone else on her (census run 12, T8).
+        names_alt = "|".join(re.escape(n) for n in sorted(person["names"], key=len, reverse=True))
+        self_named = any(re.match(r"\W*(?:is\s+)?(?:\w+\s+)?(?:" + names_alt + r")\b", inner[m.end():])
+                         for m in _SELF_NAMING_RE.finditer(inner))
+        speaker_maybe = bool(person["re"].search(masked[line_a:line_b])) or self_named
         target = person["key"]
         wrong = "she" if target == "he" else "he"
         # 1. Speech about the person.
@@ -1470,6 +1484,21 @@ def _mend_locked_in_speech(
                 if changed:
                     fixes.append({"name": person["name"], "pronouns": target, "changed": changed,
                                   "sentence": piece.strip()[:160], "where": "speech"})
+            # 1b. The same speaker's next quote, right after a bare speech tag: its first sentence, when it names
+            # nobody, is still about the person (census run 12, T8: '"... about Hild Slatehelm," he says. "I've seen
+            # him around, ..."' of Hild, she). One sentence only; anything less sure stays as written.
+            nxt = next(((a2, b2) for a2, b2 in quotes if a2 > qb), None)
+            if focus and nxt is not None and _SAY_TAG_RE.fullmatch(source[qb + 1:nxt[0] - 1]):
+                a2, b2 = nxt
+                first = re.split(r"(?<=[.!?…])[\"”’)]*\s+", source[a2:b2])[0]
+                a, b = a2, a2 + len(first)
+                if first.strip() and not any(p["re"].search(first) for p in people) \
+                        and not stranger(first, person) and not both_sets(first) \
+                        and _WORDS_OF[wrong].search(first) and not overlaps(a, b):
+                    changed = mend(a, b, person)
+                    if changed:
+                        fixes.append({"name": person["name"], "pronouns": target, "changed": changed,
+                                      "sentence": first.strip()[:160], "where": "speech_next"})
         # 2. The player addresses the person; the narration after the quote is about them.
         names_alt = "|".join(re.escape(n) for n in sorted(person["names"], key=len, reverse=True))
         if not (re.match(r"\s*(?:" + names_alt + r")\s*[,!]", inner)

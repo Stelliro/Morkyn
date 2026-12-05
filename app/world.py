@@ -36097,6 +36097,15 @@ def _encounter_active() -> bool:
         return False
 
 
+def _spend_after_prewait(conn, spent: int, prewaited: int, prewait_tick: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The turn's minutes, less a census wait already spent before the seating (census run 12, T12); the tick that
+    turned the weather, if either did."""
+    ticked = advance_world_time(conn, spent - prewaited) if spent > prewaited else None
+    if prewait_tick and not (ticked or {}).get("weather_announce"):
+        ticked = prewait_tick
+    return ticked
+
+
 def _rest_refused_in_fight(player_line: str) -> dict[str, Any] | None:
     """{"kind", "foes"} when the line rests while a fight is on, else None (full8 fighting T17).
 
@@ -36607,6 +36616,28 @@ def play_turn(
     from app import census as _census_switch
 
     census_on = _census_switch.enabled()
+    # A wait to a time ("until the tavern opens, then go in") is spent before the census seats anyone and before the
+    # walk's end is read (census run 12, T12): the clock moved after the packet was built, so the walk was planned to
+    # a closed door at 09:02 and the narrator was handed the street's people, while the town block (read later, at
+    # 11:00) said the player went inside; the story put the baker and the rag seller in the tavern. The minutes
+    # spent here are subtracted where the turn's time is spent below.
+    census_prewaited = 0
+    census_prewait_tick: dict[str, Any] | None = None
+    if census_on and input_kind == "player" and not str(player_input).startswith("__"):
+        try:
+            pre_line = _player_line(player_input)
+            if not _rest_refused_in_fight(pre_line):
+                with connect().closing() as c_wait:
+                    until = _wait_until_minutes(c_wait, pre_line)
+                    if until > 0:
+                        census_prewait_tick = advance_world_time(c_wait, until)
+                        census_prewaited = int(until)
+                if census_prewaited:
+                    turn_ledger.note("time", "waited_before_seating", minutes=census_prewaited, line=pre_line[:120],
+                                     why="the wait is spent before the place's people are read")
+                    context = get_state(include_hidden=True)
+        except Exception as exc:
+            turn_ledger.note("time", "prewait_failed", error=f"{type(exc).__name__}: {exc}"[:200])
     if census_on and input_kind in _CENSUS_SEAT_KINDS:
         try:
             from app import census_play
@@ -36908,13 +36939,14 @@ def play_turn(
                 # clock stayed at noon through a wait, a row out and a dive, and
                 # the prose's evening was rewritten to morning (8B run 145,
                 # T17-T22). The clock decides the hour; the prose is told it.
-                until = 0 if rest_refused else _wait_until_minutes(c_time, player_line)
+                until = 0 if (rest_refused or census_prewaited) else _wait_until_minutes(c_time, player_line)
                 if until > spent:
                     turn_ledger.note("time", "waited_until", minutes=until, line=player_line[:120])
                     spent = until
+            spent = max(spent, census_prewaited)  # a census wait was spent before the seating
             if spent > 0:
                 with connect().closing() as c_time:
-                    ticked = advance_world_time(c_time, spent)
+                    ticked = _spend_after_prewait(c_time, spent, census_prewaited, census_prewait_tick)
                     # The weather can turn in these minutes; the packet was
                     # built before them and showed the old sky, so the prose
                     # had sunlight under a storm the journal announced (7B run
