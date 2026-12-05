@@ -137,6 +137,43 @@ class NameRepair(unittest.TestCase):
         self.assertEqual(shipped, text)
         self.assertEqual(repairs, [])
 
+    def test_word_class_a_greeting_said_is_no_address(self):
+        """census5 T1 (trace 000002): '"Hail," she says as you draw near, wiping sweat from her brow with the
+        back of her gauntleted hand.' had "Hail" (a registry name) asked about and filled with the smith's own
+        name, so she greeted the player by saying her name."""
+        from app import name_repair
+
+        keeper = self.people[0]
+        text = (f"You approach {keeper['name']} [[{keeper['code']}]], a smith standing over her forge. "
+                "\"Hail,\" she says as you draw near, wiping sweat from her brow with the back of her gauntleted hand.")
+        self.assertIn("hail", name_repair.registry_words(), "the case is a greeting a registry also holds as a name")
+        shipped, repairs, _notes = self._repair(text, player_input="I walk up to the smith and say good morning. "
+                                                                   "What's your name?")
+        self.assertNotIn("Hail", self._asked_names())
+        self.assertEqual(shipped, text)
+        self.assertEqual(repairs, [])
+        # A greeting word is a plain word on a comma alone, in a longer quote too.
+        text = ("The room is warm and the fire is high. \"Grace, the bread is fresh today,\" "
+                f"{keeper['name'].split()[0]} says.")
+        shipped, _repairs, _notes = self._repair(text)
+        self.assertNotIn("Grace", self._asked_names())
+        self.assertEqual(shipped, text)
+
+    def test_speaker_class_the_one_speaking_is_never_filled_into_their_own_quote(self):
+        """census5 T1: the fill put the speaker's own name into her quote as an address. When the pick is the
+        one the sentence says is speaking, the sentence is left as written and noted."""
+        keeper = self.people[0]
+        given = keeper["name"].split()[0]
+        stranger = _unused_names(1)[0]
+        self.reply = "1"
+        text = ("The room is warm and the fire is high. "
+                f"\"{stranger}, fetch another cask from the cellar,\" {given} says, wiping the counter.")
+        shipped, repairs, notes = self._repair(text)
+        self.assertEqual(self._asked_names(), [stranger])
+        self.assertEqual(shipped, text)
+        self.assertEqual([r.get("done") for r in repairs], ["left_speaker_own_name"])
+        self.assertTrue(any(n[:2] == ("name_repair", "left_speaker_own_name") for n in notes), notes)
+
     def test_word_class_a_trade_family_name_next_to_a_given_name_is_a_name(self):
         """The same trade word with a given name before it is a person ("Jory Porter"), asked as one name."""
         bad = _unused_names(1)[0]

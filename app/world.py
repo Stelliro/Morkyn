@@ -16395,6 +16395,25 @@ def _upsert_location(
                     }
                 )
             return resolved_parent
+        if resolved_parent:
+            # Where the census made the people (AI_RPG_CENSUS=on): a new name for a venue
+            # this town already has ("Twice-Blessed Spindle Smithy" for its "... Ironworks",
+            # "The Red Thimble" for "Red Thimble Inn") is that venue, its wording kept as an
+            # alias (census run 5, H1: each made a second row on a second plot).
+            from app import census as _census_on
+
+            if _census_on.enabled():
+                try:
+                    from app import census_play
+
+                    same = census_play.same_venue(conn, name, resolved_kind, int(resolved_parent))
+                    if same is not None:
+                        census_play.keep_place_alias(conn, name, int(same["id"]))
+                        turn_ledger.note("place", "venue_same_words", name=name, known=str(same["name"] or ""),
+                                         kind=resolved_kind)
+                        return int(same["id"])
+                except Exception as exc:
+                    turn_ledger.note("census", "venue_same_failed", name=name, error=f"{type(exc).__name__}: {exc}"[:160])
 
     cursor = conn.execute(
         "INSERT INTO locations (code, name, summary, visit_count) VALUES (?, ?, ?, 0)",

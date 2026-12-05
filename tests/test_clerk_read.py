@@ -160,6 +160,29 @@ class TheAsk(unittest.TestCase):
         self.assertEqual(out[0]["evidence"], "I give Rosa the circuit board.")
         self.assertEqual(report["asks"][0]["phase"], "clerk_give")
 
+    def test_the_ask_never_names_a_seller_the_line_does_not_name(self):
+        """Census run 5, T5 (the bakery, talking to the baker Amabilia Draper): "I buy a bread roll for 2
+        copper." was asked as "buy a bread roll from Amabilia Draper"; the 8B said no (the line names
+        nobody), the buy was dropped and the purse never moved. The seller is the engine's pick (the one
+        addressed); the ask is about the line's own act. A seller the line names is still asked about."""
+        from app import clerk_read, currency
+
+        cset = currency.CURRENCY_SETS["coin_medieval"]
+        people = [{"code": "A", "name": "Amabilia Draper"}, {"code": "D", "name": "Austin Truelove"}]
+        ask = Scripted("Yes")
+        report: dict = {"asks": []}
+        out = clerk_read.requests_from_line("I buy a bread roll for 2 copper.", inventory_rows=[], people_here=people,
+                                            purse_units=120000, cset=cset, ask=ask, report=report, addressed="A")
+        self.assertEqual(ask.prompts, ["Read this.\n\nI buy a bread roll for 2 copper.\n\n"
+                                       "Does the player buy a bread roll in this line? Answer yes or no."])
+        self.assertEqual([(r["act"], r["item"]["name"], r["other"], r["amount"]) for r in out],
+                         [("buy", "bread roll", "A", 2)])
+        ask = Scripted("Yes")
+        clerk_read.requests_from_line("I buy a bread roll from Amabilia for 2 copper.", inventory_rows=[],
+                                      people_here=people, purse_units=120000, cset=cset, ask=ask,
+                                      report={"asks": []}, addressed="A")
+        self.assertIn("from Amabilia Draper", ask.prompts[0])
+
     def test_no_drops_the_candidate(self):
         out, report = _read("I give Rosa the circuit board.", Scripted("No."))
         self.assertEqual(out, [])

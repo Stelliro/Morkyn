@@ -1432,12 +1432,32 @@ def _sex_fits(person: dict[str, Any], sex: str) -> bool:
     return not sex or not str(person.get("sex") or "") or str(person["sex"]) == sex
 
 
+# Words that say someone works somewhere, not at what (a census person's role is "keeper" or
+# "staff"): shared alone they match only a figure named by them alone ("the keeper"). Census run 5,
+# H3: a "familiar keeper" was bound to the smith because her role is "keeper".
+GENERIC_WORK_WORDS = frozenset("keeper staff household owner proprietor worker hand master mistress".split())
+# Head nouns that name someone by their place in a venue (H3): they belong to the venue the prose puts them at.
+VENUE_ROLE_HEADS = frozenset("""
+keeper innkeeper innkeep barkeep barkeeper bartender barmaid barman tapster server waiter waitress host hostess
+landlady landlord shopkeeper shopkeep storekeeper proprietor owner potboy alewife
+""".split())
+
+
+def shares_work(mine: Iterable[str], words: Iterable[str]) -> bool:
+    """A census person's own words (trade, role) and a figure's trade words name the same work."""
+    words = set(words)
+    shared = set(mine) & words
+    if not shared:
+        return False
+    return bool(shared - GENERIC_WORK_WORDS) or not (words - GENERIC_WORK_WORDS)
+
+
 def _trade_fits(person: dict[str, Any], words: list[str], role_kinds: set[str], workplace_kind: str,
                 family: bool = True) -> bool:
     if not words:
         return False
     mine = set(_words(person.get("trade") or "")) | set(_words(person.get("role") or ""))
-    if mine & set(words):
+    if shares_work(mine, words):
         return True
     if workplace_kind and workplace_kind in role_kinds:
         return True
@@ -1915,8 +1935,14 @@ def bind_figure(conn, location_id: int, *, role: str = "", kind: str = "", sex: 
     # cook", in the bakery, was bound to a tavern keeper down the street).
     venue = _venue_here(conn, spot, tile, plot)
     at_counter = bool(_COUNTER_RE.search(fig["cue"]))
-    if venue and not coming_in and (venue["inside"] or at_counter) and (
-            at_counter or (venue["inside"] and _GREETS_RE.search(fig["cue"]))
+    # A figure named by a venue role (keeper, innkeeper, barmaid, server, host ...) of this
+    # venue's work, at its door or inside, is its keeper or staff (census run 5, H3: "Nell",
+    # "familiar keeper", at the inn's door; a "keeper" of other work is not this venue's).
+    venue_role = bool(venue) and fig["head"] in VENUE_ROLE_HEADS and (
+        bool(fig["fams"] & venue["fams"])
+        or (not fig["fams"] and (set(words) - VENUE_ROLE_HEADS - GENERIC_WORK_WORDS) <= venue["words"]))
+    if venue and not coming_in and (venue["inside"] or at_counter or venue_role) and (
+            at_counter or venue_role or (venue["inside"] and _GREETS_RE.search(fig["cue"]))
             or fig["fams"] & venue["fams"] or set(words) & venue["words"]):
         staff = _venue_staff(conn, handed, plot, minute)
         got = first(staff, "v") or first(staff, "v", age=False)
@@ -2052,6 +2078,12 @@ def _by_scene_and_trade(handed: list[dict[str, Any]], fig: dict[str, Any], scene
     selling from the cart" and "Sabine ... greets a customer ... from her cart");
     with ``family`` (after rung b's same trade word), the same kind of work
     (TRADE_FAMILIES, the figure's words and the line's) 1. Ties go to the order handed.
+
+    A person whose own work is of another family than the figure's (a smith for a
+    barmaid), with no trade word or workplace kind of theirs in the figure's words, is
+    taken only when the scene points at them strongly: two shared scene words, a score of
+    4 or more (census run 5, H3). A role word alone ("keeper") is no shared trade word
+    unless the figure is named by it alone (``shares_work``).
     """
     words = fig["words"]
     pointer = {w for w in fig["pointer"] if not trade_families([w])}
@@ -2061,9 +2093,15 @@ def _by_scene_and_trade(handed: list[dict[str, Any]], fig: dict[str, Any], scene
             continue
         mine = set(_words(p.get("trade") or "")) | set(_words(p.get("role") or ""))
         wk = workplace_kind(p)
-        strict = 2 * bool(mine & set(words)) + bool(wk and wk in role_kinds) \
-            + 2 * len(pointer & scene.get(str(p["id"]), set()))
-        score = strict + (bool(fig["fams"] & _person_families(p)) if family else 0)
+        trade_hit = shares_work(mine, words)
+        kind_hit = bool(wk and wk in role_kinds)
+        pointed = len(pointer & scene.get(str(p["id"]), set()))
+        own_fams = _person_families(p)
+        if fig["fams"] and own_fams and not (fig["fams"] & own_fams) and not trade_hit and not kind_hit \
+                and pointed < 2:
+            continue
+        strict = 2 * trade_hit + kind_hit + 2 * pointed
+        score = strict + (bool(fig["fams"] & own_fams) if family else 0)
         if score and (best is None or score > best[0]):
             best = (score, i, p)
     if best is None:
@@ -2181,19 +2219,151 @@ def venue_keeper(conn, venue_id: int) -> int | None:
     return npc_id
 
 
+# Words of a venue's name that say what kind of building it is, not which one (census run 5,
+# H1): "Twice-Blessed Spindle Ironworks" and "Twice-Blessed Spindle Smithy" are one smithy.
+_NAME_FILLER = frozenset("the a an of and at on in ye".split())
+_KIND_NAME_EXTRA = frozenset("house hall".split())
+
+
+def _kind_name_words() -> frozenset[str]:
+    from app import venues
+
+    out: set[str] = set(_KIND_NAME_EXTRA)
+    for kind, words in venues._KIND_WORDS.items():
+        out |= set(kind.split("_"))
+        out |= {w for w in words if " " not in w}
+    return frozenset(w.replace("'", "") for w in out)
+
+
+def _town_words(conn, parent_id: int) -> set[str]:
+    """The words of the town's own name(s): its row's name and the map's name for the player's city."""
+    from app import town_moves as tm
+
+    names: list[str] = []
+    row = conn.execute("SELECT name FROM locations WHERE id = ?", (int(parent_id or 0),)).fetchone()
+    if row is not None:
+        names.append(str(row[0] or ""))
+    try:
+        pos = tm.get_position(conn) or {}
+        chart = tm.world_chart(conn)
+        city = tm.city_by_id(chart, str(pos.get("city_id") or "")) if chart is not None else None
+        if city:
+            names.append(str(city.get("name") or ""))
+    except Exception:
+        pass
+    out: set[str] = set()
+    for name in names:
+        out |= set(_name_tokens(name))
+    return out
+
+
+def _name_tokens(name: str) -> list[str]:
+    from app import venues
+
+    text = venues._fold(str(name or "")).lower().replace("’", "'")
+    out = []
+    for tok in re.findall(r"[a-z0-9]+(?:['-][a-z0-9]+)*", text):
+        tok = re.sub(r"'s$|s'$", "", tok).replace("'", "")
+        if tok:
+            out.append(tok)
+    return out
+
+
+def venue_name_words(name: str, town_words: Iterable[str] = ()) -> frozenset[str]:
+    """A venue name's distinctive words: no article, no word of the town's name, no kind word
+    (inn, tavern, smithy, ironworks, forge, bakery, shop, house and their family). "Red Thimble Inn",
+    "The Red Thimble" and "Red Thimble Tavern" are all {red, thimble}; "Thornhallow Ironworks" in
+    Thornhallow is no words at all, and a name with no words of its own matches nothing."""
+    drop = _NAME_FILLER | _kind_name_words() | set(town_words)
+    return frozenset(t for t in _name_tokens(name) if t not in drop)
+
+
+def _grid_name_of(conn, plot_ref: str) -> str:
+    from app import town_moves as tm
+
+    if not plot_ref:
+        return ""
+    try:
+        chart = tm.world_chart(conn)
+        found = tm.locate_plot(conn, chart, str(plot_ref)) if chart is not None else None
+    except Exception:
+        found = None
+    return str(found[3].get("name") or "").strip() if found else ""
+
+
+def same_venue(conn, name: str, kind: str, parent_id: int) -> Any:
+    """The venue row already filed in this town that a new venue name means, else None (census run 5, H1).
+
+    The story named one smithy "Twice-Blessed Spindle Ironworks" and four turns later "Twice-Blessed
+    Spindle Smithy", and one inn "Red Thimble Inn" then "The Red Thimble": each new wording made a
+    second row on a second plot. A venue under the same town whose kind is of the same family, and
+    one of whose names (its row's name, the town grid's name of its plot, a place alias of it) has
+    the same distinctive words (``venue_name_words``), is that venue. Exactly one such row, else
+    None (two would be a guess). The caller keeps the new wording as an alias.
+    """
+    from app import venues
+
+    town = _town_words(conn, parent_id)
+    words = venue_name_words(name, town)
+    if not words:
+        return None
+    hits = []
+    for row in conn.execute("SELECT * FROM locations WHERE parent_id = ? AND COALESCE(kind, '') != '' ORDER BY id",
+                            (int(parent_id),)).fetchall():
+        own = str(row["kind"] or "")
+        if kind and not venues.same_kind_family(own, kind):
+            continue
+        names = [str(row["name"] or ""), _grid_name_of(conn, str(row["plot_id"] or ""))]
+        try:
+            names += [str(r[0] or "") for r in conn.execute(
+                "SELECT alias FROM aliases WHERE entity_type = 'location' AND entity_code = ?", (str(row["code"] or ""),))]
+        except Exception:
+            pass
+        if any(n and venue_name_words(n, town) == words for n in names):
+            hits.append(row)
+    return hits[0] if len(hits) == 1 else None
+
+
+def keep_place_alias(conn, alias: str, location_id: int) -> bool:
+    """File ``alias`` as another name of the place (the aliases table the place lookup reads), unless it is
+    already a place's own name or another place's alias."""
+    alias = str(alias or "").strip()
+    row = conn.execute("SELECT code, name FROM locations WHERE id = ?", (int(location_id),)).fetchone()
+    if not alias or row is None or not str(row["code"] or ""):
+        return False
+    if conn.execute("SELECT 1 FROM locations WHERE name = ? COLLATE NOCASE", (alias,)).fetchone():
+        return False
+    try:
+        cur = conn.execute("INSERT OR IGNORE INTO aliases (alias, entity_type, entity_code) VALUES (?, 'location', ?)",
+                           (alias, str(row["code"])))
+        return bool(cur.rowcount)
+    except Exception:
+        return False
+
+
 def plot_for_new_venue(conn, venue_id: int) -> str:
     """A venue the story names in the town the player stands in takes a real plot of its kind. Returns the plot ref.
 
     The model may name places; the town grid has the buildings. A new venue row
     with no plot (world._upsert_location: LOC_NEW, a building named in passing,
-    a requested shop) under the settlement row of the player's town takes the
-    nearest plot of its kind in the player's cell that is no place yet and that
-    no other person claims, a plot whose name the player has not read first. The
-    story's name stays the row's name. Its keeper and staff are then the census
-    people of that plot. No plot of that
-    kind in the cell: noted, and the row stays as it is (today's rules).
+    a requested shop) under the settlement row of the player's town takes a plot
+    in the player's cell that is no place yet and that no other person claims:
+
+    1. a plot of the same kind family whose grid name has the row's distinctive
+       words (``venue_name_words``): "Red Thimble Inn" is the grid's "Red Thimble
+       Tavern" (census run 5, H1: it took "The Copper Ladle" instead, and "The Red
+       Thimble" then took "The Ox and Mermaid"). The row takes the plot's kind
+       (a tavern keeps a tavern's hours);
+    2. else the nearest plot of its kind, a plot whose name the player has not
+       read first.
+
+    The story's name stays the row's name (its display name); the plot's grid name
+    is kept as an alias of the row, so both find it, and a later name of the same
+    kind with the same words as either is this row (``same_venue``). Its keeper and
+    staff are then the census people of that plot. No plot of that kind in the
+    cell: noted, and the row stays as it is (today's rules).
     """
-    from app import census
+    from app import census, venues
     from app import town_grid as tg
     from app import town_moves as tm
 
@@ -2225,26 +2395,49 @@ def plot_for_new_venue(conn, venue_id: int) -> str:
     know = tm._Knowledge(conn, chart, town, realized=realized.keys())
     side = int(town["side"])
     dist = tm._road_dist(town, tm._pos_index(pos, side))
+    town_words = _town_words(conn, int(settle))
+    words = venue_name_words(str(row["name"] or ""), town_words)
     best = None
+    named = None
     for plot in town["plots"]:
         ref = str(plot.get("id") or "")
-        if not tm._kind_matches(plot, kind) or ref in realized or ref in claimed:
+        if ref in realized or ref in claimed:
             continue
-        key = (1 if know.name_known(plot) else 0, tm._plot_score(pos, cx, cy, plot, dist, side))
+        score = tm._plot_score(pos, cx, cy, plot, dist, side)
+        if words and plot.get("k") in tm._DOOR_KINDS and venues.same_kind_family(str(plot.get("vk") or ""), kind) \
+                and venue_name_words(str(plot.get("name") or ""), town_words) == words:
+            if named is None or score < named[0]:
+                named = (score, plot)
+        if not tm._kind_matches(plot, kind):
+            continue
+        key = (1 if know.name_known(plot) else 0, score)
         if best is None or key < best[0]:
             best = (key, plot)
-    if best is None:
+    rule = "nearest"
+    if named is not None:
+        plot, rule = named[1], "grid_name"
+    elif best is not None:
+        plot = best[1]
+    else:
         turn_ledger.note("census", "venue_unplotted", venue=int(venue_id), name=str(row["name"] or "")[:80], kind=kind,
                          why="no free plot of that kind in this part of town")
         return ""
-    plot = best[1]
     ref = str(plot["id"])
     conn.execute("UPDATE locations SET plot_id = ?, city_id = ? WHERE id = ?", (ref, city_id, int(venue_id)))
-    # The grid's own name needs no alias: the town planner finds a realized plot by
-    # its grid name and by its row's name alike (town_moves._plot_named).
+    vk = str(plot.get("vk") or "")
+    if vk and vk != kind:
+        # "Red Thimble Inn" on the grid's tavern is a tavern, with a tavern's hours.
+        from app import world as W
+
+        W.stamp_venue_fields(conn, int(venue_id), parent_id=int(settle), kind=vk)
     grid_name = str(plot.get("name") or "").strip()
+    # The grid's own name stays a name of this place (the town planner also finds a
+    # realized plot by its grid name, town_moves._plot_named).
+    if grid_name and grid_name.lower() != str(row["name"] or "").strip().lower():
+        keep_place_alias(conn, grid_name, int(venue_id))
     turn_ledger.note("census", "venue_plotted", venue=int(venue_id), name=str(row["name"] or "")[:80], kind=kind,
-                     plot=ref, grid_name=grid_name[:80], name_known=bool(best[0][0]))
+                     plot=ref, grid_name=grid_name[:80], rule=rule, plot_kind=vk,
+                     name_known=bool(know.name_known(plot)))
     return ref
 
 

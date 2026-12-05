@@ -51,7 +51,7 @@ builds a bare pay. A retraction ("no wait", "scratch that") cancels the clause b
 Stage 7 (clerk-stage2 F-G2, F-P, F-R): a person the line describes rather than names ("the man in the
 doorway" bound to the unnamed row ``Man 1`` by its kind word) is asked about in the line's own words
 ("buy a cigarette from the man in the doorway"), never by the row's name; the shown line is left as it
-is. "take out / pull out / draw <held thing>" is a ``use`` of it, not a take. "seven more caps" is the
+is. A person the line never names at all (the engine's pick: the one addressed) is not in the ask ("buy a bread roll", census run 5 T5: "from Amabilia Draper" made the 8B say no). "take out / pull out / draw <held thing>" is a ``use`` of it, not a take. "seven more caps" is the
 plain sum (app.currency reads the filler word).
 
 Stage 4: an open offer at the player's place is answered first (trade.answer_from_line over the
@@ -1090,6 +1090,11 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
                 other = other_in("them", people_here, earlier=text[:start + m.start()], addressed=addressed)
                 if other is not None and other.get("kind") == "place":
                     other = None
+            # Nobody named in the whole line: the engine chose the other side (the one addressed), so the ask
+            # does not name them (census run 5, T5: "I buy a bread roll for 2 copper" was asked as "buy a bread
+            # roll from Amabilia Draper" and the 8B said no, the line never naming her).
+            unsaid = other is not None and other.get("kind") == "npc" and not _named_person(text.lower(), [other]) \
+                and not _NPC_CODE_RE.search(text)
             if other is not None and other.get("by") == "code":
                 by = "code"
             other_words = None
@@ -1098,6 +1103,8 @@ def candidates(line: str, *, inventory_rows: list[dict[str, Any]], people_here: 
                 # ask uses the line's own words for them (stage 7, F-G2).
                 other_words = described_person(clause, str(other["matched_word"]), cset)
             form = _form(act, item, qty, other, amount, by, clause, other_words)
+            if unsaid:
+                form["other_unsaid"] = True
             if act in _SELF_ACTS and held and item and _OWN_LEAD_RE.fullmatch(before):
                 # The clause is the player's own verb on a held thing ("I drink the cup of water", "... and use it
                 # up"): an act by grammar, no ask (the attack line's pattern; staged-full7 2026-11-23, items T6: the
@@ -1168,7 +1175,7 @@ def _holder_of(wanted: str, people_here: list[dict[str, Any]], npc_holdings: dic
 def act_phrase(form: dict[str, Any], cset: dict[str, Any]) -> str:
     """The plain words of the ask: "hand the circuit board to Rosa", "pay Bisi 20 caps", "take the valve"."""
     item = (form.get("item") or {}).get("name") or ""
-    other = form.get("other_words") or form.get("other_name") or ""
+    other = "" if form.get("other_unsaid") else (form.get("other_words") or form.get("other_name") or "")
     act = form.get("act")
     amount = form.get("amount")
     coins = currency.format_amount(int(amount), cset) if amount else ""

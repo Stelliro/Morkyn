@@ -50,10 +50,19 @@ census tile (elsewhere today's rules stand):
 2. **One small ask per sentence** (the interpreter's style, temperature 0):
    the sentence, the people here as a numbered list (name, trade, he or she),
    the fault said plainly, one question; the answer is a number, 0 for none.
+   **An utterance is no address** (census run 5, H2): a word that is a whole
+   quote its speaker says ('"Hail," she says') has no comma of address, and a
+   greeting or interjection (``_UTTERANCES``: hail, ho, grace, mercy and the
+   like, the ones a registry also holds as names) is a plain word that a comma
+   after it never makes a name.
 3. **The engine fills it in**: only the name's own words in that sentence
    become the picked person's name with their code ("Hal Brenner [[A]]"); a
    possessive keeps its "'s"; a second mention in the same sentence gets the
-   given name. Nothing else in the turn changes.
+   given name. Nothing else in the turn changes. A pick who is the one speaking
+   the quote the name stands in (the sentence's "she says" / "says Efa", outside
+   the quotes) is never filled into their own speech as an address: the
+   sentence is left and noted ``left_speaker_own_name``; a self-introduction
+   ("I'm X") is still theirs.
 4. **Answer 0, a number not listed, or no usable reply**: the sentence is cut
    (the interpreter's cut with its floor; the scene's first sentence and the
    player's own words are never cut; below the floor the prose stands) and
@@ -218,6 +227,19 @@ _FRAME_BEFORE_RE = re.compile(
     r"\b(?:says|said|asks|asked|replies|replied|adds|added|answers|answered|mutters|whispers))[ \t]+$",
     re.I,
 )
+# Greetings and interjections, said rather than addressed (census run 5, H2: '"Hail," she says' had
+# "Hail", a registry name, filled with the speaker's own name). Those a registry also holds as a name
+# (hail, ho, grace, mercy, faith, peace ...) are plain words here: a comma after one is no address.
+_UTTERANCES = frozenset("""
+hail ho oi oy ahoy hallo halloo hark halt alas hush lo behold fie bah pah pshaw tush zounds huzzah hurrah
+whoa yo hey hello hullo well aye nay morning mornin evening evenin welcome greetings farewell peace mercy
+grace faith blessings bless gods heavens enough quiet steady easy careful cheers thanks
+""".split())
+# The quote just closed is said by its speaker: '"Hail," she says', '"Hail!" calls Efa'.
+_SAID_AFTER_RE = re.compile(r"^[,.!?…]*[\"”]\s+(?:[A-Za-z][\w’'-]*\s+){0,3}?(?:" + "|".join(sorted(_VERBS)) + r")\b")
+_SPEAKER_RE = re.compile(
+    r"(?:\b(?P<pro>he|she)\b|(?P<name>\b[A-Z][\w’'-]+(?:\s+[A-Z][\w’'-]+)?))\s+(?:\w+ly\s+)?(?:" + "|".join(sorted(_VERBS))
+    + r")\b|\b(?:" + "|".join(sorted(_VERBS)) + r")\s+(?:(?P<pro2>he|she)\b|(?P<name2>[A-Z][\w’'-]+(?:\s+[A-Z][\w’'-]+)?))")
 _PLAYER_RUN = 5  # words in a row of the player's line that make a sentence theirs
 _EARLIER_LINES = 30  # the player's earlier lines whose capitalised words are theirs
 _FINITE = frozenset("is was has had does did".split())
@@ -485,7 +507,7 @@ class Lookup:
             return "trade"
         if w in self.place_words:
             return "place"
-        if w in _COMMON and w not in self.proposed:
+        if (w in _COMMON or w in _UTTERANCES) and w not in self.proposed:
             return "common"
         return "strong"
 
@@ -564,6 +586,48 @@ def _possessive_place(text: str, end: int, run_tokens: list[str]) -> bool:
     return word[0].isupper() or word.lower() in _SHOP_NOUNS or word.lower() in _NOTHING_OWNED
 
 
+def _is_utterance(text: str, start: int, end: int) -> bool:
+    """The run is a whole quote its speaker says ('"Hail," she says', '"Garrick!" calls Efa'): an utterance."""
+    if not re.search(r"[\"“]$", text[max(0, start - 1):start]):
+        return False
+    return bool(_SAID_AFTER_RE.match(text[end:end + 60]))
+
+
+def _in_quote(text: str, unit_start: int, at: int) -> bool:
+    before = text[unit_start:at]
+    return before.count('"') % 2 == 1 or before.count("“") > before.count("”")
+
+
+def _speaker(sentence: str) -> dict[str, str] | None:
+    """Who the sentence says is speaking, read outside its quotes: {"name": ...} or {"pronoun": "he" | "she"}."""
+    bare = re.sub(r"\"[^\"]*\"|“[^”]*”", " ", sentence)
+    m = _SPEAKER_RE.search(bare)
+    if not m:
+        return None
+    pro = (m.group("pro") or m.group("pro2") or "").lower()
+    if pro:
+        return {"pronoun": pro}
+    name = m.group("name") or m.group("name2") or ""
+    return {"name": name} if name and name.lower() not in _HARD else None
+
+
+def speaks_own_name(sentence: str, fault: dict[str, Any], person: dict[str, Any], text: str, unit_start: int) -> bool:
+    """The picked person is the one speaking the quote the name stands in: a fill would have them call
+    themselves by name (census run 5, H2). A self-introduction ("I'm X") is theirs to say."""
+    if fault.get("frame") or not _in_quote(text, unit_start, int(fault["start"])):
+        return False
+    who = _speaker(sentence)
+    if not who:
+        return False
+    if "pronoun" in who:
+        return who["pronoun"] == _pronoun_word(person)
+    return bool(_words_of(who["name"]) & _words_of(person.get("name") or ""))
+
+
+def _pronoun_word(person: dict[str, Any]) -> str:
+    return str(person.get("pronoun") or "").strip().lower()
+
+
 def _sure(look: Lookup, kinds: list[str], tokens: list[str], ev: dict[str, bool], text: str, end: int) -> bool:
     """Strong enough to cut a sentence for (module doc, 4): a cut removes story, so a bare capital at a
     sentence's start or a plain English word is not enough.
@@ -633,6 +697,11 @@ def find_faults(text: str, units: list[tuple[int, int, str]], look: Lookup) -> l
             kinds =[look.kind(t) if look.is_name_word(t) else "strong" for t in run_tokens]
             opens = _opens_sentence(text, start, u_start)
             ev = _evidence(text, start, end, run_tokens, opens)
+            if ev["address"] and (_is_utterance(text, start, end) or (
+                    len(run_tokens) == 1 and _base(run_tokens[0]).lower() in _UTTERANCES)):
+                # '"Hail," she says': the whole quote is what is said, not a name called (H2);
+                # a greeting word is never a name on a comma alone.
+                ev["address"] = False
             if not _is_name_run(look, kinds, run_tokens, ev):
                 continue
             # A place said by its owner's name: "Cropper's" for the bakery, "the hills of Greywold".
@@ -645,7 +714,7 @@ def find_faults(text: str, units: list[tuple[int, int, str]], look: Lookup) -> l
                 continue
             bare = _POSSESSIVE_RE.sub("", run)
             fault = {"unit": index, "start": start, "end": start + len(bare), "name": bare,
-                     "sure": _sure(look, kinds, run_tokens, ev, text, end)}
+                     "sure": _sure(look, kinds, run_tokens, ev, text, end), "frame": ev["frame"]}
             if fault["sure"]:
                 out.append(fault)
                 found = True
@@ -1018,7 +1087,12 @@ def repair_turn(result: dict[str, Any], player_input: str, prompt_context: dict[
                   "seconds": round(time.time() - started, 3)}
         if error:
             record["error"] = error
-        if picked:
+        if picked and speaks_own_name(sentence, fault, handed[picked - 1], text, u_start):
+            # The one speaking would say their own name as an address: the pick is the speaker,
+            # not the one named. Left as written and noted (census run 5, H2).
+            person = handed[picked - 1]
+            record.update(done="left_speaker_own_name", person=person["name"], code=person["code"])
+        elif picked:
             person = handed[picked - 1]
             record.update(done="filled", person=person["name"], code=person["code"])
             fills.append((fault, person))

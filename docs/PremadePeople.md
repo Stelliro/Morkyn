@@ -322,3 +322,35 @@ switch):
   plot and street names, day_plan's tiles); the setup's start row becomes the town's settlement row. The map's
   record and everything seeded stay as they were (the town grid still draws its names from the map's name).
   Not done for Start's stand-in name, a name another town has, or one that reads as a building or street.
+
+### 7.4 One venue, many wordings (2026-12-05, census run 5)
+
+Census run 5's first 25 turns (tests/test_census_start.py, tests/test_census_bind.py, tests/test_name_repair.py,
+behind the same switch):
+
+- **A venue named again in other words is the same venue.** The story filed "Twice-Blessed Spindle Ironworks"
+  (on its own grid plot) and later "Twice-Blessed Spindle Smithy" (a second row on the plot "Thornhallow
+  Ironworks"); "Red Thimble Inn" on "The Copper Ladle" and "The Red Thimble" on "The Ox and Mermaid", while
+  the grid's own "Red Thimble Tavern" had no row. A venue name's distinctive words are its words less
+  articles, the town's name and kind words (inn, tavern, smithy, ironworks, forge, bakery, shop, house and
+  the rest of the venue kind words). A new venue name in the town (world._upsert_location) whose distinctive
+  words are those of a venue row of the same kind family there, by its row name, its plot's grid name or an
+  alias, is that row (`census_play.same_venue`; note `place/venue_same_words`); the new wording is kept as a
+  place alias (the `aliases` table the place lookup reads). A name with no words of its own matches nothing.
+- **The rule for an invented name and its plot.** A new venue takes, first, a free plot of the same kind
+  family whose grid name has its distinctive words ("Red Thimble Inn" is the grid's "Red Thimble Tavern",
+  and takes the tavern's kind and hours); else, as before, the nearest free plot of its kind whose name the
+  player has not read. The story's name is the row's display name; the plot's grid name is kept as an
+  alias of the row, so both find it, and a later invented name with the same words as either is this row.
+  Nothing else about what the narrator was handed or where the player is walking picks the plot: a
+  different name at a door is taken as a different building. An old save's duplicate rows stay as they are.
+- **A role word is no trade.** A census person's role ("keeper", "staff") counts as a shared trade word only
+  for a figure named by it alone ("the keeper"): a "familiar keeper" is not the smith whose role is keeper.
+  A figure named by a venue role (keeper, innkeeper, barmaid, server, host, landlady, shopkeeper ...) of the
+  venue's own work, at its door as inside, is its keeper or staff (rung v). Rung a takes a handed person
+  whose own work is of another family than the figure's (a smith for a barmaid), with no trade word or
+  workplace kind of theirs in the figure's words, only when two scene words point at them (score 4).
+- **An utterance is no address.** '"Hail," she says' is a quote said, not a name called: a word that is a
+  whole quote its speaker says, or a greeting or interjection a registry also holds as a name (hail, ho,
+  grace, mercy ...), is never a name on a comma alone. A name repair never fills in the person the sentence
+  says is speaking the quote as an address to themselves (`name_repair/left_speaker_own_name`).

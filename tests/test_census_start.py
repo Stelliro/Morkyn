@@ -386,6 +386,56 @@ class StartWithAMap(unittest.TestCase):
         self.assertEqual(int(here["id"]), int(row["id"]))
         self.assertEqual(_position()["inside"], row["plot_id"])
 
+    def test_a_venue_named_again_in_other_words_is_the_same_venue_on_its_grid_plot(self):
+        """Census run 5 (same map): T12 filed "Twice-Blessed Spindle Ironworks" (its grid plot) and T16 "Twice-Blessed
+        Spindle Smithy" made a second smithy on the plot "Thornhallow Ironworks"; T22 filed "Red Thimble Inn" on "The
+        Copper Ladle" and T24 "The Red Thimble" on "The Ox and Mermaid", while the grid's own "Red Thimble Tavern"
+        (where the player was walked, held at its closed door before eleven) had no row. A new name whose words,
+        less articles, the town's name and kind words, are a venue's of the same kind family is that venue."""
+        from app import town_grid as tg
+        from app import world
+        from app.db import connect
+        from app.tile_world import get_map
+
+        pos = _position()
+        with connect().closing() as conn:
+            town = tg.stored_cell(conn, get_map(None, conn=conn), int(pos["cx"]), int(pos["cy"]))
+        by_name = {str(p.get("name") or ""): p for p in town["plots"]}
+        self.assertIn("Red Thimble Tavern", by_name, "the run's tavern stands in this cell")
+        self.assertIn("Twice-Blessed Spindle Ironworks", by_name)
+        tavern = by_name["Red Thimble Tavern"]
+        settle = _settlement_id()
+        with _census_on(), _notes() as notes:
+            with connect().closing() as conn:
+                inn = world._upsert_location(conn, "Red Thimble Inn", "", parent_id=settle, kind="inn")
+                again = world._upsert_location(conn, "The Red Thimble", "", parent_id=settle, kind="inn")
+                smithy = world._upsert_location(conn, "Twice-Blessed Spindle Ironworks", "", parent_id=settle,
+                                                kind="smithy")
+                smithy_again = world._upsert_location(conn, "Twice-Blessed Spindle Smithy", "", parent_id=settle,
+                                                      kind="smithy")
+                by_grid = world._find_location_id(conn, "Red Thimble Tavern")
+                by_alias = world._find_location_id(conn, "The Red Thimble")
+                other = world._upsert_location(conn, "The Gilded Goose", "", parent_id=settle, kind="inn")
+                conn.commit()
+        self.assertEqual(again, inn)
+        self.assertEqual(smithy_again, smithy)
+        self.assertEqual((by_grid, by_alias), (inn, inn), "the grid's name and the second wording both find it")
+        row = _rows("SELECT * FROM locations WHERE id = ?", inn)[0]
+        self.assertEqual(row["name"], "Red Thimble Inn", "the story's name is the display name")
+        self.assertEqual(row["plot_id"], str(tavern["id"]), "the invented name took the grid plot of the same words")
+        self.assertEqual(row["kind"], "tavern", "the grid's tavern keeps a tavern's kind")
+        self.assertEqual(int(row["open_minute"]), 11 * 60, "and a tavern's hours: closed on the morning of day one")
+        self.assertEqual(_rows("SELECT plot_id FROM locations WHERE id = ?", smithy)[0]["plot_id"],
+                         str(by_name["Twice-Blessed Spindle Ironworks"]["id"]))
+        self.assertEqual(_scalar("SELECT COUNT(*) FROM locations WHERE name LIKE '%Thimble%' OR name LIKE '%Spindle%'"),
+                         2)
+        self.assertNotEqual(other, inn, "a venue with other words is another venue")
+        self.assertNotEqual(_rows("SELECT plot_id FROM locations WHERE id = ?", other)[0]["plot_id"], row["plot_id"])
+        same = [n[2] for n in notes if n[:2] == ("place", "venue_same_words")]
+        self.assertEqual([s["known"] for s in same], ["Red Thimble Inn", "Twice-Blessed Spindle Ironworks"], notes)
+        rules = [n[2].get("rule") for n in notes if n[:2] == ("census", "venue_plotted")]
+        self.assertEqual(rules[:2], ["grid_name", "grid_name"], notes)
+
     def test_a_venue_with_no_plot_of_its_kind_here_is_noted_and_kept_as_today(self):
         from app import town_grid as tg
         from app import world

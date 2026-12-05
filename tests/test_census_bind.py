@@ -772,6 +772,95 @@ class WhoTheSceneMeans(unittest.TestCase):
         self.assertFalse(cp._contradicts({"trade": "baker"}, {"words": cp._words("airship pilot")}, set(), "bakery"))
 
 
+RUN5_T23_LINE = "Thanks, Efa. I walk down Crooked Badger Street to the Red Thimble Tavern and go inside."
+RUN5_T23 = ("You approach the closed doors of the Red Thimble Tavern. Its sign creaks gently in the breeze.\n\n"
+            "Efa Knight [[B]] calls out to you from her forge a few steps away. \"Good luck at the tavern, mage's "
+            "apprentice! If you need any smithing done while you're here, I can get it done right.\"\n\n"
+            "They open easily under your touch and swing wide. The dim interior is warm and fragrant with the smell "
+            "of bread from Cropper's Bakery [[L2]] next door.\n\n"
+            "A man in a long coat stands up from a chair by the doorway as you enter. \"Welcome to Thornhallow,\" he "
+            "says. \"I'm Paulin Hulme, the knife grinder.\"\n\n"
+            "You thank him and step inside further. The tavern is mostly empty at this hour. A few patrons sit at "
+            "tables nursing tankards, their conversation low. A barmaid with a flour-dusted apron leans over the "
+            "counter to take your order.\n\n"
+            "The door man behind you closes it firmly as he follows you in. \"I don't think we've met,\" he says, "
+            "extending a hand. \"I'm Swein Courtenay, the water carrier. I'll be here through dawn if you need "
+            "anything.\"\n\n"
+            "You shake his hand and continue into the tavern proper. The barmaid greets you warmly, asking what "
+            "you'd like to drink.")
+
+
+class VenueRoleAtTheDoor(unittest.TestCase):
+    """Census run 5, T23 (trace 000024): at the closed door of the Red Thimble Tavern, 10:40 on day one, with the
+    smith Efa Knight handed beside the player, the op's "familiar keeper" (named Nell, she) was bound by rung a to
+    Efa (her census role is "keeper"), and the alias then gave the smith Nell's lines."""
+
+    def setUp(self):
+        _base_game()
+
+    def _at_the_tavern_door(self) -> tuple[dict, int]:
+        from app import census, census_play, town_grid as tg, town_moves as tm
+        from app.db import connect
+        from app.tile_world import get_map
+
+        with connect().closing() as conn:
+            pos = tm.get_position(conn)
+            town = tg.stored_cell(conn, get_map(None, conn=conn), int(pos["cx"]), int(pos["cy"]))
+            plot = next(p for p in town["plots"] if p.get("name") == "Red Thimble Tavern")
+            assert tm.arrive_at_plot(conn, str(plot["id"])) is not None
+            settle = conn.execute("SELECT id FROM locations WHERE COALESCE(city_id, '') != '' AND COALESCE(kind, '') = '' "
+                                  "AND COALESCE(parent_id, 0) = 0 ORDER BY id LIMIT 1").fetchone()
+            conn.execute("UPDATE player SET current_location_id = ? WHERE id = 1", (int(settle[0]),))
+            spot = census_play.spot_of(conn)
+            smith = next(p for p in census.people_of_tile(conn, spot["city_id"], spot["cx"], spot["cy"])
+                         if p["name"] == "Efa Knight")
+            conn.commit()
+        _set_clock(10 * 60 + 40)
+        return smith, int(str(plot["id"]).rsplit(".", 1)[1])
+
+    @staticmethod
+    def _hand(conn, smith: dict) -> None:
+        """The smith stands with the player, handed to the narrator (the run's T22 talk went on at the door)."""
+        from app import census_play
+
+        if smith["id"] not in {p["id"] for p in census_play._handed_people(conn, _here())}:
+            census_play.seat(conn, smith, _here())
+        assert smith["id"] in {p["id"] for p in census_play._handed_people(conn, _here())}
+
+    def test_a_keeper_of_other_work_is_not_the_smith_whose_role_is_keeper(self):
+        from app import census_play
+
+        smith, tavern = self._at_the_tavern_door()
+        self.assertEqual((smith["trade"], smith["role"], smith["sex"]), ("smith", "keeper", "female"))
+        with _census_on(), _turn(RUN5_T23, RUN5_T23_LINE) as conn, _notes() as notes:
+            self._hand(conn, smith)
+            got = _bind(conn, name="Nell", role="familiar keeper", sex="female", source="npc_op")
+            barmaid = _bind(conn, role="barmaid", kind="barmaid", sex="female", source="shell")
+            bound = _person_of(conn, got["bound"])["id"] if got and got.get("bound") else None
+            server = _person_of(conn, barmaid["bound"])
+        self.assertNotEqual(bound, smith["id"], notes)
+        self.assertEqual(barmaid["rule"], "v", notes)
+        self.assertEqual(int(server["workplace"]), tavern, "the barmaid at the counter works at this tavern")
+
+    def test_a_venue_role_at_the_door_is_the_venues_own(self):
+        """The same door: "the innkeeper" (a venue role of the tavern's work) is the tavern's keeper or staff, at
+        its door as inside; a role word alone never makes the handed smith a keeper of other work."""
+        from app import census_play
+
+        smith, tavern = self._at_the_tavern_door()
+        narration = ("You approach the closed doors of the Red Thimble Tavern. The innkeeper catches sight of you "
+                     "and approaches.")
+        with _census_on(), _turn(narration, RUN5_T23_LINE) as conn, _notes() as notes:
+            self._hand(conn, smith)
+            got = _bind(conn, role="innkeeper", kind="innkeeper", source="shell")
+            person = _person_of(conn, got["bound"])
+        self.assertEqual(got["rule"], "v", notes)
+        self.assertEqual(int(person["workplace"]), tavern)
+        self.assertTrue(census_play.shares_work({"keeper"}, ["keeper"]), "a bare 'keeper' is any keeper")
+        self.assertFalse(census_play.shares_work({"smith", "keeper"}, ["familiar", "keeper"]))
+        self.assertTrue(census_play.shares_work({"tavern", "keeper"}, ["tavern", "keeper"]))
+
+
 class LockedPronounsInProse(unittest.TestCase):
     def setUp(self):
         _base_game()
