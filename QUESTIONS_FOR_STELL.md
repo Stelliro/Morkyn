@@ -19,5 +19,8 @@ tell me where you would have chosen differently and I will change it.
 | 12 | A person talking with you, named by you, or fighting you stays put while you stay, even if their day says to leave. When the story takes someone away they are out of their routine for 4 hours. Right lengths? | As written. |
 | 13 | Up to eight people in a place are handed to the narrator in detail; the rest as "22 others drinking: 6 residents, 1 carter, ...". Is eight the right number? | Eight. |
 | 14 | A first name that matches someone living elsewhere is still treated as wrong for this scene (nearly every first name belongs to someone somewhere); a full name of a real person elsewhere is left alone. Agree? | As written. |
+| 15 | The setup's start name ("Thornhallow") and the map's own town name ("Larkby") are unrelated, so today the game says "Thornhallow, inside Larkby". Should the map's start town simply be renamed to the setup's name? | Kept the existing rule (a place inside the town). I think renaming is cleaner. |
+| 16 | When a new game has no map (old setup files, the test tool), one is rolled to fit the era: medieval a forest march, industrial a scrap coast, modern a frontier, future an orbital belt, wasteland words an ash plain. Right picks? | As listed. |
+| 17 | A street handed the narrator only people walking within 40 metres: often nobody. I am having real residents spend time outdoors (keepers at their doors, street trades on their rounds, people on doorsteps and at the well and market). Agree? | Being built. |
 
 More are added below as they come up.
