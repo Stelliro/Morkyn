@@ -141,3 +141,27 @@ What went wrong, by class:
 | G5 | The journey | "I walk the road to Greyby" arrived in one turn of prose; the save did not move. Not built (QUESTIONS_FOR_STELL.md 20). |
 
 G1 to G4 are being fixed.
+
+## Run 7 (20 turns, build 47e43ef, same map): walks joined to questions
+
+One Sonnet player whose lines mostly join a walk and a question. No fallbacks, no exceptions;
+median turn 13.6 s. 26 people in the save, all census people with their own names and pronouns;
+each venue filed once on its real plot. **G1 held: the joined lines moved the save** into the
+forge (T1), the bakery (T3), back to the street (T6), the forge (T10) and the bakery (T19). The
+binder acted once and was right ("Baldric Haverill, keeper" at the Red Thimble became the tavern's
+own keeper, Arnulf Brereton); holds ended twice when the player left; name repair cut and filled
+nothing (three introductions left for the binder).
+
+The save is right; the telling is not. By class:
+
+| # | Class | What the run showed |
+|---|---|---|
+| H1 | People told where they are not | The smith serves at the bakery counter (T3, T4); the baker is "the first person on the street" outside her own shop (T6), walks up at the jeweller's (T9) and calls out inside the forge (T10). To be traced: what the narrator was handed each turn. |
+| H2 | An invented name tacked on | "The name is Jasper." ends T1, T13 and T14 for the smith the same turn tags as Efa Knight; "'Leofric,' you greet her" (T2). |
+| H3 | The Clerk's seller is not in the room | T4, in the bakery: the engine's line "Efa wants 50 silver for that one, not 2 copper": the smith chosen as seller of a bread roll. |
+| H4 | Waiting for a place to open | T15 "I wait until the tavern opens", T16 "I go into the Red Thimble": the save stayed on the street to T18 and the prose flips between inside and "closed until eleven". |
+| H5 | A knock from inside | T12, inside the forge, "I knock on the door of a house nearby": the save stayed in the forge, nobody bound. |
+| H6 | Prices | The Clerk now reads a one-sentence purchase and haggles, at the reference price: 50 silver for a bread roll and for a mug of ale against "2 copper" and "3 copper" (QUESTIONS_FOR_STELL.md 19). |
+| H7 | Prose | The story writes the player's lines in half the turns; a few cut sentences. Older classes. |
+
+H1 to H5 are being fixed.
