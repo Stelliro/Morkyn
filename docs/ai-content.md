@@ -133,6 +133,11 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   world._upsert_location; location aliases; note place/venue_same_words), plot_for_new_venue takes the plot whose
   grid name has the words; census_play.shares_work and VENUE_ROLE_HEADS; name_repair._UTTERANCES and
   speaks_own_name; clerk_read.candidates / act_phrase leave an unnamed seller out of the ask.
+- Census run 5 fixes, part 2 (2026-12-05): census_play.spot_key / same_spot / end_holds_left_behind (note
+  census/hold_ended; day_plan.mark_elsewhere `at=`), child words in the figure reader, bind_knock_answer and rung
+  house_c, whereabouts / whereabouts_facts (world._census_whereabouts; one facts_to_keep line "<name> is not
+  here: ..."); name_repair _swap / _name_run, _LANDMARK_NOUNS, _PLACE_PREP_RE, Lookup.slip_of_place;
+  prompts._settlements_near (map view key `settlements_near`).
 - The census (2026-12-05): app/census.py, everyone written at world creation and daily births and deaths rolled by
   tile, behind AI_RPG_CENSUS (off by default); tests/test_census.py.
 - People made before the game, slice A (2026-12-05): app/cast.py, the seeded cast of a town cell (keepers, staff,
