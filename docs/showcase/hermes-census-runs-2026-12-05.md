@@ -165,3 +165,25 @@ The save is right; the telling is not. By class:
 | H7 | Prose | The story writes the player's lines in half the turns; a few cut sentences. Older classes. |
 
 H1 to H5 are being fixed.
+
+## Run 8 (20 turns, build 9e0db20, same map): the people of the place
+
+Same shape of player as run 7. No fallbacks, no exceptions; median turn 13.3 s. 22 people in the
+save, all census people with their own names and pronouns. H1, H4 and most of H2 and H3 held:
+the walk's end was handed six times (`walk_end_handed`) and the smith stayed at the forge and the
+baker in the bakery when the player walked between them; "I wait until the tavern opens" moved the
+clock to 11:00 and the next line went in; "Magda" and "Annora" at the bakery counter became the
+baker, a "scribe" on the street became a real scrivener and stayed her; name repair cut nothing.
+
+What went wrong, by class:
+
+| # | Class | What the run showed |
+|---|---|---|
+| I1 | A price asked is invented, then refused | T4: asked the price of a roll, the narrator (handed no price) said "one silver coin"; T5: "I buy a bread roll for one silver coin" was countered at the engine's 50 silver and settled nothing, while the prose sold the roll. The scene's price reader filed the offer under the item "two". T16: asked the price of ale, no price told; T17: two copper refused, "50 silver". No purchase has settled in eight runs. |
+| I2 | Whoever answers is whoever the narrator knows | T11: a knock on a house is answered by the baker; T18: "a patron" is the tavern keeper again, as a man. The narrator was handed nobody for the role. |
+| I3 | An alias swap rewrote a shop's name | "Brida Hazelrigg" bound to the scrivener; the forge then read "Leofgyth Lindley's smithy" (T13 to T15). |
+| I4 | Pronouns against the save, the misses | The scrivener (she) is "he" in T8 and T10, the tavern keeper (she) "he" in T15. |
+| I5 | Prose | The story writes the player's lines; a question unanswered (T2); the name line tacked on though the name was already given (T1). |
+
+I1 to I4 are being fixed: the engine answers a price asked and settles a buy at that price, and
+picks who answers before the draft.
