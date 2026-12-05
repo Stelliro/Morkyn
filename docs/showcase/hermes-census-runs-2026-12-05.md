@@ -85,3 +85,39 @@ What went wrong, by class:
 | E6 | The story speaks for the player | T2, T3 and T6 write the player's lines out and add to them. An older class. |
 
 E1 to E4 are being fixed; E5 and E6 are logged.
+
+## Run 5 (100 turns, build af6f200, same map): the long run
+
+Four Sonnet players in turn (25 turns each), playing straight: two nights slept, a job done, shops,
+a tavern, an attempted walk to the next village. Recording: `2026-12-05-census5-100`. Census 341,238
+people in 28.9 s. **No fallbacks, no exceptions, no empty turns; median turn 13.1 s, longest 43.5 s,
+24.7 minutes of turns in all.**
+
+The census held for 100 turns:
+
+- 66 people in the save: 65 census people, **every one with the name and pronoun the census gave
+  them**, and one numbered stand-in ("Clerk 1"). The identity lock refused 3 writes.
+- The days rolled out of sight: 37 born and 43 dead across 189 tiles on the first night, 31 and 27
+  on the second (`census_days_rolled`).
+- Pronouns against the save were mended in 32 sentences and left in 4 (two people in the sentence).
+- Name repair acted 4 times in 100 turns (3 cuts, 1 fill), all four wrong (below); run 4 had four
+  wrong cuts in 10 turns.
+- One town name throughout. Leaving a shop moved the player each time it was asked.
+
+What went wrong, by class:
+
+| # | Class | What the run showed |
+|---|---|---|
+| F1 | One venue filed twice | "Twice-Blessed Spindle Ironworks" / "... Smithy", "Red Thimble Inn" / "The Red Thimble", "Sadler's Scribe Office" / "Sadler's Scribe": two rows, two plots, two codes each; scenes drift between them and each has its own staff, so the inn had three keepers in the telling. A save fault of the new work. |
+| F2 | Name repair's four acts were wrong | "Hail," swapped for the speaker's own name (T1); "Northcott Guildhall" and "Halfpenny Bride" (places) cut as people; a stranger's own introduction ("I'm Bertram Jessop") cut. |
+| F3 | A figure bound across kinds | "Nell, a keeper" at the inn bound to the smith (T23); "Giles", a boy, bound to the water carrier (T81); "Juliana Brewster, owner" to a resident. |
+| F4 | A held person follows the player | After T81's bind, Swein Courtenay (water carrier) stood at the forge, in the bakery and at the jeweller and answered for each of them ("a water carrier with you" pasted into the prose, T88). The hold that keeps a bound person "with you" does not end when the player leaves the place. |
+| F5 | Two people's names run together | T95: "I am Aymer Brewster [[AZ]] Lyle [[BF]]": an alias swap wrote one person's name into another's. |
+| F6 | The keeper at hand is not the one the player knows | T85: the jeweller's is kept by Moakad Stoarrhand while Edgar Cotton, the jeweller met there on day one, is elsewhere; T83: the bakery at night has nobody (right by the clock) and the prose invents a sister. The save is right; the narrator is not told where the known person is. |
+| F7 | A story-only person | "Elias Hobb", an old man who answers a house door (T72), has no row: the knock was not bound to the household. |
+| F8 | The journey out of town did not happen | T88 to T93: six turns of "I walk the road to Halfpenny Bridge"; the save shows "Outside Thornhallow" for one turn and the town again. Nobody of another settlement was ever handed. Movement, not the census; the census in a second town is still untested live. |
+| F9 | Money does not move | The purse's gold figure reads 12, then 13 from T62, through rooms, meals, a ring (granted), wages and a job's pay. The Clerk; an older class. |
+| F10 | Jobs pile up | 21 job rows, 17 never taken, the same title filed three times. An older class. |
+| F11 | Prose | The story writes the player's lines (most turns of the last stretch), time of day drifts in the telling, a few cut sentences, "[... continuation...]" once. Older classes. |
+
+F1, F2 (the fill) and F3 were seen by turn 25 and are being fixed; F4 to F7 are next.
