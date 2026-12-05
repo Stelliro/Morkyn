@@ -247,3 +247,24 @@ What went wrong, by class:
 | L8 | Prose | The story writes the player's lines in most turns; time of day drifts against the clock; looks and side trades of people change in the telling (the tavern keeper's wife "a baker"). Older classes. |
 
 L1 to L4 were fixed the same day (26b5ae1's cherry-pick), all but the story's price kept as the seller's price (L2), which waits on the reference prices (QUESTIONS_FOR_STELL.md 19).
+
+## Run 11 (20 turns, build 2c34a03, same map, 2026-12-06)
+
+One Sonnet player, lines aimed at run 10's fixes. Recording: `2026-12-06-census11`. No fallbacks,
+median turn 12.7 s. 26 people: 25 census (names and pronouns their own), 1 engine-made outsider.
+
+Held: the loaf was quoted, bought at the price told and not granted again on "I take the loaf"
+(`clerk_take_already_bought`); the room was paid to the keeper (3 silver, purse 119,998 to 119,698
+units); people out of view were kept out of the handed place 8 times; "someone else" excluded the
+partner and picked a carter; both coin counts were handed as a fact ("Your purse holds 11 gold,
+99 silver, 98 copper.").
+
+| # | Class | What the run showed |
+|---|---|---|
+| M1 | A handed fact the narrator leaves out | Both coin counts (T6, T20): the fact was handed, the story gave no number. The pick of who answers was handed and not written at T12 (a carter picked, an unnamed spice seller told) and T18 (an outsider made, a nameless man told). |
+| M2 | The keeper's pronoun flips | Orenge Bouchard is "he", "she", "he" from T15 to T20, a bearded man in one turn; the pronoun repair acted 9 times. To be traced against the census sex. |
+| M3 | The engine-made outsider's name and sex disagree | "Wilmot Tolley", sex female, made for "the patron at the next table". |
+| M4 | People met stay beside the player | T10 to T14: the sedan bearer "at your side" at the market and the tavern door, the rag seller "across the way" at the tavern. To be traced: a hold that follows, or prose. |
+| M5 | A walk to the market did not move the player | T10: "You lean on the rough brick wall of Cropper's Bakery". |
+| M6 | A nickname cut with the sentence | T12: "I'm Marjorie Cropper, but most folks call me Marjorie or just 'Mags' these days." cut for "Mags". |
+| M7 | Prose | The story speaks the player's lines (T2, T17, T19); a closed tavern opened by a wine seller (T13); "Evening" at 11:00. Older classes. |
