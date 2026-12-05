@@ -153,6 +153,11 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   address_kind and rung `picked` (world._census_pick_addressed, _census_hand_addressed); world._town_place_answer;
   name_repair.venue_words guard in _swap; census_play._recall family-name rule; prose_state._mend_locked_runs;
   tests/test_census_run8_prose.py.
+- Census run 9 fixes (2026-12-05): census_play.person_row_refused before every INSERT INTO npcs (note
+  census/model_person_refused; column npcs.outsider, `minting_outsider`), engine-named outsiders
+  (name_registry.draw_full_name_in), address kind `door`, facts "No patrons are here yet", "Nobody answers at the
+  door of ..."; conversation._calls_unseen; clerk_read.price_question item after the question word;
+  name_repair._answers_a_name; town_moves.town_contract `at` inside; tests/test_census_run9.py.
 - The census (2026-12-05): app/census.py, everyone written at world creation and daily births and deaths rolled by
   tile, behind AI_RPG_CENSUS (off by default); tests/test_census.py.
 - People made before the game, slice A (2026-12-05): app/cast.py, the seeded cast of a town cell (keepers, staff,
