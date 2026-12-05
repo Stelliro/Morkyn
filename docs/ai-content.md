@@ -142,6 +142,11 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   enters; switch on or off), `_plot_by_short_name`, `_find_kind_or_family`; census_play `years_of`, person nouns
   never creatures, memory needs name / describing word / pointing back, rung `venue`; name_repair skips sign text
   and venue titles.
+- Census run 7 fixes (2026-12-05): world._census_hand_walk_end with census_play.walk_end_spot / walk_end_people
+  (people of the walk's end handed before the draft), after_turn `not_carried`, census_play.door_doing,
+  world._census_trim_conversation, world._census_naming (naming source "census"), name_repair.swap_invented,
+  world._clerk_census_keeper_payee (seated here, staff first), clerk._trade_stocks,
+  world._wait_until_open_minutes, census_play.knocks_outside (plan `asked_by: knock`).
 - The census (2026-12-05): app/census.py, everyone written at world creation and daily births and deaths rolled by
   tile, behind AI_RPG_CENSUS (off by default); tests/test_census.py.
 - People made before the game, slice A (2026-12-05): app/cast.py, the seeded cast of a town cell (keepers, staff,
