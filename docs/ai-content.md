@@ -158,6 +158,10 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   (name_registry.draw_full_name_in), address kind `door`, facts "No patrons are here yet", "Nobody answers at the
   door of ..."; conversation._calls_unseen; clerk_read.price_question item after the question word;
   name_repair._answers_a_name; town_moves.town_contract `at` inside; tests/test_census_run9.py.
+- Census run 10 fixes (2026-12-05): census_play.out_of_view_ids + world._census_hand_in_view (people out of view
+  leave the handed place; `npcs_out_of_view`), asks_someone_else / pick_addressed(exclude_codes=),
+  census_play.street_service_payee, world._clerk_take_just_bought, turn_dsl._only_field_labels,
+  clerk_scene.is_purse_check (fact "Your purse holds ..."); tests/test_census_run10.py.
 - The census (2026-12-05): app/census.py, everyone written at world creation and daily births and deaths rolled by
   tile, behind AI_RPG_CENSUS (off by default); tests/test_census.py.
 - People made before the game, slice A (2026-12-05): app/cast.py, the seeded cast of a town cell (keepers, staff,

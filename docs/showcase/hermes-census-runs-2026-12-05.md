@@ -243,7 +243,7 @@ What went wrong, by class:
 | L4 | "I count my coins" gets no number | T49, T74, T75. The purse is not handed as a fact for the line. |
 | L5 | A job paid without the work | T79 to T84: a box to fetch from the guildhall; "There is no box here to take"; the jeweller pays 5 gold all the same. The contested-end design is not built (QUESTIONS_FOR_STELL.md 21). |
 | L6 | Jobs pile up | 21 rows, 18 never taken, titles repeated. An older class. |
-| L7 | The player's sex | "Mr Ashcombe", "young man", "lad" for a woman (T20, T58). |
+| L7 | Not a fault | "Mr Ashcombe", "young man", "lad": the setup file has the player as male and the narrator was right. The players were briefed that Wren is a woman; that was the brief's error. |
 | L8 | Prose | The story writes the player's lines in most turns; time of day drifts against the clock; looks and side trades of people change in the telling (the tavern keeper's wife "a baker"). Older classes. |
 
-L1 to L4 and L7 are next.
+L1 to L4 were fixed the same day (26b5ae1's cherry-pick), all but the story's price kept as the seller's price (L2), which waits on the reference prices (QUESTIONS_FOR_STELL.md 19).
