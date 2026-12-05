@@ -10,27 +10,51 @@ wrong answer: "yes, cut it and log it".
 After the draft, behind ``AI_RPG_CENSUS`` and only where the player stands in a
 census tile (elsewhere today's rules stand):
 
-1. **Find it by lookup, no ask.** A capitalised word in the prose that is a
-   given or family name in the name registries (app/name_registry.py) or of a
-   census person of this tile. Not a name: the player's own, a place on
-   record, a word that opens a sentence and is a common word ("Will", "May"),
-   a word before a place word ("Hill Street"), one followed by a code
-   ("[[C]]"), and one the player typed. Not a fault: a person handed to the
-   narrator this turn (any part of their name), a person on record in
-   ``npcs`` (any part of their name: someone real, elsewhere), and a census
-   person anywhere named in full.
+0. **A figure the engine bound keeps no other name** (no ask). When the census
+   binds a figure the model proposed to one of its people (census_play's
+   ``bound`` pairs), every mention of the proposed name in that turn's prose
+   becomes the person's name (``swap_bound``, run inside apply_turn before the
+   prose is filed), and the pair is kept as an alias (settings ``name_aliases``)
+   so later turns swap it too, before the lookup. An alias ends when a real
+   person of that name is seated here. He/she words are mended with
+   prose_state.repair_pinned_pronouns (only where the figure is the one person).
+1. **Find it by lookup, no ask.** A name word is a capitalised word in the
+   given or family lists of the name registries (app/name_registry.py) or of
+   a census person of this tile, that is also used as a name (``detect``):
+   - never a function word, pronoun, greeting or title (``_HARD``), a
+     contraction of one ("He's", "You'll"), the player's own name, or a word
+     inside a place's name (a place on record, the tile's streets, plots and
+     wards, the world's towns, "X and Daughters", "X's Tavern", "X Alley");
+   - a word English also uses as a plain word (``_COMMON``: modals, months,
+     days, a few hundred everyday words) is a name at the start of a sentence
+     or quote only with evidence: a second name word joined to it, an
+     introducing frame ("I'm X", "name is X", "called X", "says X"), a speech
+     or action verb after it ("X says"), a possessive "X's" or a comma of
+     address; elsewhere its capital is the evidence;
+   - a trade word (venues/cast trades, trade family names: Fowler, Butler,
+     Porter) or a word of a place's name is a name only next to a given name
+     or in an introducing frame ("Mind your manners, Porter" is not a name).
+   Not a fault: a person handed to the narrator this turn, a person on record
+   in ``npcs`` (any part of their name), a census person anywhere named in full,
+   a word the player typed, a name followed by its code ("[[C]]").
 2. **One small ask per sentence** (the interpreter's style, temperature 0):
    the sentence, the people here as a numbered list (name, trade, he or she),
    the fault said plainly, one question; the answer is a number, 0 for none.
-3. **The engine fills it in**: that name in that sentence becomes the picked
-   person's name with their code ("Hal Brenner [[A]]"); a possessive keeps its
-   "'s"; a second mention in the same sentence gets the given name. Nothing
-   else in the turn changes.
+3. **The engine fills it in**: only the name's own words in that sentence
+   become the picked person's name with their code ("Hal Brenner [[A]]"); a
+   possessive keeps its "'s"; a second mention in the same sentence gets the
+   given name. Nothing else in the turn changes.
 4. **Answer 0, a number not listed, or no usable reply**: the sentence is cut
    (the interpreter's cut with its floor; the scene's first sentence and the
-   player's own quoted words are never cut; below the floor the prose stands)
-   and ``turn_ledger.note("name_repair", ...)`` records the name, the sentence
-   and what was done.
+   player's own words are never cut; below the floor the prose stands) and
+   ``turn_ledger.note("name_repair", ...)`` records the name, the sentence and
+   what was done.
+5. **Nobody here** (no living person handed to the narrator): nothing to pick,
+   so nothing is cut; ``name_repair/unbound_name`` notes the name and sentence.
+   A name this turn's own ops propose for a new person is the binder's to
+   settle (step 0), never asked about: ``left_for_binder``.
+6. **The player's own words** (a sentence holding their quoted words, or five
+   words in a row of their line retold) are never cut or rewritten here.
 
 At most MAX_REPAIRS asks a turn. Asks only when the turn's trace holds a real
 model request (check_outcome / where_ended's rule); the ask is injectable
@@ -38,6 +62,7 @@ model request (check_outcome / where_ended's rule); the ask is injectable
 """
 from __future__ import annotations
 
+import json
 import re
 import time
 from typing import Any, Callable, Iterable
@@ -47,39 +72,143 @@ from app import turn_ledger
 PHASE = "name_repair"
 MAX_REPAIRS = 3
 MAX_TOKENS = 6
+ALIAS_KEY = "name_aliases"
 
 Ask = Callable[[str, str, int], Any]
 _ASK_OVERRIDE: list[Ask | None] = [None]
 
-# Words that open a sentence and are words before they are names: a name
-# registry holds "Will", "May", "Hope", "You". Mid-sentence, a capital is a name.
-_COMMON_OPENERS = frozenset("""
-a an the i you he she it we they me him her us them my your his its our their this that these those
-there here then now when where while what who whom whose which why how if as so but and or nor yet for
-of to in on at by with from into onto over under after before behind beside between beyond through
-not no yes oh ah well still just even only also again ever never always sometimes perhaps maybe
-will would shall should may might must can could do does did is are was were be been being have has had
-some any all each every both either neither many much more most few less least other another such
-one two three four five six seven eight nine ten first last next old young new long short
-hope grace faith joy mercy patience prudence honor honour charity constance rose lily may june april august
-mark bill sue jack frank pat rob grant hunter mason carter baker smith miller stone hill wood brook
-dawn eve sky rain storm summer winter autumn spring north south east west sun moon star
-come go look see stay wait listen stop let thank please sorry good fine right sure true dear sir madam
+# Never a name on its own: pronouns, articles, prepositions, conjunctions, the
+# verbs be/have/do, wh-words, interjections and greetings, titles, numbers. A
+# name registry holds "He", "She", "You" (family names of other lands).
+_HARD = frozenset("""
+i you he she it we they me him her us them my your his its our their mine yours hers ours theirs
+myself yourself himself herself itself ourselves themselves ye thee thou thy
+a an the this that these those some any all each every both either neither no none another other such
+what which who whom whose why how where when whether whatever whoever
+of to in on at by with from into onto over under after before behind beside besides between beyond
+through across along around about above below near past since until till upon within without against
+among toward towards off out up down
+and or nor but yet so for if as because though although unless while whereas than then once
+is are was were be been being am have has had having do does did done
+not yes yeah aye nay oh ah eh ha hm hmm well still just even only also again ever never always sometimes
+perhaps maybe here there now soon already quite very too rather indeed
+hello hullo hi hey welcome greetings morning mornin evening evenin afternoon night goodbye farewell
+thanks thank please sorry good cheers
+master mistress mister missus goodman goodwife sir dame lady lord captain sergeant father mother
+brother sister uncle aunt elder widow reeve doctor madam maam mr mrs ms miss
+one two three four five six seven eight nine ten first second third last next
+""".split())
+
+# Everyday English words a name registry also holds. Hand-compiled for this
+# module from the commonest words of English prose (function words aside, which
+# are _HARD), the modals, months and days, and the virtue, flower, weather and
+# landscape words that double as given or family names; built in, nothing is
+# downloaded. A word here opening a sentence or a quote is a name only with
+# evidence (module doc, 1).
+_COMMON = frozenset("""
+will would shall should may might must can could
+january february march april june july august september october november december
+monday tuesday wednesday thursday friday saturday sunday
+spring summer autumn fall winter dawn dusk eve noon midnight day week year
+north south east west
+hope grace faith joy mercy patience prudence honor honour charity constance chastity verity temperance
+rose lily ivy hazel holly heather daisy iris violet poppy fern laurel olive myrtle willow rowan ash oak
+pearl ruby amber crystal jade opal garnet coral
+sky rain storm snow frost sun moon star river brook dale glen heath cliff hill wood stone moor marsh lake
+mark bill sue jack frank pat rob grant hunter art ray chase drew gene guy harry lance miles nick pierce
+reed rich rod wade ward penny sterling sunny earl duke king prince baron knight bishop dean
+time people way thing man woman child world life hand part place case week company system program
+question work government number point home water room mother area money story fact month lot right
+study book eye job word business issue side kind head house service friend power hour game line end
+member law car city name president team minute idea kid body information back parent face others level
+office door health person art war history party result change morning reason research girl guy moment
+air teacher force education foot boy age policy everything process music market sense nation plan
+college interest death experience effect use class control care field development role effort rate
+heart drug show leader light voice wife police mind price report decision son view relationship town
+road arm difference value building action model season society tax director position player record
+paper space ground form event official matter center couple site project activity star table need court
+oil situation cost industry figure street image phone data picture practice piece land product doctor
+wall patient worker news test movie north love support technology step baby computer type attention
+film tree source organization hair window evidence population truth bed
+say get make go know take see come think look want give use find tell ask seem feel try leave call
+keep let begin help talk turn start show hear play run move like live believe hold bring happen write
+provide sit stand lose pay meet include continue set learn lead understand watch follow stop create
+speak read allow add spend grow open walk win offer remember consider appear buy wait serve die send
+expect build stay fall cut reach kill remain suggest raise pass sell require decide pull carry break
+listen nod smile grin laugh sigh shrug wave drink eat sleep rest
+new old great high small large long young little big different important bad early late real best
+better sure free full special easy clear recent whole strong poor black white red green blue brown
+gray grey dark bright warm cold hot cool fair true dear fine quick slow hard soft rough smooth
+also often never really almost later enough far together alone else ago
+come go look see stay wait listen stop let thank please sorry good fine right sure true dear
+just still
+""".split())
+
+# Trade family names: names only next to a given name or in an introducing frame
+# (they join the trades of venues._ROLE_KINDS and cast's staff, read at use).
+_TRADE_FAMILY = frozenset("""
+fowler butler smith carter porter cooper baker miller mason taylor tailor turner fisher hunter archer
+weaver thatcher tanner fletcher chandler draper sawyer shepherd walker wright webster brewer cook dyer
+glover potter slater spencer steward stewart tucker waller warden barker bowman carver collier farmer
+forester gardener harper hayward marshal mercer palmer parker sexton skinner thresher wheeler
+keeper smith page knight squire bishop abbot dean chapman cartwright wainwright plowman ploughman
+""".split())
+# Words that name a person but are no name: "the Stranger", "Guard".
+_PERSON_NOUNS = frozenset("""
+man woman boy girl lad lass child stranger figure fellow person guard keeper innkeeper barkeep traveller
+traveler patron customer drinker local
 """.split())
 # A capitalised word before one of these is part of a place's name: "Hill Street", "Rose Inn".
 _PLACE_WORDS = frozenset("""
 street lane road square gate inn tavern market hall court row way bridge alley yard hill quay wharf dock
 house manor tower keep chapel temple shrine well green common field farm mill wood woods forest river
 brook ford cross end close place walk circus terrace avenue district ward quarter town city village
+hills mountains mountain valley vale moor moors marsh fen fens downs coast sea lake bay isle island islands
+plains wastes peaks peak ridge pass highlands lowlands woodland
 """.split())
 # Titles stay in front of a name that is filled in: "Master Garrick" -> "Master Hal Brenner".
 _TITLES = frozenset("""
 master mistress mister missus goodman goodwife sir dame lady lord old young little big captain sergeant
 father mother brother sister uncle aunt elder widow reeve doctor
 """.split())
+# Speech and action verbs whose subject a name is ("Will says", "says Will").
+_VERBS = frozenset("""
+says said asks asked replies replied answers answered calls called adds added mutters muttered
+whispers whispered shouts shouted cries cried laughs laughed chuckles chuckled grins grinned smiles
+smiled nods nodded shrugs shrugged sighs sighed frowns frowned scowls scowled snaps snapped growls
+growled greets greeted waves waved points pointed looks looked glances glanced turns turned steps
+stepped walks walked leans leaned pours poured wipes wiped hands handed takes took gives gave sets
+set stands stood sits sat comes came goes went cuts scolds scolded insists insisted explains
+explained continues continued begins began offers offered winks winked gestures gestured
+""".split())
+_STREET_NOUNS = (
+    "Alley|Way|Lane|Street|Road|Row|Gate|Square|Market|Bridge|Yard|Hill|Cross|Court|Close|Walk|Quay|Wharf|"
+    "Green|Ward|Quarter|District|End|Place|Terrace|Avenue|Circus|Steps|Stairs|Gardens|Commons|Mews"
+)
+_VENUE_NOUNS = (
+    "Tavern|Inn|Shop|Rest|Hall|Forge|Smithy|Store|Bakery|Bakehouse|Mill|Stables?|Arms|House|Lodge|Emporium|"
+    "Goods|Wares|Den|Hearth|Table|Kitchen|Cellar|Guild|Chandlery|Provisions|Exchange|Reliquary|Cistern|"
+    "Jeweller|Herbalist|Joiner|Apothecary|Tannery|Livery|Shambles|Post|Bathhouse|Brewery|Taproom"
+)
+_CAP = r"[A-Z][\w’'-]*"
+_PLACE_SHAPES = (
+    # "Fowler and Daughters", "Padgett & Sons", "Marlow and Co"
+    re.compile(rf"\b{_CAP}(?:\s+{_CAP}){{0,2}}\s+(?:and|&)\s+(?:Daughters?|Sons?|Co\b\.?|Company|Brothers|Sisters|Kin)\b"),
+    # "Rendle's Bakehouse", "The Boar's Rest", "Chandler's Guild"
+    re.compile(rf"\b(?:{_CAP}\s+){{0,2}}{_CAP}['’]s\s+(?:{_CAP}\s+)?(?:{_VENUE_NOUNS})\b"),
+    # "Rooke Alley", "King's Road", "the Copper Market"
+    re.compile(rf"\b(?:{_CAP}(?:['’]s)?\s+){{1,3}}(?:{_STREET_NOUNS}|{_VENUE_NOUNS})\b"),
+)
 _TOKEN_RE = re.compile(r"[A-Z][a-z]+(?:['’-][A-Za-z]+)?")
 _CODE_AFTER_RE = re.compile(r"\s*\[\[[A-Z]{1,3}\]\]")
 _POSSESSIVE_RE = re.compile(r"['’]s\b")
+_CONTRACTION_RE = re.compile(r"^([A-Za-z]+)['’](s|re|ll|d|ve|m|t)$")
+_FRAME_BEFORE_RE = re.compile(
+    r"(?:\bI['’]m|\bI am|\bname['’]s|\bname is|\bnamed|\bcalled|\bcall me|\bthis is|\bthat['’]s|\bknown as|"
+    r"\b(?:says|said|asks|asked|replies|replied|adds|added|answers|answered|mutters|whispers))[ \t]+$",
+    re.I,
+)
+_PLAYER_RUN = 5  # words in a row of the player's line that make a sentence theirs
 
 
 def set_pick_ask(ask: Ask | None) -> Ask | None:
@@ -142,11 +271,13 @@ def read_pick(raw: Any, count: int) -> int | None:
 
 
 # ---------------------------------------------------------------------------
-# Finding name words (lookup only)
+# Word lists (lookup only)
 # ---------------------------------------------------------------------------
 
 
 _REGISTRY_WORDS: list[frozenset[str]] = []
+_GIVEN_WORDS: list[frozenset[str]] = []
+_TRADE_WORDS: list[frozenset[str]] = []
 
 
 def registry_words() -> frozenset[str]:
@@ -161,8 +292,95 @@ def registry_words() -> frozenset[str]:
     return _REGISTRY_WORDS[0]
 
 
+def given_words() -> frozenset[str]:
+    """Every given name of every registry, lowercased."""
+    if not _GIVEN_WORDS:
+        from app import name_registry
+
+        words: set[str] = set()
+        for reg in name_registry.registries():
+            for names in (reg.get("given") or {}).values():
+                for name in names:
+                    words |= {w.lower() for w in re.findall(r"[A-Za-z][a-z'’-]+", str(name or ""))}
+        _GIVEN_WORDS.append(frozenset(words))
+    return _GIVEN_WORDS[0]
+
+
+def trade_words() -> frozenset[str]:
+    """Single words of the game's trades (venues, cast staff and keepers, census figure words) and trade family names."""
+    if not _TRADE_WORDS:
+        from app import cast, census_play, venues
+
+        phrases: list[str] = []
+        for words in venues._ROLE_KINDS.values():
+            phrases.extend(words)
+        for words in cast._STAFF_ROLES.values():
+            phrases.extend(words)
+        phrases.extend(cast._KEEPER_FALLBACK.values())
+        for pair in cast._SEX_PAIRS:
+            phrases.extend(pair)
+        phrases.extend(venues.VENUE_KINDS)
+        found = set(_TRADE_FAMILY) | set(census_play.HOSTILE_WORDS) | set(census_play.GENERIC_WORDS) | set(_PERSON_NOUNS)
+        for phrase in phrases:
+            found |= {w for w in re.findall(r"[a-z]+", str(phrase).lower()) if len(w) > 2}
+        _TRADE_WORDS.append(frozenset(found))
+    return _TRADE_WORDS[0]
+
+
 def _words_of(name: str) -> set[str]:
     return {w.lower() for w in re.findall(r"[A-Za-z][A-Za-z'’-]+", str(name or "")) if len(w) > 1}
+
+
+def _base(token: str) -> str:
+    """A token without its "'s" / "'ll" / "'re": "He's" -> "He", "Cuthbert's" -> "Cuthbert"."""
+    m = _CONTRACTION_RE.match(token.replace("’", "'"))
+    return m.group(1) if m else token
+
+
+def place_phrases(conn, spot: dict[str, Any] | None) -> list[str]:
+    """Names of places on record: locations, the world's towns, and the tile's streets, plots and wards."""
+    out: set[str] = set()
+    try:
+        for (name,) in conn.execute("SELECT name FROM locations"):
+            out.add(str(name or ""))
+    except Exception:
+        pass
+    try:
+        from app import town_grid as tg, town_moves as tm
+
+        chart = tm.world_chart(conn)
+        if chart is not None:
+            for city in chart.get("cities") or []:
+                if isinstance(city, dict):
+                    out.add(str(city.get("name") or ""))
+            if spot is not None:
+                for district in (spot.get("cell") or {}).get("districts") or []:
+                    if isinstance(district, dict):
+                        out.add(str(district.get("name") or ""))
+                town = tg.get_cell(conn, chart, int(spot["cx"]), int(spot["cy"]))
+                if town:
+                    out |= {str(s or "") for s in town.get("streets") or []}
+                    out |= {str(p.get("name") or "") for p in town.get("plots") or [] if isinstance(p, dict)}
+    except Exception as exc:
+        turn_ledger.note("name_repair", "places_unread", error=f"{type(exc).__name__}: {exc}"[:160])
+    return sorted((p.strip() for p in out if len(p.strip()) > 2), key=len, reverse=True)
+
+
+def place_spans(text: str, phrases: Iterable[str]) -> list[tuple[int, int]]:
+    """Where the text names a place: a place on record by its name, or a place's shape."""
+    spans: list[tuple[int, int]] = []
+    for phrase in phrases:
+        bare = re.sub(r"^the\s+", "", phrase, flags=re.I)
+        for m in re.finditer(r"(?<![\w])" + re.escape(bare) + r"(?![\w])", text):
+            spans.append((m.start(), m.end()))
+    for shape in _PLACE_SHAPES:
+        for m in shape.finditer(text):
+            spans.append((m.start(), m.end()))
+    return spans
+
+
+def _in_spans(at: int, spans: list[tuple[int, int]]) -> bool:
+    return any(a <= at < b for a, b in spans)
 
 
 class Lookup:
@@ -173,9 +391,12 @@ class Lookup:
         from app import census
 
         self.conn = conn
-        # The names the turn's own ops propose for new people are name words too: the
-        # engine binds those people to someone it made, so the prose's name is nobody's.
-        self.registry = registry_words() | {w for name in proposed for w in _words_of(name)}
+        # The names the turn's own ops propose for new people are name words too
+        # (the binder settles them, repair_turn leaves them to it).
+        self.proposed = {w for name in proposed for w in _words_of(name)}
+        self.registry = registry_words() | self.proposed
+        self.given = given_words()
+        self.trades = trade_words()
         self.tile_names: set[str] = set()
         if spot is not None:
             for p in census.people_of_tile(conn, spot["city_id"], spot["cx"], spot["cy"], alive=False):
@@ -184,8 +405,10 @@ class Lookup:
         row = conn.execute("SELECT name FROM player WHERE id = 1").fetchone()
         if row:
             self.not_names |= _words_of(row[0])
-        for (name,) in conn.execute("SELECT name FROM locations"):
-            self.not_names |= _words_of(name)
+        self.places = place_phrases(conn, spot)
+        self.place_words: set[str] = set()
+        for phrase in self.places:
+            self.place_words |= _words_of(phrase)
         self.fine: set[str] = set()
         for person in handed:
             self.fine |= _words_of(person.get("name") or "")
@@ -199,9 +422,19 @@ class Lookup:
         self.typed = _words_of(player_input)
 
     def is_name_word(self, word: str) -> bool:
-        w = word.lower().replace("’", "'")
-        w = w[:-2] if w.endswith("'s") else w
-        return (w in self.registry or w in self.tile_names) and w not in self.not_names
+        w = _base(word).lower()
+        return (w in self.registry or w in self.tile_names) and w not in self.not_names and w not in _HARD
+
+    def kind(self, word: str) -> str:
+        """'strong' (a name and nothing else), 'common' (a plain word too), 'trade', or 'place' (a place's word)."""
+        w = _base(word).lower()
+        if w in self.trades:
+            return "trade"
+        if w in self.place_words:
+            return "place"
+        if w in _COMMON and w not in self.proposed:
+            return "common"
+        return "strong"
 
     def census_full_name(self, full: str) -> bool:
         """A census person anywhere wears this full name: someone real, elsewhere."""
@@ -213,52 +446,350 @@ class Lookup:
             return False
 
 
-def _opens_sentence(text: str, at: int, unit_start: int) -> bool:
-    before = text[unit_start:at].strip()
-    return not before or before[-1:] in {'"', "“", "‘", "'", "(", "—", "–", ":"}
+def _opens_sentence(text: str, at: int, unit_start: int = 0) -> bool:
+    """The word at ``at`` begins a sentence or a quotation (read back to the paragraph's start)."""
+    line_start = text.rfind("\n", 0, at) + 1
+    before = text[line_start:at].rstrip()
+    if not before:
+        return True
+    last = before[-1]
+    if last in ".!?…:—–(":
+        return True
+    if last in "“‘":
+        return True
+    if last in "”’'":
+        return before[-2:-1] in {".", "!", "?", "…"}
+    if last == '"':
+        # A straight quote opens when an odd number stand before it on the line.
+        if before.count('"') % 2 == 1:
+            return True
+        return before[-2:-1] in {".", "!", "?", "…"}
+    return False
+
+
+def _evidence(text: str, start: int, end: int, run_tokens: list[str], opens: bool) -> dict[str, bool]:
+    before = text[max(0, start - 30):start]
+    after = text[end:end + 40]
+    nxt = re.match(r"\s+([a-z]+)\b", after)
+    last = run_tokens[-1].replace("’", "'")
+    return {
+        "joined": len(run_tokens) >= 2,
+        "frame": bool(_FRAME_BEFORE_RE.search(before)),
+        "verb": bool(nxt and nxt.group(1) in _VERBS),
+        "possessive": last.endswith("'s"),
+        "address": bool(re.match(r",", after)) or bool(re.search(r",[ \t]*$", before) and re.match(r"\s*[,.!?\"”]", after)),
+        "mid": not opens,
+    }
+
+
+def _is_name_run(look: Lookup, kinds: list[str], tokens: list[str], ev: dict[str, bool]) -> bool:
+    """Rule 1 of the module doc, on a run of capitalised words that holds a name word."""
+    if "strong" in kinds:
+        return True
+    given_here = any(_base(t).lower() in look.given and k not in {"trade", "place"} for t, k in zip(tokens, kinds))
+    if "trade" in kinds:
+        return ev["frame"] or (ev["joined"] and given_here)
+    if "place" in kinds:
+        # A word of a place's name alone is the place ("at Marlow's"); with a verb it is a person.
+        return ev["frame"] or ev["verb"] or (ev["joined"] and given_here)
+    # Every word is also a plain English word.
+    return ev["mid"] or ev["joined"] or ev["frame"] or ev["verb"] or ev["possessive"] or ev["address"]
 
 
 def find_faults(text: str, units: list[tuple[int, int, str]], look: Lookup) -> list[dict[str, Any]]:
     """Name runs that are nobody's: [{"unit", "start", "end", "name"}], in text order, one per sentence."""
     out: list[dict[str, Any]] = []
+    spans = place_spans(text, look.places)
     for index, (u_start, u_end, _sentence) in enumerate(units):
-        tokens = list(_TOKEN_RE.finditer(text, u_start, u_end))
+        tokens = [t for t in _TOKEN_RE.finditer(text, u_start, u_end) if not _in_spans(t.start(), spans)]
         i = 0
         while i < len(tokens):
             tok = tokens[i]
-            word = tok.group(0)
-            low = word.lower()
-            if (low in _COMMON_OPENERS and _opens_sentence(text, tok.start(), u_start)) or not look.is_name_word(word):
+            if not look.is_name_word(tok.group(0)):
                 i += 1
                 continue
-            # The run: the capitalised words joined to this one by a space ("Garrick Stone"),
-            # a title before it left standing ("Master Garrick Stone" -> "Garrick Stone").
+            # The run: capitalised words joined to this one by a space ("Garrick Stone"),
+            # no function word, title or code among them.
             j = i
             while j + 1 < len(tokens) and text[tokens[j].end():tokens[j + 1].start()] == " " \
-                    and tokens[j + 1].group(0).lower() not in _COMMON_OPENERS:
+                    and _base(tokens[j + 1].group(0)).lower() not in _HARD \
+                    and _base(tokens[j].group(0)) == tokens[j].group(0):
                 j += 1
             k = i
             while k - 1 >= 0 and text[tokens[k - 1].end():tokens[k].start()] == " " \
+                    and _base(tokens[k - 1].group(0)) == tokens[k - 1].group(0) \
                     and tokens[k - 1].group(0).lower() not in _TITLES \
-                    and not (tokens[k - 1].group(0).lower() in _COMMON_OPENERS
-                             and _opens_sentence(text, tokens[k - 1].start(), u_start)):
+                    and tokens[k - 1].group(0).lower() not in _HARD \
+                    and tokens[k - 1].group(0).lower() not in _COMMON:
                 k -= 1
             start, end = tokens[k].start(), tokens[j].end()
+            run_tokens = [t.group(0) for t in tokens[k:j + 1]]
+            i = j + 1
             run = text[start:end]
             after = text[end:end + 40]
             nxt = re.match(r"\s+([A-Za-z]+)", after)
-            i = j + 1
-            words = {w.lower() for w in re.findall(r"[A-Za-z]+", run)}
             if _CODE_AFTER_RE.match(after) or (nxt and nxt.group(1).lower() in _PLACE_WORDS):
                 continue
-            if words & look.fine or words & look.typed or look.census_full_name(run):
-                continue
+            words = {_base(w).lower() for w in run_tokens}
             if words & look.not_names:
+                continue
+            kinds =[look.kind(t) if look.is_name_word(t) else "strong" for t in run_tokens]
+            opens = _opens_sentence(text, start, u_start)
+            ev = _evidence(text, start, end, run_tokens, opens)
+            if not _is_name_run(look, kinds, run_tokens, ev):
+                continue
+            # Typed by the player: every name word of the run ("Fowler" typed for the
+            # tavern does not make "Baldric Fowler" the player's word).
+            own = {_base(t).lower() for t, k in zip(run_tokens, kinds) if k in {"strong", "common"}} or words
+            if words & look.fine or own <= look.typed or look.census_full_name(_POSSESSIVE_RE.sub("", run)):
                 continue
             bare = _POSSESSIVE_RE.sub("", run)
             out.append({"unit": index, "start": start, "end": start + len(bare), "name": bare})
             break  # one fault per sentence: one ask
     return out
+
+
+def detect(conn, text: str, *, handed: list[dict[str, Any]], player_input: str, spot: dict[str, Any] | None,
+           proposed: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """The lookup alone (no ask, nothing written): the name faults of ``text``."""
+    from app.interpreter import units
+
+    look = Lookup(conn, handed, player_input, spot, proposed)
+    return find_faults(text, units(text), look)
+
+
+# ---------------------------------------------------------------------------
+# The player's own words
+# ---------------------------------------------------------------------------
+
+
+def _word_seq(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+(?:'[a-z]+)?", str(text or "").lower().replace("’", "'"))
+
+
+def player_word_runs(player_line: str) -> tuple[list[str], set[tuple[str, ...]]]:
+    """(the player's quoted lines, every run of _PLAYER_RUN words of their own line)."""
+    from app.narration_pipeline import player_quotes
+
+    line = str(player_line or "")
+    if line.startswith("__"):
+        return [], set()
+    own = re.split(r"\n\s*\n", line, maxsplit=1)[0]
+    quotes = [q.lower() for q in player_quotes(own) if q]
+    seq = _word_seq(own)
+    runs = {tuple(seq[i:i + _PLAYER_RUN]) for i in range(0, max(0, len(seq) - _PLAYER_RUN + 1))}
+    return quotes, runs
+
+
+def is_players_words(sentence: str, quotes: list[str], runs: set[tuple[str, ...]]) -> bool:
+    """The sentence holds the player's quoted words, or retells five words in a row of their line."""
+    from app.interpreter import plain
+
+    low = plain(sentence).lower()
+    if any(q in low for q in quotes):
+        return True
+    if not runs:
+        return False
+    seq = _word_seq(low)
+    return any(tuple(seq[i:i + _PLAYER_RUN]) in runs for i in range(0, max(0, len(seq) - _PLAYER_RUN + 1)))
+
+
+# ---------------------------------------------------------------------------
+# A bound figure takes its person's name (no ask)
+# ---------------------------------------------------------------------------
+
+
+def load_aliases(conn) -> dict[str, dict[str, Any]]:
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (ALIAS_KEY,)).fetchone()
+        data = json.loads(str(row[0] or "{}")) if row else {}
+    except Exception:
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_aliases(conn, aliases: dict[str, dict[str, Any]]) -> None:
+    if not aliases:
+        conn.execute("DELETE FROM settings WHERE key = ?", (ALIAS_KEY,))
+        return
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (ALIAS_KEY, json.dumps(aliases, ensure_ascii=True, sort_keys=True)),
+    )
+
+
+def _looks_like_name(proposed: str) -> bool:
+    words = re.findall(r"[A-Za-z][A-Za-z'’-]*", str(proposed or ""))
+    if not words or not all(w[0].isupper() for w in words):
+        return False
+    lows = [w.lower() for w in words]
+    return not any(w in _HARD or w in _PERSON_NOUNS for w in lows) and not all(w in trade_words() for w in lows)
+
+
+def _name_forms(alias: str, person: str) -> list[str]:
+    """The proposed name, its given name and its family name; not a word the person's own name has."""
+    parts = alias.split()
+    own = {w.lower() for w in person.split()}
+    forms = [alias] + [p for p in (parts[0], parts[-1]) if len(parts) > 1 and len(p) > 2]
+    return [f for f in dict.fromkeys(forms)
+            if f.lower() not in _HARD and not (" " not in f and f.lower() in own)]
+
+
+def _swap(text: str, alias: str, person: dict[str, Any], protected: list[tuple[int, int]],
+          places: list[tuple[int, int]]) -> tuple[str, int]:
+    """Every mention of ``alias`` (full, given, family, possessive) becomes the person's name; the count."""
+    forms = _name_forms(alias, person["name"])
+    if not forms:
+        return text, 0
+    pattern = re.compile(r"(?<![\w'’])(?:" + "|".join(re.escape(f) for f in sorted(forms, key=len, reverse=True))
+                         + r")(?![\w])")
+    code = str(person.get("code") or "")
+    coded = bool(code) and f"[[{code}]]" in text
+    given = person["name"].split()[0]
+    count = [0]
+
+    def repl(m: re.Match[str]) -> str:
+        if _in_spans(m.start(), protected) or _in_spans(m.start(), places):
+            return m.group(0)
+        tail = text[m.end():m.end() + 30]
+        nxt = re.match(r"\s+([A-Za-z]+)", tail)
+        if _CODE_AFTER_RE.match(tail) or (nxt and nxt.group(1).lower() in _PLACE_WORDS):
+            return m.group(0)
+        count[0] += 1
+        if count[0] == 1 and not coded:
+            return f"{person['name']} [[{code}]]" if code else person["name"]
+        return given if count[0] > 1 else person["name"]
+
+    return pattern.sub(repl, text), count[0]
+
+
+def _protected_spans(text: str, player_line: str) -> list[tuple[int, int]]:
+    from app.interpreter import units
+
+    quotes, runs = player_word_runs(player_line)
+    if not quotes and not runs:
+        return []
+    return [(a, b) for a, b, s in units(text) if is_players_words(s, quotes, runs)]
+
+
+def _mend_pronouns(conn, text: str, person: dict[str, Any], alias: str) -> str:
+    """He/she after the person's swapped name, where they are the only person (prose_state's repair); noted."""
+    from app import prose_state
+
+    key = {"he": "he", "she": "she"}.get(str(person.get("pronouns") or "").split("/")[0].strip().lower(), "")
+    if not key:
+        return text
+    names = [person["name"], person["name"].split()[0]]
+    others = [str(r[0] or "") for r in conn.execute("SELECT name FROM npcs WHERE id != ?", (int(person["id"]),))]
+    try:
+        not_people = [str(r[0] or "") for r in conn.execute("SELECT name FROM locations")]
+    except Exception:
+        not_people = []
+    fixed, fixes = prose_state.repair_pinned_pronouns(text, [{"names": names, "key": key}], not_people=not_people,
+                                                      others=others)
+    if fixes:
+        turn_ledger.note("name_repair", "pronouns_fixed", person=person["name"], was=alias, sentences=len(fixes))
+    left = prose_state.pronoun_evidence(fixed, names)
+    other = "she" if key == "he" else "he"
+    if left.get(other):
+        turn_ledger.note("name_repair", "pronouns_left", person=person["name"], was=alias, wanted=key,
+                         sentences=int(left[other]))
+    return fixed
+
+
+def _person_row(conn, *, npc_id: int = 0, name: str = "") -> dict[str, Any] | None:
+    if npc_id:
+        row = conn.execute("SELECT id, code, name, pronouns, location_id, dead FROM npcs WHERE id = ?", (int(npc_id),)).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT id, code, name, pronouns, location_id, dead FROM npcs WHERE name = ? AND COALESCE(cast_id, '') != '' "
+            "ORDER BY id DESC LIMIT 1", (name,)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def _apply_swaps(conn, text: str, pairs: list[tuple[str, dict[str, Any]]], player_line: str,
+                 decision: str) -> str:
+    from app import census_play
+
+    protected = _protected_spans(text, player_line)
+    places = place_spans(text, place_phrases(conn, census_play.spot_of(conn)))
+    for alias, person in pairs:
+        new_text, count = _swap(text, alias, person, protected, places)
+        if not count:
+            continue
+        turn_ledger.note("name_repair", decision, was=alias, person=person["name"], code=str(person.get("code") or ""),
+                         mentions=count)
+        text = _mend_pronouns(conn, new_text, person, alias)
+        protected = _protected_spans(text, player_line)
+        places = place_spans(text, place_phrases(conn, census_play.spot_of(conn)))
+    return text
+
+
+def swap_bound(conn, result: dict[str, Any], player_input: str = "", turn: int = 0) -> int:
+    """This turn's bound figures wear their person's name in the prose, and are remembered (module doc, 0).
+
+    Called inside apply_turn on its own connection, after the turn's people are
+    filed and before the prose is. Returns how many names were swapped.
+    """
+    from app import census_play
+    from app import world as W
+
+    pairs = census_play.bound_this_turn()
+    if not pairs or not isinstance(result, dict):
+        return 0
+    aliases = load_aliases(conn)
+    todo: list[tuple[str, dict[str, Any]]] = []
+    for proposed, person_name in pairs:
+        if not _looks_like_name(proposed):
+            continue
+        person = _person_row(conn, name=person_name)
+        if person is None or proposed.strip().lower() == str(person["name"]).lower():
+            continue
+        aliases[proposed.strip()] = {"npc_id": int(person["id"]), "code": str(person.get("code") or ""),
+                                     "person": str(person["name"]), "turn": int(turn or 0)}
+        turn_ledger.note("name_repair", "alias_made", was=proposed.strip(), person=person["name"], turn=int(turn or 0))
+        todo.append((proposed.strip(), person))
+    if not todo:
+        return 0
+    save_aliases(conn, aliases)
+    text = W._narration_text_of(result)
+    if not text.strip():
+        return 0
+    new_text = _apply_swaps(conn, text, todo, W._player_line(player_input), "bound_swapped")
+    if new_text != text:
+        W._set_narration_text(result, new_text)
+    return len(todo)
+
+
+def swap_aliases(conn, text: str, player_line: str) -> str:
+    """Names kept from earlier bindings become their person's name (no ask); an alias a real person now wears ends."""
+    aliases = load_aliases(conn)
+    if not aliases:
+        return text
+    here_row = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+    here = int(here_row[0] or 0) if here_row else 0
+    keep: dict[str, dict[str, Any]] = {}
+    todo: list[tuple[str, dict[str, Any]]] = []
+    for alias, rec in aliases.items():
+        person = _person_row(conn, npc_id=int((rec or {}).get("npc_id") or 0))
+        if person is None or int(person.get("dead") or 0):
+            turn_ledger.note("name_repair", "alias_ended", was=alias, why="person gone")
+            continue
+        given = alias.split()[0].lower()
+        real = conn.execute(
+            "SELECT name FROM npcs WHERE location_id = ? AND id != ? AND COALESCE(dead, 0) = 0", (here, int(person["id"]))
+        ).fetchall()
+        if any(str(r[0] or "").lower() == alias.lower() or str(r[0] or "").lower().split()[:1] == [given]
+               for r in real):
+            turn_ledger.note("name_repair", "alias_ended", was=alias, why="a real person of that name is here")
+            continue
+        keep[alias] = rec
+        todo.append((alias, person))
+    if keep != aliases:
+        save_aliases(conn, keep)
+    if not todo:
+        return text
+    return _apply_swaps(conn, text, todo, player_line, "alias_swapped")
 
 
 # ---------------------------------------------------------------------------
@@ -302,7 +833,7 @@ def label_for(person: dict[str, Any], *, opens: bool) -> tuple[str, str]:
 
 
 def _fill(text: str, start: int, end: int, unit_end: int, name: str, person: dict[str, Any], unit_start: int) -> str:
-    """The fault and any repeat of the same name in the same sentence, replaced; the rest untouched."""
+    """The fault's name words and any repeat of the same name in the same sentence, replaced; the rest untouched."""
     first, later = label_for(person, opens=_opens_sentence(text, start, unit_start))
     head, tail = text[:start], text[end:unit_end]
     rest = text[unit_end:]
@@ -311,52 +842,67 @@ def _fill(text: str, start: int, end: int, unit_end: int, name: str, person: dic
 
 
 def repair_turn(result: dict[str, Any], player_input: str, prompt_context: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """Find, ask, fill or cut (module doc). Writes the turn's prose back when it changed. Returns the repairs."""
+    """Swap aliases, then find, ask, fill or cut (module doc). Writes the turn's prose back when it changed."""
     from app import census_play
     from app.db import connect
     from app.interpreter import FLOOR_CHARS, FLOOR_SHARE, _cut, plain, units
-    from app.narration_pipeline import player_quotes
     from app import world as W
 
     text = W._narration_text_of(result)
     if not text.strip():
         return []
+    player_line = W._player_line(player_input)
     with connect().closing() as conn:
+        swapped = swap_aliases(conn, text, player_line)
+        conn.commit()
+        if swapped != text:
+            W._set_narration_text(result, swapped)
+            text = swapped
         spot = census_play.spot_of(conn)
         if spot is None:
             return []
         handed = handed_people(prompt_context)
         proposed = [str(n.get("name") or "") for n in result.get("npcs") or []
                     if isinstance(n, dict) and not str(n.get("code") or "").strip()]
-        look = Lookup(conn, handed, W._player_line(player_input), spot, proposed)
+        look = Lookup(conn, handed, player_line, spot, proposed)
         spans = units(text)
         faults = find_faults(text, spans, look)
     if not faults:
         return []
+    proposed_words = {w for name in proposed for w in _words_of(name)}
+    quotes, runs = player_word_runs(player_line)
+    open_faults: list[dict[str, Any]] = []
+    for fault in faults:
+        sentence = plain(spans[fault["unit"]][2])
+        if is_players_words(spans[fault["unit"]][2], quotes, runs):
+            turn_ledger.note("name_repair", "player_words_left", name=fault["name"], sentence=sentence[:200])
+        elif _words_of(fault["name"]) and _words_of(fault["name"]) <= proposed_words:
+            turn_ledger.note("name_repair", "left_for_binder", name=fault["name"], sentence=sentence[:200])
+        elif not handed:
+            turn_ledger.note("name_repair", "unbound_name", name=fault["name"], sentence=sentence[:240])
+        else:
+            open_faults.append(fault)
+    if not open_faults:
+        return []
     if not model_wrote(result):
-        turn_ledger.note("name_repair", "not_asked_no_model", names=[f["name"] for f in faults][:6])
+        turn_ledger.note("name_repair", "not_asked_no_model", names=[f["name"] for f in open_faults][:6])
         return []
     ask = _ASK_OVERRIDE[0] or model_ask(result)
     if ask is None:
         return []
-    quotes = [q.lower() for q in player_quotes(W._player_line(player_input)) if q]
     repairs: list[dict[str, Any]] = []
     to_cut: list[tuple[int, int, str]] = []
     fills: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    for fault in faults[:MAX_REPAIRS]:
+    for fault in open_faults[:MAX_REPAIRS]:
         u_start, u_end, sentence = spans[fault["unit"]]
-        if any(q in plain(sentence).lower() for q in quotes):
-            turn_ledger.note("name_repair", "player_words_left", name=fault["name"], sentence=plain(sentence)[:200])
-            continue
         reply: Any = None
         started = time.time()
         error = ""
-        if handed:
-            try:
-                reply = ask(PHASE, ask_pick(plain(sentence), fault["name"], handed), MAX_TOKENS)
-            except Exception as exc:  # the model is down or slow: no answer, the sentence is cut
-                error = f"{type(exc).__name__}: {exc}"[:200]
-        picked = read_pick(reply, len(handed)) if handed else 0
+        try:
+            reply = ask(PHASE, ask_pick(plain(sentence), fault["name"], handed), MAX_TOKENS)
+        except Exception as exc:  # the model is down or slow: no answer, the sentence is cut
+            error = f"{type(exc).__name__}: {exc}"[:200]
+        picked = read_pick(reply, len(handed))
         record = {"name": fault["name"], "sentence": plain(sentence)[:240], "reply": str(reply or "")[:60],
                   "seconds": round(time.time() - started, 3)}
         if error:

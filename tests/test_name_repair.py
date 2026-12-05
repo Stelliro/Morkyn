@@ -30,8 +30,8 @@ def tearDownModule():
 
 
 def _unused_names(count: int) -> list[str]:
-    """Given names from the registries that nobody in this save wears and that are no common word."""
-    from app import name_registry, name_repair
+    """Given names from the registries that nobody in this save wears and that are a name and nothing else."""
+    from app import census_play, name_registry, name_repair
     from app.db import connect
 
     with connect().closing() as conn:
@@ -42,10 +42,12 @@ def _unused_names(count: int) -> list[str]:
             taken |= {w.lower() for w in str(name).split()}
         for (name,) in conn.execute("SELECT name FROM locations"):
             taken |= {w.lower() for w in str(name).split()}
+        look = name_repair.Lookup(conn, [], "", census_play.spot_of(conn))
     out: list[str] = []
     for given in name_registry.given_names("common", "medieval", "male"):
         low = given.lower()
-        if low in taken or low in name_repair._COMMON_OPENERS or not given.isalpha() or len(given) < 4:
+        if low in taken or look.kind(given) != "strong" or not look.is_name_word(given) \
+                or not given.isalpha() or len(given) < 4:
             continue
         out.append(given)
         if len(out) >= count:
@@ -79,15 +81,146 @@ class NameRepair(unittest.TestCase):
         npcs = [dict(r) for r in self.people]
         return {"current_location": {"id": int(self.info["venue"]), "npcs": npcs}}
 
-    def _repair(self, text: str, player_input: str = "I look around.", traced: bool = True) -> tuple[str, list, list]:
+    def _repair(self, text: str, player_input: str = "I look around.", traced: bool = True,
+                context: dict | None = None) -> tuple[str, list, list]:
         from app import name_repair, world
 
         result = {"narration": text, "narration_segments": [{"label": "scene", "text": text}]}
         if traced:
             result["_model_trace"] = [{"event": "request"}]
         with play._census_on(), play._notes() as notes:
-            repairs = name_repair.repair_turn(result, player_input, self._context())
+            repairs = name_repair.repair_turn(result, player_input, self._context() if context is None else context)
         return world._narration_text_of(result), repairs, notes
+
+    def _asked_names(self) -> list[str]:
+        import re
+
+        return [re.search(r'"([^"]+)" is nobody here', p).group(1) for p in self.asked]
+
+    # -- What is a name word (run census2, 2026-12-05) ----------------------
+
+    def test_word_class_a_common_word_opening_a_quote_is_no_name(self):
+        """census2 T3: "May" in "... near Thornhallow. May I come in and explain further?" was a name; the quote was cut."""
+        self.reply = "0"
+        text = ("The door opens a crack and an eye looks you over. "
+                "\"I was hoping to speak with you about some odd occurrences I've been tracking near the river. "
+                "May I come in and explain further?\" The eye blinks, and the door opens wider.")
+        shipped, repairs, _notes = self._repair(text, player_input="I knock again and wait.")
+        self.assertEqual(self.asked, [])
+        self.assertEqual(shipped, text)
+        self.assertEqual(repairs, [])
+
+    def test_word_class_pronouns_and_their_contractions_are_no_names(self):
+        """census2 T5 "You wouldn't happen ...", T6 "He's polishing a pair of saddles ...", T10 "She's no nonsense"."""
+        keeper = self.people[0]
+        given = keeper["name"].split()[0]
+        self.reply = "0"
+        text = ("The street is quiet at this early hour. "
+                "\"The place is shut for now. You wouldn't happen to be looking for anyone?\" "
+                "He's polishing a pair of saddles on a stool outside the general store across the way. "
+                f"\"{given}? She's no nonsense, keeps things tidy and runs a tight ship.\"")
+        shipped, repairs, _notes = self._repair(text)
+        self.assertEqual(self.asked, [])
+        self.assertEqual(shipped, text)
+        self.assertEqual(repairs, [])
+
+    def test_word_class_a_trade_word_said_as_an_address_is_no_name(self):
+        """census2 T10: '"Mind your manners with the customers, Porter," Cuthbert scolds mildly.' became
+        "..., Albreda Butler [[A]]," and the speaker scolded the wrong person."""
+        keeper = self.people[0]
+        given = keeper["name"].split()[0]
+        text = ("The room is warm and the fire is high. "
+                f"\"Mind your manners with the customers, Porter,\" {given} scolds mildly. "
+                "Somebody laughs at a table near the door.")
+        shipped, repairs, _notes = self._repair(text)
+        self.assertNotIn("Porter", self._asked_names())
+        self.assertEqual(shipped, text)
+        self.assertEqual(repairs, [])
+
+    def test_word_class_a_trade_family_name_next_to_a_given_name_is_a_name(self):
+        """The same trade word with a given name before it is a person ("Jory Porter"), asked as one name."""
+        bad = _unused_names(1)[0]
+        text = ("The room is warm and the fire is high. "
+                f"{bad} Porter wipes down the bar and grins at you. Somebody laughs at a table near the door.")
+        self._repair(text)
+        self.assertEqual(self._asked_names(), [f"{bad} Porter"])
+
+    # -- Place names are not people ---------------------------------------
+
+    def test_place_class_a_venue_and_a_street_are_no_names(self):
+        """census2 T4 "You stand outside Fowler and Daughters tavern ..." (flagged) and T8 "... just off Rooke Alley
+        in the Copper Market ward." (asked, answered 0, a true sentence giving directions cut)."""
+        self.reply = "0"
+        text = ("The morning is cold and grey over the rooftops. "
+                "You stand outside Fowler and Daughters tavern, a sturdy wooden sign creaking in the morning breeze "
+                "above your head. "
+                "The shop is about 1 minute northwest from where you now stand, just off Rooke Alley in the Copper "
+                "Market ward. Somebody laughs at a table near the door.")
+        shipped, repairs, _notes = self._repair(text)
+        self.assertEqual(self.asked, [])
+        self.assertEqual(shipped, text)
+        self.assertEqual(repairs, [])
+
+    def test_place_class_a_street_of_the_tiles_grid_is_no_name(self):
+        """A street the town grid holds for the player's tile is a place, whatever its words."""
+        from app import census_play, town_grid as tg, town_moves as tm
+        from app.db import connect
+
+        with connect().closing() as conn:
+            spot = census_play.spot_of(conn)
+            town = tg.get_cell(conn, tm.world_chart(conn), spot["cx"], spot["cy"])
+        street = next(s for s in town["streets"] if len(s.split()) >= 2)
+        self.reply = "0"
+        text = (f"The room is warm and the fire is high. The keeper says the stall is down on {street} by the well. "
+                "Somebody laughs at a table near the door.")
+        shipped, _repairs, _notes = self._repair(text)
+        self.assertEqual(self.asked, [])
+        self.assertEqual(shipped, text)
+
+    # -- The player's own words -------------------------------------------
+
+    def test_player_words_class_the_players_line_retold_is_never_cut(self):
+        """census2 T3: the player's own line, retold in quotes, was cut whole ("... May I come in and explain
+        further?")."""
+        bad = _unused_names(1)[0]
+        self.reply = "0"
+        line = ("I'm Wren, a hedge-mage's apprentice. I was hoping to speak with you about some odd "
+                "occurrences. May I come in and explain further?")
+        text = ("The door opens a crack and an eye looks you over. "
+                f"\"{bad}? I'm Wren, a hedge-mage's apprentice. I was hoping to speak with you about some odd "
+                "occurrences. May I come in and explain further?\" The eye blinks, and the door opens wider.")
+        shipped, _repairs, notes = self._repair(text, player_input=line)
+        self.assertEqual(self.asked, [])
+        self.assertEqual(shipped, text)
+        self.assertTrue(any(n[:2] == ("name_repair", "player_words_left") for n in notes))
+
+    # -- Nobody here ------------------------------------------------------
+
+    def test_nobody_here_class_an_unknown_name_is_noted_not_cut(self):
+        """census2 T2, an empty street: "I'm Jory Whitlock, cellarman at Fowler and Daughters Tavern ..." was cut
+        without an ask, and the stranger's whole introduction vanished."""
+        self.reply = "0"
+        text = ("You step out onto the street at dawn's early light, boots crunching on the gravel. "
+                "He nods to you as he passes. \"I'm Jory Whitlock, cellarman at Fowler and Daughters Tavern. "
+                "The place doesn't open 'til eleven, but I've got deliveries before then. What brings you out so early?\"")
+        shipped, repairs, notes = self._repair(text, context={"current_location": {"id": int(self.info["venue"]),
+                                                                                  "npcs": []}})
+        self.assertEqual(self.asked, [])
+        self.assertEqual(shipped, text)
+        self.assertEqual(repairs, [])
+        unbound = [n for n in notes if n[:2] == ("name_repair", "unbound_name")]
+        self.assertEqual(unbound[0][2]["name"], "Jory Whitlock")
+
+    # -- The ask's result -------------------------------------------------
+
+    def test_ask_class_the_fill_replaces_only_the_name_words(self):
+        """A filled name keeps the title and every other word: "Master <name> nods" -> "Master <person> nods"."""
+        bad = _unused_names(1)[0]
+        keeper = self.people[0]
+        text = f"The room is warm and the fire is high. Master {bad} nods to you from behind the bar."
+        shipped, _repairs, _notes = self._repair(text)
+        self.assertEqual(shipped, "The room is warm and the fire is high. "
+                                  f"Master {keeper['name']} [[{keeper['code']}]] nods to you from behind the bar.")
 
     def test_a_wrong_name_is_filled_with_the_picked_person_in_that_sentence_only(self):
         bad = _unused_names(1)[0]
@@ -212,6 +345,111 @@ class NameRepair(unittest.TestCase):
         self.assertEqual(name_repair.read_pick("0", 3), 0)
         self.assertIsNone(name_repair.read_pick("5", 3))
         self.assertIsNone(name_repair.read_pick("nobody", 3))
+
+
+class BoundFigure(unittest.TestCase):
+    """census2 T5-T10: the engine bound "Cuthbert Dale" (a man) to the census person Albreda Butler (a woman,
+    porter) and the story went on calling him Cuthbert for four turns beside "Albreda Butler [[A]]"."""
+
+    def setUp(self):
+        from app import name_repair
+
+        self.info = play._fresh()
+        with play._census_on():
+            play._seat()
+        people = play._rows("SELECT * FROM npcs WHERE COALESCE(cast_id, '') != '' ORDER BY id")
+        self.person = next((p for p in people if p["pronouns"] == "she"), people[0])
+        self.wrong = "He" if self.person["pronouns"] == "she" else "She"
+        self.right = "She" if self.wrong == "He" else "He"
+        self.asked: list = []
+        self.previous = name_repair.set_pick_ask(lambda *a: self.asked.append(a) or "1")
+
+    def tearDown(self):
+        from app import name_repair
+
+        name_repair.set_pick_ask(self.previous)
+
+    def _bind_turn(self, text: str) -> tuple[str, list]:
+        from app import census_play, name_repair, world
+        from app.db import connect
+
+        census_play._REPORT.value = None
+        census_play._report()["bound"].append(f"Cuthbert Dale -> {self.person['name']} (shell)")
+        result = {"narration": text, "narration_segments": [{"label": "scene", "text": text}]}
+        try:
+            with play._census_on(), play._notes() as notes, connect().closing() as conn:
+                name_repair.swap_bound(conn, result, "I wave.", 6)
+                conn.commit()
+        finally:
+            census_play._REPORT.value = None
+        return world._narration_text_of(result), notes
+
+    def test_bound_class_the_proposed_name_becomes_the_person_with_no_ask(self):
+        """census2 T6: "I'm Cuthbert, porter at the pawn shop." and "He looks up" after the bind."""
+        name, code = self.person["name"], self.person["code"]
+        text = ("You approach Cuthbert, who is sitting on a stool outside the pawn shop. "
+                f"{self.wrong} looks up as you near and greets you with a smile.\n"
+                "\"Good morrow,\" comes the answer. \"I'm Cuthbert Dale, porter at the pawn shop.\"")
+        shipped, notes = self._bind_turn(text)
+        self.assertNotIn("Cuthbert", shipped)
+        self.assertIn(f"You approach {name} [[{code}]], who is sitting", shipped)
+        self.assertIn(f"I'm {name.split()[0]}, porter", shipped)
+        self.assertIn(f"{self.right} looks up", shipped)
+        self.assertEqual(self.asked, [])
+        self.assertTrue(any(n[:2] == ("name_repair", "bound_swapped") for n in notes))
+        self.assertTrue(any(n[:2] == ("name_repair", "alias_made") for n in notes))
+
+    def test_bound_class_the_alias_holds_next_turn_and_ends_when_a_real_namesake_is_here(self):
+        """census2 T7-T10: "Cuthbert" again next turn ('"Mind your manners ...," Cuthbert scolds mildly')."""
+        from app import name_repair, world
+        from app.db import connect
+
+        self._bind_turn("\"I'm Cuthbert Dale,\" comes the answer from the stool by the door.")
+        text = ("The room is warm and the fire is high. "
+                "Cuthbert's apron is stained, and Cuthbert scolds mildly. Somebody laughs at a table near the door.")
+        result = {"narration": text, "narration_segments": [{"label": "scene", "text": text},],
+                  "_model_trace": [{"event": "request"}]}
+        npcs = play._rows("SELECT * FROM npcs WHERE COALESCE(cast_id, '') != '' ORDER BY id")
+        context = {"current_location": {"id": int(self.info["venue"]), "npcs": npcs}}
+        with play._census_on(), play._notes() as notes:
+            name_repair.repair_turn(result, "I look around.", context)
+        shipped = world._narration_text_of(result)
+        given = self.person["name"].split()[0]
+        self.assertIn(f"{self.person['name']} [[{self.person['code']}]]'s apron is stained, and {given} scolds",
+                      shipped)
+        self.assertEqual(self.asked, [])
+        self.assertTrue(any(n[:2] == ("name_repair", "alias_swapped") for n in notes))
+        # A real Cuthbert is seated here: the alias ends, the name is his.
+        with connect().closing() as conn:
+            conn.execute("INSERT INTO npcs (code, location_id, name, role, summary) VALUES ('ZY', ?, 'Cuthbert Pyle', "
+                         "'drover', '')", (int(self.info["venue"]),))
+            conn.commit()
+        result = {"narration": text, "narration_segments": [{"label": "scene", "text": text}]}
+        with play._census_on(), play._notes() as notes:
+            name_repair.repair_turn(result, "I look around.", context)
+        self.assertIn("Cuthbert's apron", world._narration_text_of(result))
+        self.assertTrue(any(n[:2] == ("name_repair", "alias_ended") for n in notes))
+        with connect().closing() as conn:
+            self.assertEqual(name_repair.load_aliases(conn), {})
+
+    def test_bound_class_through_a_turn_the_prose_wears_the_bound_persons_name(self):
+        """The whole turn: a named bartender the census binds is never shown under the model's name."""
+        with play._census_on():
+            out = play._play(narration="A broad man behind the bar nods at you. \"I'm Garrick,\" he says. "
+                                       "The fire crackles and the talk is loud.",
+                             npcs=[{"name": "Garrick", "role": "bartender", "summary": "behind the bar"}])
+        from app import world
+
+        shipped = world._narration_text_of(out.get("turn") or out)
+        self.assertNotIn("Garrick", shipped)
+        seated = play._rows("SELECT name, code FROM npcs WHERE COALESCE(cast_id, '') != '' ORDER BY id")
+        self.assertTrue(any(f"{r['name']} [[{r['code']}]]" in shipped for r in seated), shipped)
+        journal = play._rows("SELECT content FROM journal WHERE kind = 'narration' ORDER BY id DESC LIMIT 1")
+        self.assertNotIn("Garrick", journal[0]["content"])
+        self.assertIn("Garrick", play._scalar("SELECT value FROM settings WHERE key = 'name_aliases'"))
+        with play._census_on():
+            world.rewind_last_turn()
+        self.assertIsNone(play._scalar("SELECT value FROM settings WHERE key = 'name_aliases'"))
 
 
 class Off(unittest.TestCase):

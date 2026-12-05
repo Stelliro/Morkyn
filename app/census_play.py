@@ -92,6 +92,13 @@ def _report() -> dict[str, list]:
     return rep
 
 
+def bound_this_turn() -> list[tuple[str, str]]:
+    """This turn's (name or word the model gave, census person's name) pairs, read from the turn's report."""
+    rep = getattr(_REPORT, "value", None) or {}
+    found = (re.match(r"(.+?) -> (.+) \([^()]*\)$", str(entry)) for entry in rep.get("bound") or [])
+    return [(m.group(1), m.group(2)) for m in found if m]
+
+
 def _flush_report() -> None:
     rep = getattr(_REPORT, "value", None)
     _REPORT.value = None

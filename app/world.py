@@ -31810,6 +31810,19 @@ def apply_turn(
                 )
         except Exception:
             pass
+        # A figure the census bound this turn wears its person's name in the prose,
+        # and the name the model gave it is kept as an alias (AI_RPG_CENSUS=on;
+        # app/name_repair.py, step 0): no ask.
+        try:
+            from app import census as _census_names
+
+            if _census_names.enabled():
+                from app import name_repair
+
+                if name_repair.swap_bound(conn, result, player_input, turn):
+                    narration = _narration_text(result)
+        except Exception as exc:
+            turn_ledger.note("name_repair", "bound_swap_crashed", error=f"{type(exc).__name__}: {exc}"[:200])
 
         conn.execute("INSERT INTO journal (turn, kind, content) VALUES (?, ?, ?)", (turn, input_kind[:40] or "player", player_input[:2000]))
         conn.execute(
@@ -35708,6 +35721,10 @@ def play_turn(
                 seated_now = census_play.seat_turn(
                     c_seat, pre_rows=pre_snapshot_rows,
                     reason=input_kind if input_kind in {"opening", "wait"} else "turn")
+                # The names kept for bound figures (app/name_repair.py) go back with a rewind.
+                from app import name_repair as _name_repair
+
+                _snapshot_setting(c_seat, _name_repair.ALIAS_KEY, pre_snapshot_rows)
             if seated_now:
                 context = get_state(include_hidden=True)
         except Exception as exc:
