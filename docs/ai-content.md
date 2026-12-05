@@ -162,6 +162,9 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   leave the handed place; `npcs_out_of_view`), asks_someone_else / pick_addressed(exclude_codes=),
   census_play.street_service_payee, world._clerk_take_just_bought, turn_dsl._only_field_labels,
   clerk_scene.is_purse_check (fact "Your purse holds ..."); tests/test_census_run10.py.
+- Census run 11 fixes (2026-12-06): clerk_line.show_purse (engine inserts the purse line), stall asks pick
+  sellers (`_STALL_RE`), world._CENSUS_ASKS_THEIR_NAME_RE, name_repair.swap_picked_intro / _in_self_intro,
+  census_play._after_quote_sex / _prose_all_sex, same_spot(walked=True); tests/test_census_run11.py.
 - The census (2026-12-05): app/census.py, everyone written at world creation and daily births and deaths rolled by
   tile, behind AI_RPG_CENSUS (off by default); tests/test_census.py.
 - People made before the game, slice A (2026-12-05): app/cast.py, the seeded cast of a town cell (keepers, staff,

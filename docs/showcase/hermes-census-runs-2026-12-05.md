@@ -265,6 +265,6 @@ partner and picked a carter; both coin counts were handed as a fact ("Your purse
 | M2 | The keeper's pronoun flips | Orenge Bouchard is "he", "she", "he" from T15 to T20, a bearded man in one turn; the pronoun repair acted 9 times. To be traced against the census sex. |
 | M3 | The engine-made outsider's name and sex disagree | "Wilmot Tolley", sex female, made for "the patron at the next table". |
 | M4 | People met stay beside the player | T10 to T14: the sedan bearer "at your side" at the market and the tavern door, the rag seller "across the way" at the tavern. To be traced: a hold that follows, or prose. |
-| M5 | A walk to the market did not move the player | T10: "You lean on the rough brick wall of Cropper's Bakery". |
+| M5 | Not a fault | The walk to the market was made (the player's street point moved); the sentence quoted was the turn before. |
 | M6 | A nickname cut with the sentence | T12: "I'm Marjorie Cropper, but most folks call me Marjorie or just 'Mags' these days." cut for "Mags". |
 | M7 | Prose | The story speaks the player's lines (T2, T17, T19); a closed tavern opened by a wine seller (T13); "Evening" at 11:00. Older classes. |
