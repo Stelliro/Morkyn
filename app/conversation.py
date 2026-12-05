@@ -70,6 +70,22 @@ _UNSEEN_RE = re.compile(
     r"\bcome\s+out\b|\bstep\s+(?:out|forward|into\s+the\s+light)\b",
     re.IGNORECASE,
 )
+# The player's own step or coming out ("I step out onto the street", "we come out of the shop") is their move,
+# not a call to someone unseen to step out (census run 9, U2: T7 "I step out onto the street and ask the first
+# person I see their name and trade." was read as "unseen" and nobody was picked).
+_OWN_MOVE_BEFORE_RE = re.compile(r"\b(?:I|we)\s+(?:then\s+|\w+ly\s+)?$", re.IGNORECASE)
+
+
+def _calls_unseen(text: str) -> bool:
+    """A call to someone unseen (``_UNSEEN_RE``) that is not the player's own step or coming out."""
+    for m in _UNSEEN_RE.finditer(text):
+        word = m.group(0).split()[0].lower()
+        if word in {"step", "come"} and _OWN_MOVE_BEFORE_RE.search(text[max(0, m.start() - 30):m.start()]):
+            continue
+        return True
+    return False
+
+
 _QUOTE_RE = re.compile(r'"([^"]*)"|“([^”]*)”')
 _TAG_RE = re.compile(r"@([A-Za-z0-9_'’-]+)")
 # Words right before a name that make the name the one being spoken to.
@@ -757,7 +773,7 @@ def resolve(context: dict[str, Any], player_input: str, state: dict[str, Any] | 
         out["called"] = called
         out["names"] = {**out["names"], **{row["code"]: row["name"] for row in elsewhere if row["code"] in called}}
         return out
-    if text and _UNSEEN_RE.search(text):
+    if text and _calls_unseen(text):
         done([], "none")
         out["rule"] = "unseen"
         return out

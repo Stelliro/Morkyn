@@ -329,8 +329,9 @@ class Binding(unittest.TestCase):
             got = _upsert({"name": "Bertram Vole", "role": "airship pilot"})
             row = _rows("SELECT * FROM npcs WHERE id = ?", got)[0]
         self.assertEqual(row["cast_id"], "")
-        self.assertEqual(row["kind"], "Pilot")
-        self.assertEqual(row["name"], "Pilot 1")
+        # Named by the engine from the registries, the trade the op gave (census run 9, U1).
+        self.assertEqual(int(row["outsider"]), 1)
+        self.assertEqual(row["role"], "airship pilot")
         self.assertEqual(_scalar("SELECT COUNT(*) FROM npcs WHERE name = 'Bertram Vole'"), 0)
 
     def test_a_creature_is_an_outsider_and_a_hostile_one_too(self):
@@ -419,8 +420,13 @@ class Binding(unittest.TestCase):
                 conn.execute("UPDATE player SET current_location_id = ? WHERE id = 1", (int(cur.lastrowid),))
                 moor = int(cur.lastrowid)
             got = _upsert({"name": "Bertram Vole", "role": "airship pilot", "location": "Lonely Moor"})
-        row = _rows("SELECT * FROM npcs WHERE id = ?", got)[0]
-        self.assertEqual(row["name"], "Bertram Vole")
+            raider = _upsert({"name": "Sly Tom", "role": "raider", "attitude": "hostile", "location": "Lonely Moor"})
+        # Off any census tile the model still never makes a person (census run 9, U1): the named figure stays in
+        # the prose; a hostile is numbered by the engine.
+        self.assertFalse(got)
+        self.assertEqual(_scalar("SELECT COUNT(*) FROM npcs WHERE name = 'Bertram Vole'"), 0)
+        row = _rows("SELECT * FROM npcs WHERE id = ?", raider)[0]
+        self.assertEqual(row["name"], "Raider 1")
         self.assertEqual(int(row["location_id"]), moor)
 
 

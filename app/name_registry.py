@@ -457,7 +457,11 @@ def family_names(culture: Any, era: Any = "", sex: str = "male") -> list[str]:
     ``sex`` defaults to the male (dictionary) form; 'female' applies the culture's feminine rule.
     Empty for a single-name culture.
     """
-    reg = registry_for(culture, era)
+    return family_names_in(registry_for(culture, era), sex)
+
+
+def family_names_in(reg: dict[str, Any], sex: str = "male") -> list[str]:
+    """``family_names`` for a registry already chosen."""
     sex = sex if sex in SEXES else "male"
     key = (reg["id"], sex)
     if key not in _FAMILY_CACHE:
@@ -538,7 +542,18 @@ def draw_full_name(
     name (given in the male form; the feminine rule is applied for a woman). Deterministic for the
     state of ``rand``. Returns '' only when every combination is taken. ``used`` is not changed.
     """
-    reg = registry_for(culture, era)
+    return draw_full_name_in(rand, registry_for(culture, era), sex, used, family)
+
+
+def draw_full_name_in(
+    rand: random.Random,
+    reg: dict[str, Any],
+    sex: str,
+    used: Collection[str] = (),
+    family: str | None = None,
+) -> str:
+    """``draw_full_name`` for a registry already chosen (an outsider named from the registry of the town's people:
+    app/census_play.py)."""
     if sex not in SEXES:
         sex = SEXES[rand.randrange(2)]
     if reg["kind"] == "syllables":
@@ -549,11 +564,11 @@ def draw_full_name(
         fam = _feminine(reg.get("feminine", ""), family) if sex == "female" else family
         families = [fam]
     else:
-        families = family_names(culture, era, sex) or [""]
+        families = family_names_in(reg, sex) or [""]
 
     def make(gi: int, fi: int, pi: int) -> str:
         first = first_pool[pi % len(first_pool)] if first_pool else ""
-        return render(culture, givens[gi], families[fi], era=era, first=first)
+        return render_in(reg, givens[gi], families[fi], first=first)
 
     for _ in range(64):
         name = make(rand.randrange(len(givens)), rand.randrange(len(families)),

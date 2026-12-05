@@ -2609,6 +2609,10 @@ def town_contract(conn, chart: dict[str, Any], city: dict[str, Any], pos: dict[s
         found = locate_plot(conn, chart, inside)
         if found is not None:
             block["inside"] = f"{found[3].get('name') or plot_label(found[3])} ({plot_label(found[3])})"
+            # The player's own spot first: inside it, not outside it (census run 9, U6: T16 in the Red Thimble was
+            # handed "at": "outside Red Thimble Tavern (tavern, open)" and written on a bench outside).
+            state = (", open" if _open_at(found[3], minute) else ", closed") if found[3].get("vk") else ""
+            block["at"] = f"inside {found[3].get('name') or 'a ' + plot_label(found[3])} ({plot_label(found[3])}{state})"
     block["places_here"] = _places_here(conn, chart, city, town, i, str(end_pos.get("heading") or ""), know, minute)
     off = _streets_off(town, i)
     if off:

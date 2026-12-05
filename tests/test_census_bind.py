@@ -372,9 +372,13 @@ class TheRungs(unittest.TestCase):
                                                    "summary": "A peddler from another town hawks ribbons."})
                 conn.commit()
         rows = {r["id"]: r for r in _rows("SELECT * FROM npcs WHERE id IN (?, ?)", pilgrim, peddler)}
-        self.assertEqual(rows[pilgrim]["name"], "Pilgrim 1")
+        # A stranger the prose names is an outsider the engine makes with a registry name (census run 9, U1),
+        # never the model's name.
         self.assertEqual(rows[pilgrim]["cast_id"], "")
-        self.assertEqual(rows[peddler]["name"], "Peddler 1")
+        self.assertEqual(int(rows[pilgrim]["outsider"]), 1)
+        self.assertEqual(rows[pilgrim]["role"], "pilgrim")
+        self.assertEqual(int(rows[peddler]["outsider"]), 1)
+        self.assertEqual(rows[peddler]["role"], "peddler")
         self.assertEqual(_scalar("SELECT COUNT(*) FROM npcs WHERE name IN ('Odo', 'Lamb')"), 0)
 
     def test_f_a_trade_nobody_has_binds_someone_in_view_and_the_prose_keeps_its_word(self):

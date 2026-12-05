@@ -453,13 +453,53 @@ _REPORTED_PRICE_ASK_RE = re.compile(
     re.I)
 
 
+# Where the thing asked the price of starts (census run 9, U4: "I ask the young woman how much a bread roll costs."
+# read the item as "young woman how much", "I ask the tapster what a mug of ale costs." as "tapster what a mug").
+# Whoever stands between "ask" and the question word is the one asked, never part of the thing.
+_PRICE_ITEM_START_RE = re.compile(
+    r"\bhow\s+much\s+(?:(?:is|are|was|were|does|do|did|would|will|for|['’]s)\s+)?(?:it\s+for\s+)?|"
+    r"\bwhat\s+(?:do|does|would|will)\s+(?:you|they|he|she)\s+(?:charge|ask|want)\s+for\s+|"
+    r"\bwhat\s+(?:(?:does|do|would|will|did|is|are)\s+)?(?=(?:a|an|the|one|this|that|these|those|some|your|her|his|"
+    r"their)\b)|"
+    r"\b(?:the\s+)?(?:price|cost)\s+(?:of|for)\s+", re.I)
+# Where the thing ends: the price verb, a stop, or the end.
+_PRICE_ITEM_END_RE = re.compile(
+    r"\s+(?:would\s+)?(?:costs?|cost\s+me|goes?\s+for|sells?\s+for|runs?|be|is|are)\b|\s*[?.!,;]|\s+(?:here|today|now|"
+    r"please)\b", re.I)
+_ITEM_LEAD_RE = re.compile(r"^(?:(?:a|an|the|one|this|that|these|those|some|your|her|his|their)\s+)+", re.I)
+
+
+def _item_after_question(text: str, cset: dict[str, Any]) -> str | None:
+    """The thing after the question word of a price ask (``_PRICE_ITEM_START_RE``), up to the price verb or the end."""
+    for m in _PRICE_ITEM_START_RE.finditer(text):
+        rest = text[m.end():]
+        end = _PRICE_ITEM_END_RE.search(rest)
+        noun = _ITEM_LEAD_RE.sub("", (rest[:end.start()] if end else rest).strip()).strip().lower()
+        if noun and len(noun.split()) <= 5 and _is_thing(noun, cset) \
+                and not re.match(r"(?:it|that|this|them|those|these)$", noun):
+            return noun
+    return None
+
+
 def price_question(line: str, cset: dict[str, Any]) -> str | None:
     """The thing the line asks someone the price of, as a question or in the player's report of one ("I ask her how
-    much a bread roll costs"); None when it asks no price or names no thing."""
+    much a bread roll costs"); None when it asks no price or names no thing.
+
+    The thing is read after the question word ("how much is/for/does", "what does/would", "what <a thing> costs",
+    "the price of/for", "what do you charge for"), so the one asked ("the young woman", "the tapster", "her", "the
+    man at the counter") is never part of it; with no question word, as before (``asked_price_thing``)."""
     text = _norm(line)
     if not text or not (asks_a_price(text) or _REPORTED_PRICE_ASK_RE.search(text)):
         return None
-    return asked_price_thing(text, cset)
+    found = _item_after_question(text, cset)
+    if found:
+        return found
+    # No thing after the question word ("A coil of rope, please. How much?"): as before, but a phrase that runs
+    # into the question word is the one asked, not a thing ("the young woman how much").
+    found = asked_price_thing(text, cset)
+    if found and re.search(r"\b(?:how|what|much)\b", found):
+        return None
+    return found
 
 
 def person_object(after: str, people_here: list[dict[str, Any]] | None) -> bool:

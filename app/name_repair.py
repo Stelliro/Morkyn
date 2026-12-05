@@ -278,6 +278,32 @@ _FRAME_BEFORE_RE = re.compile(
 )
 # Someone saying their own name: "I'm Bertram Jessop", "my name is X" (census run 5, F2).
 _SELF_FRAME_RE = re.compile(r"(?:\bI['’]m|\bI am|\bname['’]s|\bname is|\bcall me)[ \t]+$", re.I)
+# The player's line asks someone's name (census run 9, U5).
+_ASKS_NAME_RE = re.compile(
+    r"\b(?:ask\w*|what(?:['’]s|\s+is)|tell\s+me|learn|get)\b[^.?!]{0,40}?\bnames?\b|\bwho\s+(?:are|is)\s+(?:you|they|he|she)\b",
+    re.I)
+_AT_SERVICE_RE = re.compile(r",?\s+at\s+your\s+service\b", re.I)
+
+
+def _answers_a_name(text: str, start: int, end: int, run_tokens: list[str], asks_name: bool) -> bool:
+    """A name given as an answer inside a quote (census run 9, U5: '"Tilda, dearie. Tilda Glover. And who might you
+    be?"' was cut): "X Y, at your service"; or the name is a clause of its own, opening the quote or a sentence in
+    it and closed by a comma or a stop, when the player's line asked a name or the quote repeats the given name
+    with a family name ("Tilda, dearie. Tilda Glover.")."""
+    before = text[:start]
+    in_quote = before.count('"') % 2 == 1 or before.rfind("“") > before.rfind("”")
+    if not in_quote:
+        return False
+    after = text[end:end + 60]
+    if _AT_SERVICE_RE.match(after):
+        return True
+    if not re.search(r"(?:[\"“]|[.!?;]\s)\s*$", before[-8:]) or not re.match(r"\s*[,.!;—–]", after):
+        return False
+    if asks_name:
+        return True
+    first = re.escape(run_tokens[0]) if run_tokens else ""
+    return bool(first and len(run_tokens) == 1
+                and re.match(r"[^\"”]{0,30}?[.!?,]\s+" + first + r"\s+[A-Z][a-z]{2,}\b", after))
 # Greetings and interjections, said rather than addressed (census run 5, H2: '"Hail," she says' had
 # "Hail", a registry name, filled with the speaker's own name). Those a registry also holds as a name
 # (hail, ho, grace, mercy, faith, peace ...) are plain words here: a comma after one is no address.
@@ -535,6 +561,7 @@ class Lookup:
         except Exception:
             pass
         self.typed = _words_of(player_input)
+        self.asks_name = bool(_ASKS_NAME_RE.search(str(player_input or "")))
         # A name the player wrote on an earlier turn is theirs too ("Hazelrigg's" asked
         # about in census4 T8): the capitalised words of their recent lines.
         try:
@@ -815,7 +842,8 @@ def find_faults(text: str, units: list[tuple[int, int, str]], look: Lookup) -> l
             bare = _POSSESSIVE_RE.sub("", run)
             fault = {"unit": index, "start": start, "end": start + len(bare), "name": bare,
                      "sure": _sure(look, kinds, run_tokens, ev, text, end), "frame": ev["frame"],
-                     "intro": bool(_SELF_FRAME_RE.search(text[max(0, start - 30):start]))}
+                     "intro": bool(_SELF_FRAME_RE.search(text[max(0, start - 30):start]))
+                     or _answers_a_name(text, start, start + len(bare), run_tokens, look.asks_name)}
             if fault["sure"]:
                 out.append(fault)
                 found = True
@@ -1066,8 +1094,8 @@ def _person_row(conn, *, npc_id: int = 0, name: str = "") -> dict[str, Any] | No
         row = conn.execute("SELECT id, code, name, pronouns, location_id, dead FROM npcs WHERE id = ?", (int(npc_id),)).fetchone()
     else:
         row = conn.execute(
-            "SELECT id, code, name, pronouns, location_id, dead FROM npcs WHERE name = ? AND COALESCE(cast_id, '') != '' "
-            "ORDER BY id DESC LIMIT 1", (name,)).fetchone()
+            "SELECT id, code, name, pronouns, location_id, dead FROM npcs WHERE name = ? "
+            "AND (COALESCE(cast_id, '') != '' OR COALESCE(outsider, 0) = 1) ORDER BY id DESC LIMIT 1", (name,)).fetchone()
     return dict(row) if row is not None else None
 
 

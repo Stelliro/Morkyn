@@ -58,6 +58,7 @@ SEATING_KEY = "census_seating"
 # How long the story keeps a person it moved before their day takes them back (minutes).
 STORY_AWAY_MINUTES = 240
 _TAG_SEAT = "census_seat"
+_TAG_OUTSIDER = "census_outsider"
 
 # Plot kinds where a stranger needs no explaining: travellers come through gates,
 # drink in inns and trade in markets.
@@ -718,6 +719,8 @@ def seat(conn, person: dict[str, Any], location_id: int, *, pre_rows: dict | Non
         "portrait_eligible": 1, "cast_id": str(person["id"]), "known_facts": "[]",
     }
     fields.update(_workplace_fields(conn, person))
+    if person_row_refused(conn, caller="census_play.seat", name=fields["name"], cast_id=fields["cast_id"]):
+        return 0
     try:
         cursor = conn.execute(
             f"INSERT INTO npcs ({', '.join(fields)}) VALUES ({', '.join('?' for _ in fields)})", tuple(fields.values()))
@@ -2223,7 +2226,7 @@ def bind_figure(conn, location_id: int, *, role: str = "", kind: str = "", sex: 
         _report()["outsiders"].append(f"{out_kind} ({'creature' if creature else 'hostile'})")
         turn_ledger.note("census", "figure_outsider", rule="e", figure=str(label)[:60], words=words[:6], sex=fig["sex"],
                          why="a creature" if creature else "a hostile")
-        return {"outsider": out_kind}
+        return {"outsider": out_kind, "named": False, "sex": fig["sex"]}
     here = int(spot["location_id"])
     binds = _turn_binds(conn)
     key = (fig["name"].lower() if fig["name"] else
@@ -2319,7 +2322,35 @@ def bind_figure(conn, location_id: int, *, role: str = "", kind: str = "", sex: 
     # the figure the prose brings in for that address is them, before memory or anyone in view. Not a figure with a
     # name someone on record wears, a venue's own worker for a patron, or someone whose work the figure contradicts.
     picked = picked_this_turn()
-    if picked and str(picked.get("cast") or "") not in taken and not (
+    if picked and picked.get("outsider") and int(picked.get("npc") or 0) and str(picked.get("kind") or "") == "patron" \
+            and fig["head"] not in VENUE_ROLE_HEADS \
+            and not (fig["name"] and conn.execute(
+                "SELECT 1 FROM npcs WHERE name = ? COLLATE NOCASE AND id != ?", (fig["name"], int(picked["npc"]))).fetchone()):
+        # The outsider the engine made for "a patron" with nobody else in (census run 9, U1): the figure the prose
+        # brings in for that address is them (a patron at the bar too: they are no staff); the model's name for
+        # them is swapped for theirs.
+        row = conn.execute("SELECT * FROM npcs WHERE id = ?", (int(picked["npc"]),)).fetchone()
+        shown = {"female": "she", "male": "he"}.get(fig["sex"], "")
+        if row is not None and shown and str(row["pronouns"] or "") not in ("", shown) and picked.get("fresh"):
+            # Made this turn and never yet shown to the player: the prose's sex is theirs, with a name for it.
+            renamed = outsider_name(conn, spot, fig["sex"],
+                                    int(row["location_id"] or 0), _turn_now(conn), "sex", fig["sex"])
+            if renamed:
+                conn.execute("UPDATE npcs SET name = ?, pronouns = ? WHERE id = ?", (renamed, shown, int(row["id"])))
+                turn_ledger.note("census", "outsider_sex_from_prose", was=str(row["name"]), name=renamed, sex=fig["sex"])
+                row = conn.execute("SELECT * FROM npcs WHERE id = ?", (int(row["id"]),)).fetchone()
+        if row is not None and not int(row["dead"] or 0) and (not shown or str(row["pronouns"] or "") in ("", shown)):
+            npc_id = int(row["id"])
+            binds["figures"][key] = npc_id
+            if name and name.strip().lower() != str(row["name"]).lower():
+                _report()["bound"].append(f"{name.strip()} -> {row['name']} ({source})")
+            trade = str(role or "").strip() or " ".join(words)
+            if trade and str(row["role"] or "") == OUTSIDER_ROLE:
+                conn.execute("UPDATE npcs SET role = ? WHERE id = ?", (trade[:80], npc_id))
+            turn_ledger.note("census", "figure_bound", rule="picked", figure=str(label)[:60], words=words[:6],
+                             person=str(row["name"]), outsider=True, source=source, sex=fig["sex"])
+            return {"bound": npc_id, "rule": "picked"}
+    if picked and str(picked.get("cast") or "") not in taken and not picked.get("outsider") and not (
             fig["name"] and conn.execute("SELECT 1 FROM npcs WHERE name = ? COLLATE NOCASE", (fig["name"],)).fetchone()):
         from app import census as _census
 
@@ -2372,7 +2403,7 @@ def bind_figure(conn, location_id: int, *, role: str = "", kind: str = "", sex: 
         _report()["outsiders"].append(f"{out_kind} (from away)")
         turn_ledger.note("census", "figure_outsider", rule="e", figure=str(label)[:60], words=words[:6], sex=fig["sex"],
                          why="a role only someone from away has" if set(words) & OUTSIDER_WORDS else "the prose has them from away")
-        return {"outsider": out_kind}
+        return {"outsider": out_kind, "named": True, "sex": fig["sex"], "trade": " ".join(words)}
     # A figure the prose places at a named venue that is not the plot the player is at or faces is of
     # THAT venue (census run 6, T5: "Finn", the Red Thimble's keeper at its door, was bound to the smith
     # whose forge the player's save still stood at). Closed with nobody there: left unbound.
@@ -2473,7 +2504,7 @@ def bind_figure(conn, location_id: int, *, role: str = "", kind: str = "", sex: 
         _report()["outsiders"].append(f"{out_kind} (outsider place)")
         turn_ledger.note("census", "figure_outsider", rule="e", figure=str(label)[:60], words=words[:6], sex=fig["sex"],
                          why="nobody of that trade here, and strangers come through this place")
-        return {"outsider": out_kind}
+        return {"outsider": out_kind, "named": True, "sex": fig["sex"], "trade": " ".join(words)}
     # Anyone in view: those not yet handed first (others_here, nearest), then the handed; never
     # someone whose own work the figure's words contradict (census run 3, T2: "a wandering
     # herb-woman ... dealing in potions and poisons" made of the baker working in her bakery).
@@ -2851,9 +2882,17 @@ _STREET_ONE_RE = re.compile(
     re.I)
 
 
+# "Whoever is at the door or inside" of a venue the player stands at (census run 9, U3).
+_DOOR_ONE_RE = re.compile(
+    r"\bwhoever\s+(?:is\s+|['’]s\s+)?(?:at\s+the\s+(?:door|gate)|inside|in\s+there|within|answers|opens|"
+    r"comes\s+to\s+the\s+(?:door|gate))\b|"
+    r"\b(?:anyone|anybody|someone|somebody)\s+(?:who\s+is\s+)?(?:at\s+the\s+(?:door|gate)|inside|in\s+there)\b", re.I)
+
+
 def address_kind(line: str, spot: dict[str, Any] | None) -> str:
-    """What kind of unspecified person the line speaks to: "knock" (whoever answers a house door knocked), "patron"
-    (one of the people inside a venue who do not work it), "street" (the first person seen on a street); "" else."""
+    """What kind of unspecified person the line speaks to: "knock" (whoever answers a house door knocked), "door"
+    (whoever is at the door or inside a building the player stands at), "patron" (one of the people inside a venue
+    who do not work it), "street" (the first person seen on a street); "" else."""
     if not spot:
         return ""
     text = _flat(line)
@@ -2861,6 +2900,8 @@ def address_kind(line: str, spot: dict[str, Any] | None) -> str:
         return ""
     if knocks_at_house(text) and spot.get("point") is not None:
         return "knock"
+    if spot.get("point") is not None and _DOOR_ONE_RE.search(text):
+        return "door"
     if spot.get("plot") is not None and _PATRON_RE.search(text):
         return "patron"
     if spot.get("point") is not None and _STREET_ONE_RE.search(text):
@@ -2876,7 +2917,27 @@ def _known_ids(conn) -> set[str]:
     return {str(c) for c in load_state(conn).get("known") or []}
 
 
-def _pick_pool(conn, kind: str, spot: dict[str, Any], line: str, minute: int) -> list[tuple[dict[str, Any], str]]:
+def _door_plot(conn, spot: dict[str, Any], target_plot: Any = None) -> int | None:
+    """The plot whose door a "door" address is at: the walk's target in this tile, else the plot faced."""
+    parsed = None
+    if target_plot:
+        from app import town_grid as tg
+
+        parsed = tg.parse_plot_id(str(target_plot))
+    if parsed is not None and parsed[0] == str(spot.get("city_id") or ""):
+        local = [int(v) for v in ((spot.get("cell") or {}).get("local") or [])]
+        if not local or [parsed[1], parsed[2]] == local:
+            return int(parsed[3])
+    return _faced_plot(conn, spot)
+
+
+def _hhmm(minute: int) -> str:
+    minute = int(minute) % (24 * 60)
+    return f"{minute // 60:02d}:{minute % 60:02d}"
+
+
+def _pick_pool(conn, kind: str, spot: dict[str, Any], line: str, minute: int,
+               target_plot: Any = None) -> list[tuple[dict[str, Any], str]]:
     """(person, what they are doing) candidates for ``kind``, best first."""
     from app import day_plan, venues
 
@@ -2885,7 +2946,27 @@ def _pick_pool(conn, kind: str, spot: dict[str, Any], line: str, minute: int) ->
     party = _party_cast_ids(conn)
     taken = set(_turn_binds(conn)["taken"])
     out: list[tuple[dict[str, Any], str]] = []
-    if kind == "knock":
+    if kind == "door":
+        # At a venue's door: its keeper or staff when it is open; else (shut, or a house) whoever lives there and
+        # is up (census run 9, U3: the closed Red Thimble's door was answered by the smith the player last spoke to).
+        tile = _tile_map(conn, spot)
+        n = _door_plot(conn, spot, target_plot)
+        if tile is None or n is None:
+            return []
+        _day, at = day_plan._split(minute)
+        vk = str(tile.kind.get(int(n), ""))
+        there = [p for p in day_plan_who_is_at(conn, spot, int(n), minute) if _alive(conn, p)]
+        label = tile.label(int(n)) or vk or "the house"
+        if vk in venues.VENUE_KINDS and tile.open_at(int(n), at):
+            staff = [p for p in there if p.get("workplace") is not None and int(p["workplace"]) == int(n)]
+            staff.sort(key=lambda p: (0 if p.get("role") == "keeper" else 1,) + _adult_first(p, seed))
+            out = [(p, f"at the door of {label}") for p in staff]
+        else:
+            home = [p for p in there if p.get("home") is not None and int(p["home"]) == int(n)
+                    and p.get("doing") != "sleeping"]
+            home.sort(key=lambda p: _adult_first(p, seed))
+            out = [(p, f"answering the door of {label}") for p in home]
+    elif kind == "knock":
         tile = _tile_map(conn, spot)
         for n in _houses_knocked(spot, tile, _faced_plot(conn, spot), line):
             home = [p for p in day_plan_who_is_at(conn, spot, n, minute)
@@ -2914,16 +2995,112 @@ def _pick_pool(conn, kind: str, spot: dict[str, Any], line: str, minute: int) ->
     return [(p, d) for p, d in out if str(p["id"]) not in party and str(p["id"]) not in taken]
 
 
-def pick_addressed(conn, line: str, spot: dict[str, Any] | None = None) -> dict[str, Any] | None:
+def _people_label(conn, people: list[dict[str, Any]]) -> str:
+    """ "A [[X]] and B [[Y]]": names with their codes when they have a row."""
+    parts = []
+    for p in people:
+        row = npc_row_of(conn, p)
+        code = str(row["code"] or "") if row is not None else ""
+        parts.append(f"{p['name']} [[{code}]]" if code else str(p["name"]))
+    if len(parts) <= 1:
+        return "".join(parts)
+    return ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def _none_here_fact(conn, kind: str, spot: dict[str, Any], minute: int, target_plot: Any = None) -> str:
+    """The fact handed when an unspecified address finds nobody (census run 9, U1/U3), so the narrator need not
+    invent one: who is here instead, or that nobody answers and when the place opens."""
+    from app import day_plan, venues
+
+    tile = _tile_map(conn, spot)
+    if tile is None:
+        return ""
+    _day, at = day_plan._split(minute)
+    if kind == "patron" and spot.get("plot") is not None:
+        n = int(spot["plot"])
+        staff = [p for p in day_plan_who_is_at(conn, spot, n, minute)
+                 if _alive(conn, p) and p.get("workplace") is not None and int(p["workplace"]) == n]
+        staff.sort(key=lambda p: (0 if p.get("role") == "keeper" else 1, str(p["id"])))
+        if staff:
+            return f"No patrons are here yet: only {_people_label(conn, staff[:3])}."
+        return "No patrons are here yet."
+    if kind in ("door", "knock"):
+        n = _door_plot(conn, spot, target_plot) if kind == "door" else None
+        if n is None:
+            return "Nobody answers the door." if kind == "knock" else ""
+        label = tile.label(int(n)) or "the house"
+        vk = str(tile.kind.get(int(n), ""))
+        opens = ""
+        if vk in venues.VENUE_KINDS and not tile.open_at(int(n), at):
+            o, _c = tile.hours(int(n))
+            if o >= 0:
+                opens = _hhmm(o)
+        return f"Nobody answers at the door of {label}" + (f"; it opens at {opens}." if opens else ".")
+    if kind == "street":
+        return "Nobody is about on this stretch of street just now."
+    return ""
+
+
+def _patron_outsider(conn, spot: dict[str, Any], minute: int) -> dict[str, Any] | None:
+    """In an open inn, tavern, market or gate with no guest in (census run 9, U1): the one outsider of this place,
+    made once by the engine and named from the registries, is the patron the line speaks to.
+
+    The rule: strangers need no explaining in such a place (OUTSIDER_KINDS), so when the line asks for "a patron"
+    and the day plans have nobody in but the staff, the engine makes one traveller here rather than leave the
+    narrator to invent one; an outsider already at this place is reused, so asking twice is the same person.
+    Deterministic (make_outsider: the census seed, the place, the turn). None in a shop or a shut place.
+    """
+    from app import day_plan
+
+    if spot.get("plot") is None or str(spot.get("kind") or "") not in OUTSIDER_KINDS:
+        return None
+    tile = _tile_map(conn, spot)
+    _day, at = day_plan._split(minute)
+    if tile is None or not tile.open_at(int(spot["plot"]), at):
+        return None
+    here = int(spot.get("location_id") or 0)
+    if not here:
+        return None
+    row = conn.execute("SELECT * FROM npcs WHERE location_id = ? AND COALESCE(outsider, 0) = 1 "
+                       "AND COALESCE(dead, 0) = 0 ORDER BY id LIMIT 1", (here,)).fetchone()
+    reused = row is not None
+    if row is None:
+        made = make_outsider(conn, here, spot=spot, source="patron")
+        if not made:
+            return None
+        row = conn.execute("SELECT * FROM npcs WHERE id = ?", (int(made["id"]),)).fetchone()
+    if row is None:
+        return None
+    _TURN.picked = {"cast": "", "npc": int(row["id"]), "kind": "patron", "outsider": True, "fresh": not reused}
+    entry: dict[str, Any] = {
+        "id": int(row["id"]), "code": str(row["code"] or ""), "name": str(row["name"] or ""),
+        "role": str(row["role"] or OUTSIDER_ROLE), "pronouns": str(row["pronouns"] or ""), "presence": "full",
+        "doing": "a guest, from away", "location_id": here,
+    }
+    if not int(row["knows_player_name"] or 0) and not reused:
+        entry["name_known"] = False
+    _report()["held"].append(f"{row['name']} (addressed: patron, outsider)")
+    turn_ledger.note("census", "addressed_picked", kind="patron", person=str(row["name"] or ""),
+                     code=str(row["code"] or ""), trade=str(row["role"] or ""), outsider=True, reused=reused,
+                     candidates=0, spot=figure_place(spot))
+    return {"kind": "patron", "entry": entry, "npc_id": int(row["id"]), "code": str(row["code"] or ""),
+            "name": str(row["name"] or ""), "outsider": True}
+
+
+def pick_addressed(conn, line: str, spot: dict[str, Any] | None = None,
+                   target_plot: Any = None) -> dict[str, Any] | None:
     """The person an unspecified address in the line falls to, picked by the engine before the draft.
 
     ``spot``: where the line is said (the walk's end when the turn walks, else the player's spot). Knock: a member of
-    the household of the nearest house knocked at, adult first; patron: one of the people in the venue who do not
-    work it, someone not yet met first; street: the nearest person in the street not yet met who is no keeper at a
-    shop's door. The person is seated at the spot's place row and held there, remembered for the after-draft binder
-    (bind_figure's rung "picked"), and noted ``census/addressed_picked``. Returns {"kind", "entry" (the narrator's
-    people row), "npc_id", "code", "name"} or None (nothing of that kind, or nobody there: noted
-    ``census/addressed_none_here``).
+    the household of the nearest house knocked at, adult first; door: at the door of the walk's target
+    (``target_plot``) or the plot faced, its keeper or staff when open, else its household; patron: one of the
+    people in the venue who do not work it, someone not yet met first (none in an open inn, tavern, market or
+    gate: the place's outsider, ``_patron_outsider``); street: the nearest person in the street not yet met who is
+    no keeper at a shop's door. The person is seated at the spot's place row and held there, remembered for the
+    after-draft binder (bind_figure's rung "picked"), and noted ``census/addressed_picked``. Returns {"kind",
+    "entry" (the narrator's people row), "npc_id", "code", "name"}; with nobody there, entry None and "fact" (what
+    the narrator is handed instead: ``_none_here_fact``), noted ``census/addressed_none_here``; None for a line
+    with no such address.
     """
     if not active():
         return None
@@ -2932,11 +3109,16 @@ def pick_addressed(conn, line: str, spot: dict[str, Any] | None = None) -> dict[
     if not kind:
         return None
     minute = _minute(conn)
-    pool = _pick_pool(conn, kind, spot, line, minute)
+    pool = _pick_pool(conn, kind, spot, line, minute, target_plot)
     if not pool:
+        if kind == "patron":
+            got = _patron_outsider(conn, spot, minute)
+            if got is not None:
+                return got
+        fact = _none_here_fact(conn, kind, spot, minute, target_plot)
         turn_ledger.note("census", "addressed_none_here", kind=kind, spot=figure_place(spot),
-                         why="nobody of that kind here now")
-        return {"kind": kind, "entry": None, "npc_id": 0, "code": "", "name": ""}
+                         why="nobody of that kind here now", fact=fact)
+        return {"kind": kind, "entry": None, "npc_id": 0, "code": "", "name": "", "fact": fact}
     person, doing = pool[0]
     here = int(spot.get("location_id") or 0)
     npc_id = seat(conn, person, here) if here else 0
@@ -3008,6 +3190,143 @@ def outsider_kind(kind: str) -> str:
     from app import unnamed
 
     return unnamed.kind_title(kind or "traveller") or "Traveller"
+
+
+# ---------------------------------------------------------------------------
+# Who may be a new person row, and the outsider the engine names (census run 9, U1)
+# ---------------------------------------------------------------------------
+#
+# Census run 9, T19: in the Red Thimble, "I turn to a patron and ask their name and trade." The op NPC_NEW
+# "Quentin Fowler" ROLE "alchemist's runner" LOC L1 (the town) reached world._upsert_npc; the binder had no spot
+# for the town's row while the player stood inside the tavern (spot_of: None), so the old filing path inserted
+# the model's person with no cast_id. Every INSERT INTO npcs now asks ``person_row_refused`` first.
+
+OUTSIDER_ROLE = "traveller"
+OUTSIDER_NAME_TRIES = 8
+
+
+def census_world(conn) -> bool:
+    """The switch is on and this save has a census (the people were made at world creation)."""
+    if not active():
+        return False
+    from app import census
+
+    try:
+        return bool(census._meta(conn).get("world"))
+    except Exception:
+        return False
+
+
+def person_row_refused(conn, *, caller: str, name: str = "", cast_id: str = "", kind: str = "",
+                       kind_number: int = 0, outsider: bool = False) -> bool:
+    """With the census on, may this new npcs row be inserted? True = refused (noted ``census/model_person_refused``).
+
+    Let in: a census person (``cast_id``); an engine-numbered row "<Kind> <n>" (an outsider or a creature,
+    app/unnamed.py); an outsider the engine named from the registries (``outsider``, made inside
+    ``minting_outsider``: ``make_outsider``). Anything else is a person the census did not make. The one check
+    every ``INSERT INTO npcs`` makes (tests/test_census_run9.py walks them). Switch off or no census: never refused.
+    """
+    if not census_world(conn):
+        return False
+    if str(cast_id or "").strip():
+        return False
+    kind = str(kind or "").strip()
+    if kind and int(kind_number or 0) > 0:
+        from app import unnamed
+
+        if str(name or "").strip().lower() == unnamed.numbered(kind, int(kind_number)).lower():
+            return False
+    if outsider and minting():
+        return False
+    _report()["refused"].append(f"{name or kind or 'a person'} (no census row: {caller})")
+    turn_ledger.note("census", "model_person_refused", name=str(name or "")[:60], caller=str(caller)[:80],
+                     kind=kind[:40], why="a person row with no census person, no engine number and not an outsider "
+                                         "the engine named")
+    return True
+
+
+def _registry_here(conn, spot: dict[str, Any] | None) -> dict[str, Any]:
+    """The name registry most of the people of this tile were named from (the world's, when the tile has none)."""
+    from app import census
+    from app import name_registry as nr
+
+    row = None
+    if spot is not None:
+        row = conn.execute(
+            "SELECT name_registry, COUNT(*) AS n FROM cast WHERE city_id = ? AND cx = ? AND cy = ? "
+            "AND COALESCE(name_registry, '') != '' GROUP BY name_registry ORDER BY n DESC, name_registry LIMIT 1",
+            (str(spot.get("city_id") or ""), int(spot.get("cx") or 0), int(spot.get("cy") or 0))).fetchone()
+    if row is None:
+        row = conn.execute(
+            "SELECT name_registry, COUNT(*) AS n FROM cast WHERE COALESCE(name_registry, '') != '' "
+            "GROUP BY name_registry ORDER BY n DESC, name_registry LIMIT 1").fetchone()
+    reg = nr.registry(str(row[0])) if row is not None else None
+    if reg is None:
+        meta = census._meta(conn)
+        reg = nr.registry_for(str(meta.get("culture") or ""), _era(conn) or str(meta.get("era") or ""))
+    return reg
+
+
+def outsider_name(conn, spot: dict[str, Any] | None, sex: str, *parts: Any) -> str:
+    """A full name for an outsider, drawn from the registry of the people here (seeded by the census seed and
+    ``parts``), worn by nobody on record or in the census."""
+    import random
+
+    from app import name_registry as nr
+
+    reg = _registry_here(conn, spot)
+    used = {str(r[0] or "").lower() for r in conn.execute("SELECT name FROM npcs")}
+    if spot is not None:
+        used |= {str(r[0] or "").lower() for r in conn.execute(
+            "SELECT name FROM cast WHERE city_id = ? AND cx = ? AND cy = ?",
+            (str(spot.get("city_id") or ""), int(spot.get("cx") or 0), int(spot.get("cy") or 0)))}
+    rand = random.Random(seed_from(_seed(conn), _TAG_OUTSIDER, *[str(p) for p in parts]))
+    for _ in range(OUTSIDER_NAME_TRIES):
+        name = nr.draw_full_name_in(rand, reg, sex, used)
+        if not name:
+            return ""
+        if conn.execute("SELECT 1 FROM cast WHERE name = ? COLLATE NOCASE LIMIT 1", (name,)).fetchone() is None:
+            return name
+        used.add(name.lower())
+    return ""
+
+
+def make_outsider(conn, location_id: int, *, spot: dict[str, Any] | None = None, sex: str = "",
+                  trade: str = "", model_name: str = "", attitude: str = "", summary: str = "",
+                  source: str = "") -> dict[str, Any] | None:
+    """One outsider the engine makes at ``location_id``: a name from the registries (``outsider_name``), the sex
+    the prose shows (else seeded), the trade the prose's words give (else "traveller"), flagged ``outsider``.
+
+    ``model_name``, the name the model wrote for them, is swapped for theirs in the prose like any bound figure's
+    (the turn's report, name_repair.swap_bound). Deterministic by the census seed, the place, the turn and the
+    model's name. None when no name can be drawn.
+    """
+    from app import world as W
+
+    spot = spot if spot is not None else spot_of(conn, location_id)
+    turn = _turn_now(conn)
+    key = str(model_name or "").strip().lower()
+    if sex not in ("female", "male"):
+        sex = ("female", "male")[seed_from(_seed(conn), _TAG_OUTSIDER, "sex", int(location_id), turn, key) % 2]
+    name = outsider_name(conn, spot, sex, int(location_id), turn, key)
+    if not name:
+        turn_ledger.note("census", "outsider_not_named", figure=key[:60], place=int(location_id))
+        return None
+    role = str(trade or "").strip()[:80] or OUTSIDER_ROLE
+    with minting_outsider():
+        row = W.create_shell_npc(conn, int(location_id), presence="event_worthy", power_rank=8, role=role,
+                                 summary=str(summary or "").strip() or "Someone from away.", sex=sex, name=name,
+                                 outsider=True)
+    if not row:
+        return None
+    if str(attitude or "").strip().lower() not in ("", "neutral"):
+        conn.execute("UPDATE npcs SET attitude = ? WHERE id = ?", (str(attitude)[:80], int(row["id"])))
+    if model_name and str(model_name).strip().lower() != name.lower():
+        _report()["bound"].append(f"{str(model_name).strip()} -> {name} ({source or 'outsider'})")
+    _report()["outsiders"].append(f"{name} (named from the registries)")
+    turn_ledger.note("census", "outsider_named", name=name, figure=str(model_name or "")[:60], trade=role, sex=sex,
+                     place=int(location_id), source=source)
+    return row
 
 
 # ---------------------------------------------------------------------------

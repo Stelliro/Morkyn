@@ -1053,6 +1053,9 @@ def _migrate_columns(conn: sqlite3.Connection) -> None:
         # The census person this row is (app/census_play.py, docs/PremadePeople.md 4.2):
         # their id in `cast`; '' = a person the census did not make. Set once, when seated.
         ("cast_id", "TEXT NOT NULL DEFAULT ''"),
+        # 1 = an outsider the engine made and named from the name registries (census run 9, U1): someone from
+        # away with no census row; the only person row with no cast_id the census lets in besides numbered ones.
+        ("outsider", "INTEGER NOT NULL DEFAULT 0"),
     ):
         if column not in npc_columns:
             conn.execute(f"ALTER TABLE npcs ADD COLUMN {column} {definition}")

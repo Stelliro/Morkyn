@@ -2314,6 +2314,7 @@ def create_shell_npc(
     sex: str = "",
     name: str = "",
     kind: str = "",
+    outsider: bool = False,
 ) -> dict[str, Any]:
     """
     Minimal NPC for crowd / one-shot drama. No portrait, no deep stats.
@@ -2350,9 +2351,21 @@ def create_shell_npc(
                     bound = conn.execute("SELECT * FROM npcs WHERE id = ?", (int(answer["bound"]),)).fetchone()
                     return row_to_dict(bound) if bound else {}
                 if answer.get("outsider"):
+                    if answer.get("named") and str(name or "").strip():
+                        # A stranger the prose names where strangers come (census run 9, U1): the engine makes
+                        # them, with a name from the registries; the prose's name is swapped for it.
+                        made = census_play.make_outsider(
+                            conn, int(location_id), sex=sex or str(answer.get("sex") or ""),
+                            trade="" if str(role or "").strip().lower() in generic_roles else str(role),
+                            model_name=str(name), summary=str(summary or ""), source="shell")
+                        return made or {}
                     kind, name = census_play.outsider_kind(str(answer["outsider"])), ""
                 else:
                     return {}
+            elif census_play.census_world(conn) and not str(name or "").strip() and not str(kind or "").strip():
+                # No census spot at this place (the road, an unplotted room): an engine shell is numbered by its
+                # role ("Bandit 1", "Passerby 1"), never a drawn name the census did not make (census run 9, U1).
+                kind = census_play.outsider_kind(str(role or "").strip() or "stranger")
     wanted = str(name or "").strip()
     if wanted and (
         not is_plausible_person_name(wanted)
@@ -2377,6 +2390,11 @@ def create_shell_npc(
         seed if seed is not None else _campaign_draw_seed(conn, "shell_npc_name"),
         sex=sex,
     )
+    from app import census_play as _census_guard
+
+    if _census_guard.person_row_refused(conn, caller="world.create_shell_npc", name=name, kind=kind,
+                                        kind_number=kind_number, outsider=outsider):
+        return {}
     code = _next_alpha_code(conn, "npcs")
     shell = 1 if presence in {"nameless", "background"} else 0
     portrait = 0 if shell else 1
@@ -2408,6 +2426,8 @@ def create_shell_npc(
     )
     if kind_number:
         conn.execute("UPDATE npcs SET kind = ?, kind_number = ? WHERE id = ?", (kind, kind_number, int(cur.lastrowid)))
+    if outsider and _census_guard.minting():
+        conn.execute("UPDATE npcs SET outsider = 1 WHERE id = ?", (int(cur.lastrowid),))
     try:
         from app.local_intel import ensure_npc_clock
 
@@ -7514,7 +7534,7 @@ def _census_hand_walk_end(context: dict[str, Any], player_input: str) -> dict[st
     names = [str(p.get("name") or "") for p in people]
     turn_ledger.note("census", "walk_end_handed", spot=census_play.figure_place(spot), people=names[:8],
                      dropped=[n for n in left if n and n not in names][:8], kind=str((plan or {}).get("kind") or ""))
-    return {"spot": spot, "people": people}
+    return {"spot": spot, "people": people, "target_plot": str(((plan or {}).get("target") or {}).get("plot") or "")}
 
 
 # Conversation rules where the player's own line chose who is spoken to: no pick replaces them.
@@ -7536,9 +7556,26 @@ def _census_pick_addressed(context: dict[str, Any], player_input: str,
         return None
     from app import census_play
 
+    line = _player_line(player_input)
     with connect().closing() as conn:
         spot = (walk_end or {}).get("spot") if isinstance(walk_end, dict) else None
-        picked = census_play.pick_addressed(conn, _player_line(player_input), spot or census_play.spot_of(conn))
+        spot = spot or census_play.spot_of(conn)
+        target = None
+        if census_play.address_kind(line, spot) == "door":
+            # "I walk to the Red Thimble and ask whoever is at the door": the door is the walk's target's, even when
+            # the walk ends within the same stretch of street (census run 9, U3: no walk-end hand-over, so the
+            # smith the player had been talking to answered the closed tavern's door).
+            target = (walk_end or {}).get("target_plot") if isinstance(walk_end, dict) else None
+            if not target:
+                try:
+                    from app.town_moves import plan_turn as plan_town_turn
+
+                    town_turn = plan_town_turn(conn, player_input, input_kind="player", context=context)
+                    plan = (town_turn or {}).get("plan") if isinstance(town_turn, dict) else None
+                    target = ((plan or {}).get("target") or {}).get("plot") if isinstance(plan, dict) else None
+                except Exception as exc:
+                    turn_ledger.note("census", "door_target_failed", error=f"{type(exc).__name__}: {exc}"[:160])
+        picked = census_play.pick_addressed(conn, line, spot, target)
         conn.commit()
     return picked
 
@@ -7580,6 +7617,17 @@ def _census_hand_addressed(context: dict[str, Any], picked: dict[str, Any] | Non
         conv["rule"] = "none"
         conv["group"] = False
         conv["listening"] = list(conv.get("present") or [])
+        # Who is here instead, or that nobody answers and when the place opens (census run 9, U1/U3): one of the
+        # facts the prose keeps, so the narrator need not invent someone.
+        fact = str(picked.get("fact") or "").strip()
+        if fact:
+            facts = [f for f in context.get("census_whereabouts") or [] if f != fact]
+            context["census_whereabouts"] = [fact] + facts
+    if str(picked.get("kind") or "") == "door":
+        # At a door only who answers it is there: the one the player was talking to on the street is not carried to
+        # the door as its answer (census run 9, U3).
+        conv["present"] = [code] if code else []
+        conv["listening"] = []
 
 
 def _census_trim_conversation(context: dict[str, Any], conv: dict[str, Any]) -> dict[str, Any]:
@@ -18602,24 +18650,57 @@ def _census_bind_proposal(
     asked_role = str(npc.get("role") or "")
     if asked_role.strip().lower() in _PLACEHOLDER_ROLES:
         asked_role = ""
+    # The op's place may be one the census has no spot for while the player stands at one: census run 9, T19,
+    # NPC_NEW "Quentin Fowler" LOC L1 (the town's row) with the player inside the Red Thimble was filed by the old
+    # path with no cast_id. A person the prose shows here is bound where the player is.
+    bind_at = int(location_id)
+    if census_play.census_world(conn) and census_play.spot_of(conn, bind_at) is None:
+        here_row = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+        here_id = int((here_row[0] if here_row else 0) or 0)
+        if here_id and here_id != bind_at and census_play.spot_of(conn, here_id) is not None:
+            turn_ledger.note("census", "bound_at_player_place", name=name, op_place=bind_at, place=here_id)
+            bind_at = here_id
     try:
-        answer = census_play.bind_figure(conn, int(location_id), role=asked_role, sex=sex, name=name,
+        answer = census_play.bind_figure(conn, bind_at, role=asked_role, sex=sex, name=name,
                                          attitude=attitude, source="npc_op",
                                          summary=str(npc.get("summary") or ""))
     except Exception as exc:
         turn_ledger.note("census", "bind_failed", name=name, error=f"{type(exc).__name__}: {exc}"[:160])
         return None
     if answer is None:
-        return None
+        if not census_play.census_world(conn):
+            return None
+        # No census spot anywhere near (the road, an unplotted room): a creature or a hostile is numbered by the
+        # engine; a person the model made up stays in the prose only (census run 9, U1).
+        words = census_play._words(" ".join([asked_role, name]))
+        # A creature has no person's name ("Dire Wolf", not "Bertram Vole"); a hostile is numbered either way.
+        from app.name_repair import given_words
+
+        person_named = any(w.lower() in given_words() for w in name.split()[:1])
+        creature = census_play._is_creature(conn, asked_role or name) and not person_named
+        if creature or attitude.strip().lower() == "hostile" or set(words) & census_play.HOSTILE_WORDS:
+            answer = {"outsider": asked_role or "stranger", "named": False}
+        else:
+            turn_ledger.note("census", "figure_left_in_prose", name=name, role=asked_role, place=bind_at,
+                             why="no census spot here and no census person to bind; the model never makes one")
+            return 0
     if answer.get("refused"):
         return 0
     if answer.get("outsider"):
         from app import unnamed
 
-        with census_play.minting_outsider():
-            shell = unnamed.mint(conn, int(location_id), census_play.outsider_kind(str(answer["outsider"])),
-                                 attitude=attitude if attitude.strip().lower() != "neutral" else "",
-                                 role=asked_role)
+        if answer.get("named") and name.strip():
+            # A stranger the prose names where strangers come: the engine makes them, with a registry name
+            # (census run 9, U1); the model's name is swapped for theirs.
+            shell = census_play.make_outsider(
+                conn, bind_at, sex=sex or str(answer.get("sex") or ""),
+                trade=asked_role or str(answer.get("trade") or ""), model_name=name,
+                attitude=attitude, summary=str(npc.get("summary") or ""), source="npc_op")
+        else:
+            with census_play.minting_outsider():
+                shell = unnamed.mint(conn, bind_at, census_play.outsider_kind(str(answer["outsider"])),
+                                     attitude=attitude if attitude.strip().lower() != "neutral" else "",
+                                     role=asked_role)
         if not shell:
             return 0
         row_id = int(shell["id"])
@@ -19101,6 +19182,11 @@ def _upsert_npc(conn, npc: dict[str, Any]) -> int | None:
                                          skill_profile, trust_delta, known_fact)
     if census_bound is not None:
         return census_bound or None
+    from app import census_play as _census_guard
+
+    # The INSERT INTO npcs below: with the census on, only a census person or an engine-made outsider (U1).
+    if _census_guard.person_row_refused(conn, caller="world._upsert_npc", name=name):
+        return None
     new_code = _next_alpha_code(conn, "npcs")
     if npc.pop("_recoded", False):
         npc["code"] = new_code  # the turn's entry must not keep pointing at someone else
@@ -25240,9 +25326,21 @@ def _introduced_people(
 # A trailing-off "Erm...I'm Bertram Jessop" counts too (census run 5, T27): no space after "...".
 _SELF_NAMED_RE = re.compile(
     r"(?:^|[.!?,;]\s+|(?:\.\.\.|…)\s*|\b(?:[Yy]es|[Aa]ye|[Ww]ell|[Oo]h)\W+)"
-    r"(?:I\s+am|I['’]m|[Mm]y\s+name\s+is|[Mm]y\s+name['’]s|[Nn]ame['’]s|[Cc]all\s+me)\s+"
+    r"(?:I\s+am|I['’]m|[Mm]y\s+name\s+is|[Mm]y\s+name['’]s|[Nn]ame['’]s|[Cc]all\s+me|"
+    r"(?:[Tt]hey|[Ff]olk|[Pp]eople|[Mm]ost)\s+call\s+me)\s+"
     r"(?P<name>[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)\b(?!\s+(?:Street|Lane|Road|House|Hall|Inn))"
 )
+# A name given as the answer (census run 9, U5: '"Tilda, dearie. Tilda Glover. And who might you be?"' was cut by
+# the name repair): the given name, then the full name; or "X Y, at your service". With the player's line asking
+# a name this turn, a quote that opens with a name alone ("Tilda." / "Tilda Glover, ...") is the answer too.
+_NAME_ANSWER_RE = re.compile(
+    r"^\W*(?P<given>[A-Z][a-z]{2,})(?:,\s+[a-z]+)?[.!]\s+(?P=given)\s+(?P<family>[A-Z][a-z]{2,})\b|"
+    r"^\W*(?P<name>[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?),?\s+at\s+your\s+service\b"
+)
+_NAME_ALONE_RE = re.compile(r"^\W*(?P<name>[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)\s*[,.!]")
+_ASKS_NAME_RE = re.compile(
+    r"\b(?:ask\w*|what(?:['’]s|\s+is)|tell\s+me|learn|get)\b[^.?!]{0,40}?\bnames?\b|\bwho\s+(?:are|is)\s+(?:you|they|he|she)\b",
+    re.I)
 
 
 def _self_named_people(
@@ -25262,6 +25360,12 @@ def _self_named_people(
     known |= {_without_title(k) for k in known} - {""}
     flat = re.sub(r"\s+", " ", re.sub(r"\s*\[\[[^\]]*\]\]", "", str(text or ""))).strip()
     out: list[dict[str, str]] = []
+    try:
+        from app import census_play as _cp
+
+        asks_name = _cp.active() and bool(_ASKS_NAME_RE.search(_cp._turn_text()[1]))
+    except Exception:
+        asks_name = False
     for unit in speech_units(flat):
         spans = quoted_spans(unit)
         if not spans:
@@ -25270,8 +25374,20 @@ def _self_named_people(
         if _PLAYER_SPEECH_VERB_RE.search(outside):
             continue
         for span in spans:
-            for match in _SELF_NAMED_RE.finditer(span):
-                name = match.group("name").strip()
+            answers: list[str] = []
+            m = _NAME_ANSWER_RE.match(span)
+            if m:
+                answers.append(f"{m.group('given')} {m.group('family')}" if m.group("given") else m.group("name"))
+            elif asks_name:
+                alone = _NAME_ALONE_RE.match(span)
+                if alone:
+                    from app import name_repair as _nr
+
+                    first = alone.group("name").split()[0].lower()
+                    if first in _nr.given_words() and first not in _nr._UTTERANCES and first not in _nr._COMMON:
+                        answers.append(alone.group("name"))
+            for name in [a.strip() for a in answers] + [match.group("name").strip()
+                                                        for match in _SELF_NAMED_RE.finditer(span)]:
                 low = name.lower()
                 if low in known or any(low.split()[0] == k.split()[0] for k in known if k):
                     continue
@@ -34289,6 +34405,18 @@ def _clerk_quote_asked(conn, line: str, *, people: list[dict[str, Any]], address
     if not code and addressed and str(addressed).upper() in here_codes:
         code = str(addressed).upper()
     npc = clerk._npc_by_code(conn, code) if code else None
+    if npc is None and not code:
+        # Asked of someone described, not named, with nobody singled out ("I ask the tapster what a mug of ale
+        # costs."): the venue's keeper answers for the house (census on; census run 9, U4).
+        try:
+            from app import census_play
+
+            keeper = census_play.venue_keeper(conn, int(here)) if census_play.census_world(conn) else None
+            if keeper:
+                npc = conn.execute("SELECT * FROM npcs WHERE id = ?", (int(keeper),)).fetchone()
+                code = str(npc["code"] or "").upper() if npc is not None else ""
+        except Exception as exc:
+            turn_ledger.note("clerk", "clerk_quote_keeper_failed", error=f"{type(exc).__name__}: {exc}"[:160])
     if npc is None or int(npc["location_id"] or 0) != int(here) or int(clerk._row_get(npc, "dead", 0) or 0):
         turn_ledger.note("clerk", "clerk_quote_nobody", item=name, code=code or "",
                          why="nobody here the line asks the price of")
@@ -36737,7 +36865,9 @@ def play_turn(
         try:
             whereabouts = _census_whereabouts(model_input)
             if whereabouts:
-                context["census_whereabouts"] = whereabouts
+                # After the address pick's fact, if any (_census_hand_addressed).
+                held = [f for f in context.get("census_whereabouts") or [] if f not in whereabouts]
+                context["census_whereabouts"] = held + whereabouts
         except Exception as exc:
             turn_ledger.note("census", "whereabouts_failed", error=f"{type(exc).__name__}: {exc}"[:200])
     dead_talk_code = str((dead_talk or {}).pop("dead", "") or "").upper()
@@ -38875,6 +39005,13 @@ def ensure_settlement_ruler(
             (int(location_id),),
         ).fetchone()
         return row_to_dict(row) if row else None
+    from app import census_play as _census_guard
+
+    # The ruler, officers and workers below are drawn people with no census row: with the census on its own
+    # people hold those posts, so none of these is made (census run 9, U1).
+    if _census_guard.person_row_refused(conn, caller="world.ensure_settlement_ruler", name=f"ruler of {sid}"):
+        _set_setting(conn, flag_key, "census")  # once: the next visit reads the census's own people
+        return None
 
     sclass = str(settlement.get("state") or settlement.get("class") or "town").lower()
     power = int(settlement.get("ruler_power_rank") or 50)

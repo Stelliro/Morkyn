@@ -899,6 +899,15 @@ def revive_named_by_player(conn, player_line: str, turn: int = 0) -> list[str]:
             continue
         cols = [str(c["name"]) for c in conn.execute("PRAGMA table_info(npcs)").fetchall()]
         values = {key: record[key] for key in cols if key in record}
+        from app import census_play as _census_guard
+
+        with _census_guard.minting_outsider():  # an outsider the engine named comes back as itself
+            refused = _census_guard.person_row_refused(
+                conn, caller="sketches.revive", name=name, cast_id=str(record.get("cast_id") or ""),
+                kind=str(record.get("kind") or ""), kind_number=int(record.get("kind_number") or 0),
+                outsider=bool(int(record.get("outsider") or 0)))
+        if refused:
+            continue
         try:
             conn.execute(
                 f"INSERT INTO npcs ({', '.join(values)}) VALUES ({', '.join('?' for _ in values)})",
