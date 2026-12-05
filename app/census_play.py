@@ -23,9 +23,14 @@ nothing here is called.
     heading), and the place's ``others_here``. Data, no prompt text.
   * **Binding** (``bind_figure``): a person the model proposes (an NPC_NEW op,
     a sketch, a figure seeded from the prose) is never filed as an invented
-    row. It is bound to a census person here who fits (trade or role word,
-    sex when stated), or, where outsiders make sense or for a creature or a
-    hostile, made a numbered outsider (app/unnamed.py), or refused.
+    row. It is bound to a census person by the order written above
+    ``bind_figure`` (the same figure as before here, a census name, then rungs
+    a-f: handed, in view, of this house, of this trade along the street, an
+    outsider, anyone in view), never of the other sex than the prose shows;
+    the bound person is held with the player, and the figure is remembered at
+    that spot (``FIGURES_KEY``) so it is the same person when it comes back.
+  * **At hand**: inside an open venue its keeper is seated; on a street, the
+    keeper of a venue the prose named there is seated for a few turns.
   * **Identity** is locked at the writer by the ``npcs_identity_lock`` trigger
     (app/db.py): for a row with a cast_id, name, pronouns, role and
     workplace_plot cannot change; each refused write is a row in
@@ -374,7 +379,9 @@ def _order(conn, people: list[dict[str, Any]], spot: dict[str, Any]) -> list[dic
     plot = spot.get("plot")
     if plot is None and spot.get("point") is not None:
         def street_key(p: dict[str, Any]) -> tuple:
-            return (0 if int(p.get("npc_id") or 0) else 1, day_plan.VIEW_RANK.get(str(p.get("view") or ""), 4),
+            # The keeper of a shop the story walked the player to (_keepers_at_hand) first.
+            return (0 if p.get("at_hand") else 1, 0 if int(p.get("npc_id") or 0) else 1,
+                    day_plan.VIEW_RANK.get(str(p.get("view") or ""), 4),
                     int(p.get("dist") or 0), seed_from(seed, _TAG_SEAT, str(p["id"])))
 
         return sorted(people, key=street_key)
@@ -617,6 +624,96 @@ def _hold_ok(state: dict[str, Any], npc_id: int, location_id: int) -> bool:
     return int(held.get(str(npc_id)) or 0) == int(location_id)
 
 
+def _front_worker(conn, spot: dict[str, Any], tile, n: int, minute: int, away: set[str]) -> dict[str, Any] | None:
+    """The keeper of plot n's venue (else the first of its staff), alive and not with the player elsewhere."""
+    from app import census
+
+    folk = [p for p in census.people_of_plot(conn, spot["city_id"], spot["cx"], spot["cy"], int(n))
+            if p.get("workplace") is not None and int(p["workplace"]) == int(n) and str(p["id"]) not in away
+            and _alive(conn, p) and p.get("role") in ("keeper", "staff")]
+    folk.sort(key=lambda p: (0 if p.get("role") == "keeper" else 1, str(p["id"])))
+    return folk[0] if folk else None
+
+
+def _keepers_at_hand(conn, spot: dict[str, Any], minute: int, people: list[dict[str, Any]],
+                     state: dict[str, Any]) -> list[dict[str, Any]]:
+    """The keeper of an open venue the player is in, and of one the story put the player at, is among the people.
+
+    Inside a venue the engine calls open (day_plan's hours), its keeper is
+    handed even when their day has them out for a moment (else one of the
+    staff). On a street, a venue the story named there in the last
+    STORY_VENUE_TURNS turns (``state["story_venues"]``, after_turn) counts as
+    in view however far its door: the story walked the player to it (census
+    run 2, T7: the pawn shop's keeper was never handed, only its porter).
+    """
+    from app import day_plan, venues
+
+    try:
+        tile = _tile_map(conn, spot)
+        if tile is None:
+            return people
+        day, at = day_plan._split(minute)
+        away = day_plan.away_ids(conn, minute)
+        have = {str(p["id"]) for p in people}
+        plots: list[int] = []
+        if spot.get("plot") is not None:
+            plots = [int(spot["plot"])]
+        else:
+            story = state.get("story_venues") if isinstance(state.get("story_venues"), dict) else {}
+            if int(story.get("place") or 0) == int(spot["location_id"]) \
+                    and _turn_now(conn) - int(story.get("turn") or 0) <= STORY_VENUE_TURNS:
+                plots = [int(n) for n in story.get("plots") or []][:3]
+        added: list[dict[str, Any]] = []
+        for n in plots:
+            kind = tile.kind.get(n, "")
+            if not kind or kind not in venues.VENUE_KINDS or not tile.open_at(n, at):
+                continue
+            if spot.get("plot") is not None:
+                if any(p.get("role") == "keeper" and p.get("workplace") is not None and int(p["workplace"]) == n
+                       for p in people):
+                    continue
+            elif any(p.get("view") == "venue" and int(p.get("plot") or -1) == n for p in people):
+                continue  # already in view at its door (a porter of the shop out on a round is not)
+            person = _front_worker(conn, spot, tile, n, minute, away)
+            if person is None or str(person["id"]) in have:
+                continue
+            have.add(str(person["id"]))
+            entry = {**person, "doing": "working", "at": "plot", "plot": n, "at_hand": True}
+            if spot.get("plot") is None:
+                entry.update({"doing": f"working at the {venues.kind_label(kind)}", "view": "venue", "dist": 0})
+            added.append(entry)
+            _report()["held"].append(f"{person['name']} (at hand: {venues.kind_label(kind)})")
+        return _fresh_npc_ids(conn, added) + people if added else people
+    except Exception as exc:
+        turn_ledger.note("census", "keeper_at_hand_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+        return people
+
+
+def note_story_venues(conn, here: int, narration: str, turn: int) -> list[int]:
+    """Venues of the street the player stands on that this turn's prose names: their keepers are at hand next turn."""
+    from app import town_grid as tg
+
+    spot = spot_of(conn, here) if here else None
+    if spot is None or spot.get("point") is None:
+        return []
+    text = _flat(narration).lower()
+    if not text:
+        return []
+    local = [int(v) for v in ((spot.get("cell") or {}).get("local") or [])]
+    found: list[int] = []
+    for row in conn.execute(
+        "SELECT id, name, plot_id FROM locations WHERE COALESCE(plot_id, '') LIKE ? AND COALESCE(kind, '') != ''",
+        (f"{spot['city_id']}.%",),
+    ).fetchall():
+        name = str(row["name"] or "").strip()
+        parsed = tg.parse_plot_id(str(row["plot_id"] or ""))
+        if not name or parsed is None or (local and [parsed[1], parsed[2]] != local):
+            continue
+        if re.search(r"(?<![\w'])" + re.escape(name.lower()) + r"(?![\w'])", text):
+            found.append(int(parsed[3]))
+    return found[:3]
+
+
 def seat_turn(conn, *, pre_rows: dict | None = None, reason: str = "turn") -> dict[str, Any] | None:
     """Seat the people at the player's place now; move those whose day took them away. Never raises.
 
@@ -629,12 +726,14 @@ def seat_turn(conn, *, pre_rows: dict | None = None, reason: str = "turn") -> di
 
     if reason != "after_move":
         _REPORT.value = None  # a new turn's note starts empty
+        _reset_turn_binds()
     try:
         if pre_rows is not None:
             # Taken before anything else, a turn that starts outside any tile too:
             # after_turn writes the state on every turn.
             W._snapshot_setting(conn, SEATING_KEY, pre_rows)
             W._snapshot_setting(conn, day_plan.AWAY_KEY, pre_rows)
+            W._snapshot_setting(conn, FIGURES_KEY, pre_rows)
             if "__census_max_npcs__" not in pre_rows:
                 pre_rows["__census_max_npcs__"] = [{"npcs": W._max_id(conn, "npcs")}]
         spot = spot_of(conn)
@@ -646,6 +745,7 @@ def seat_turn(conn, *, pre_rows: dict | None = None, reason: str = "turn") -> di
         minute = _minute(conn)
         state = load_state(conn)
         people = people_at(conn, spot, minute)
+        people = _keepers_at_hand(conn, spot, minute, people, state)
         living: list[dict[str, Any]] = []
         for p in people:
             row = npc_row_of(conn, p)
@@ -685,7 +785,9 @@ def seat_turn(conn, *, pre_rows: dict | None = None, reason: str = "turn") -> di
                 _report()["held"].append(str(row["name"] or ""))
                 continue
             if cid in away:
+                # Taken out of their day by the story or a binding: with the player.
                 seated_ids.add(rid)
+                doing[str(rid)] = "with you"
                 continue
             person = census.person(conn, cid)
             if person is None:
@@ -773,31 +875,6 @@ def _era(conn) -> str:
         return ""
 
 
-def _fit(conn, person: dict[str, Any], words: list[str], role_kinds: set[str], sex: str,
-         workplace_kind: str) -> bool:
-    if sex and str(person.get("sex") or "") and str(person["sex"]) != sex:
-        return False
-    if not words:
-        return str(person.get("age_band") or "") != "child"
-    mine = set(_words(person.get("trade") or "")) | set(_words(person.get("role") or ""))
-    if mine & set(words):
-        return True
-    return bool(workplace_kind and workplace_kind in role_kinds)
-
-
-def _workplace_kind(spot: dict[str, Any], person: dict[str, Any], conn) -> str:
-    wp = person.get("workplace")
-    if wp is None:
-        return ""
-    try:
-        from app import day_plan
-
-        tile = day_plan._tile(conn, spot["city_id"], spot["cx"], spot["cy"], None, day_plan._census_meta(conn))
-        return str(tile.kind.get(int(wp), "")) if tile is not None else ""
-    except Exception:
-        return ""
-
-
 def _is_creature(conn, kind: str) -> bool:
     """A figure's kind that is no person word and no trade: a creature ("Ghoul", "Dire Wolf")."""
     from app import unnamed, venues
@@ -807,75 +884,826 @@ def _is_creature(conn, kind: str) -> bool:
     return not venues.workplace_kinds_for_role(kind, _era(conn))
 
 
-def bind_figure(conn, location_id: int, *, role: str = "", kind: str = "", sex: str = "", name: str = "",
-                attitude: str = "", source: str = "") -> dict[str, Any] | None:
-    """Bind a person the model proposes at ``location_id`` to someone the engine made.
+# Who a figure becomes (C2 of the census runs, 2026-12-05). A figure the model
+# puts in the scene who is none of the handed people is one of the census's
+# people, found in this order (each rung takes the first who fits the sex the
+# prose shows and the age word, if any):
+#   memory  the same figure as one bound here in the last few turns (FIGURES_KEY)
+#   name    a census person of this tile whose full name the model wrote, found by a-d
+#   a       someone handed this turn whose trade or role word is the figure's
+#   b       someone in view not handed in detail: same trade, else (no trade word) anyone
+#   c       someone who belongs to this plot (keeper, staff, household), brought to the door
+#   d       someone of the figure's trade from the plots along this street, then the tile
+#   e       an outsider (a role only someone from away has, a creature, a hostile)
+#   f       anyone in view of the right sex; nobody: refused, with a note
+# The person keeps their own name, sex and trade; the prose is not rewritten
+# for a trade (census/bound_trade_differs). Bound people are taken out of their
+# day for BOUND_HOLD_MINUTES, so the narrator is handed them from the next turn.
 
-    None: the place is in no census tile (today's rules). Otherwise
-    {"bound": npc_id} (a census person here, seated), {"outsider": kind}
-    (the caller makes the numbered row), or {"refused": why}. The model's
-    proposed name, sex and trade are never written for a census person.
+# How far along the street a person of the figure's trade may be passing from (rung d).
+BIND_STREET_METRES = 80
+# How long a bound person stays with the player before their day may take them back (minutes).
+BOUND_HOLD_MINUTES = 60
+# The figures bound at a place, kept to recognise one that comes back (a settings row, rewound).
+FIGURES_KEY = "census_figures"
+FIGURES_PER_PLACE = 6
+# A place's figures are forgotten once the player has been away this many turns.
+FIGURES_FORGET_TURNS = 4
+# A venue the story named on the street the player stands on is at hand this many turns.
+STORY_VENUE_TURNS = 3
+
+FEMALE_NOUNS = frozenset({
+    "woman", "girl", "lass", "lady", "mother", "mum", "widow", "crone", "wife", "daughter", "sister", "maid",
+    "maiden", "barmaid", "matron", "grandmother", "granny", "aunt", "nun", "queen", "madam", "dame", "mistress",
+    "hostess", "waitress", "seamstress", "priestess", "goodwife", "landlady", "alewife", "fishwife", "abbess",
+    "duchess", "governess", "heiress", "laundress", "spinster", "matriarch",
+})
+MALE_NOUNS = frozenset({
+    "man", "boy", "lad", "gentleman", "father", "husband", "son", "brother", "grandfather", "uncle", "monk", "king",
+    "sir", "lord", "fellow", "barman", "landlord", "patriarch", "abbot", "duke", "chap", "codger", "greybeard",
+    "graybeard",
+})
+_MAN_NOT_MALE = frozenset({"woman", "human", "shaman", "talisman", "caiman", "ottoman"})
+FEMALE_PRONOUNS = frozenset({"she", "herself", "hers"})
+MALE_PRONOUNS = frozenset({"he", "himself", "his"})
+# Age words: the census age bands each may be.
+AGE_BANDS = {
+    "child": ("child",), "young": ("young",), "older": ("older",), "middle": ("adult", "older"),
+}
+_AGE_WORDS = {
+    **{w: "child" for w in ("child", "kid", "boy", "girl", "urchin", "youngster", "toddler", "infant", "baby")},
+    **{w: "young" for w in ("young", "youth", "youthful", "lad", "lass", "teenage", "teenager", "adolescent",
+                            "stripling")},
+    **{w: "older" for w in ("old", "elderly", "aged", "ancient", "wizened", "crone", "grandmother", "grandfather",
+                            "granny", "white-haired", "grey-haired", "gray-haired", "greybeard", "graybeard",
+                            "silver-haired", "stooped")},
+    **{w: "middle" for w in ("middle-aged", "graying", "greying", "grizzled", "weathered")},
+}
+# A role only someone from away has (rung e), and the words that say a figure is from away.
+OUTSIDER_WORDS = frozenset({
+    "traveller", "traveler", "pilgrim", "wayfarer", "wanderer", "foreigner", "outlander", "drifter", "vagabond",
+    "caravaneer",
+})
+_FROM_AWAY_RE = re.compile(
+    r"\bfrom\s+(?:away|afar|abroad|another\s+(?:town|city|village|land|kingdom)|other\s+lands|the\s+road|out\s+of\s+town|"
+    r"beyond\s+the\s+\w+)\b|\b(?:foreign(?:er)?|road-?(?:worn|dusty|weary)|travel-?(?:worn|stained|weary)|"
+    r"newly\s+arrived|just\s+arrived|passing\s+through)\b", re.I)
+# The player or the prose at a building's door: who answers belongs to it (rung c first).
+_DOOR_RE = re.compile(
+    r"\b(?:knock\w*|door\w*|threshold|let(?:s|ting)?\s+(?:you|me|us)\s+in|ushers?\s+(?:you|me|us)\s+(?:in|inside)|"
+    r"unbolt\w*|unbar\w*)\b", re.I)
+_DETERMINERS = frozenset({"a", "an", "the", "this", "that", "one", "another", "some", "his", "her", "their", "its"})
+_DESC_STOP = frozenset({
+    "a", "an", "the", "with", "in", "of", "and", "his", "her", "their", "its", "on", "at", "to", "by", "from",
+    "who", "that", "is", "was", "wearing", "dressed",
+})
+_SPEECH_RE = re.compile(r"[“\"][^”\"]*[”\"]")
+
+_TURN = threading.local()
+
+
+def set_turn_text(narration: str, player_line: str = "") -> None:
+    """The turn's prose and the player's line, read when a figure is bound (apply_turn sets them)."""
+    _TURN.text = str(narration or "")
+    _TURN.line = str(player_line or "")
+
+
+def _turn_text() -> tuple[str, str]:
+    return str(getattr(_TURN, "text", "") or ""), str(getattr(_TURN, "line", "") or "")
+
+
+def _turn_binds(conn) -> dict[str, Any]:
+    """This turn's binds: cast ids taken, and figure key -> npc id (one figure, one person; two figures, two)."""
+    turn = _turn_now(conn)
+    state = getattr(_TURN, "binds", None)
+    if state is None or state.get("turn") != turn:
+        state = _TURN.binds = {"turn": turn, "taken": set(), "figures": {}}
+    return state
+
+
+def _reset_turn_binds() -> None:
+    _TURN.binds = None
+
+
+def _turn_now(conn) -> int:
+    try:
+        row = conn.execute("SELECT value FROM pacing WHERE key = 'turn'").fetchone()
+        return int(float(row[0])) if row else 0
+    except Exception:
+        return 0
+
+
+def _tokens(text: str) -> list[str]:
+    return re.findall(r"[a-z]+(?:[-'][a-z]+)*", str(text or "").lower())
+
+
+def _noun_sex(word: str) -> str:
+    w = str(word or "").lower()
+    if w in FEMALE_NOUNS or w.endswith(("woman", "wife")):
+        return "female"
+    if w in MALE_NOUNS or (w.endswith("man") and w not in _MAN_NOT_MALE):
+        return "male"
+    return ""
+
+
+def _flat(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"\s*\[\[[^\]]*\]\]", "", str(text or ""))).strip()
+
+
+def _sentences(text: str) -> list[str]:
+    return [s for s in re.split(r"(?<=[.!?])\s+|\n+", _flat(text)) if s.strip()]
+
+
+def _first_pronoun(text: str) -> str:
+    for w in _tokens(_SPEECH_RE.sub(" ", text)):
+        if w in FEMALE_PRONOUNS:
+            return "female"
+        if w in MALE_PRONOUNS:
+            return "male"
+    return ""
+
+
+def _last_sex_word(text: str) -> str:
+    for w in reversed(_tokens(_SPEECH_RE.sub(" ", text))):
+        if w in FEMALE_PRONOUNS:
+            return "female"
+        if w in MALE_PRONOUNS:
+            return "male"
+        sex = _noun_sex(w)
+        if sex:
+            return sex
+    return ""
+
+
+def _mention_re(form: str) -> re.Pattern:
+    return re.compile(r"(?<![\w'])" + re.escape(form) + r"(?![\w'])", re.I)
+
+
+def _prose_sex(text: str, forms: list[str]) -> str:
+    """The sex the prose shows for a figure named or described by ``forms``: the pronoun after each mention.
+
+    Per mention: the first he/she (his, himself; herself, hers) after it in its
+    own sentence, outside quotes; a mention inside a quote ("I'm Cuthbert Dale")
+    is the speaker, read from the line's own attribution and the sentence before;
+    else a sentence that follows and begins with He or She. Each mention votes;
+    a tie or nothing is unknown. "her" and "him" are left out: they are as often
+    someone else.
     """
-    spot = spot_of(conn, location_id)
-    if spot is None:
-        return None
-    from app import world as W
+    sentences = _sentences(text)
+    votes = {"male": 0, "female": 0}
+    for i, sentence in enumerate(sentences):
+        for form in forms:
+            if not form:
+                continue
+            for m in _mention_re(form).finditer(sentence):
+                before, after = sentence[:m.start()], sentence[m.end():]
+                quoted = before.count("\"") % 2 == 1 or before.count("“") > before.count("”")
+                found = ""
+                if quoted:
+                    found = _first_pronoun(sentence) or (_last_sex_word(sentences[i - 1]) if i else "")
+                else:
+                    found = _first_pronoun(after)
+                if not found and i + 1 < len(sentences):
+                    head = _tokens(sentences[i + 1])[:1]
+                    if head and head[0] in {"he", "his"}:
+                        found = "male"
+                    elif head and head[0] == "she":
+                        found = "female"
+                if found:
+                    votes[found] += 1
+                break
+    if votes["male"] != votes["female"]:
+        return "male" if votes["male"] > votes["female"] else "female"
+    return ""
 
+
+def _noun_phrase(sentence: str, head: str) -> list[str]:
+    """The describing words around a figure's head noun: 'A stocky man with graying hair' -> stocky, graying, hair."""
+    toks = _tokens(sentence)
+    if head not in toks:
+        return []
+    i = toks.index(head)
+    out: list[str] = []
+    j = i - 1
+    while j >= 0 and i - j <= 4 and toks[j] not in _DETERMINERS:
+        out.insert(0, toks[j])
+        j -= 1
+    if i + 1 < len(toks) and toks[i + 1] in {"with", "in", "wearing"}:
+        k = i + 2
+        while k < len(toks) and toks[k] in _DETERMINERS:
+            k += 1
+        out.extend(toks[k:k + 2])
+    return [w for w in out if w not in _DESC_STOP and len(w) > 2]
+
+
+def _introduced_figures(text: str) -> list[tuple[str, list[str], str, str]]:
+    """(head, describing words, sex, sentence) of each figure the prose brings in with a/an and a sex noun, outside speech."""
+    out = []
+    for s in _sentences(text):
+        bare = _SPEECH_RE.sub(" ", s)
+        toks = _tokens(bare)
+        for i, head in enumerate(toks):
+            sex = _noun_sex(head)
+            if not sex:
+                continue
+            j = i - 1
+            while j >= 0 and i - j <= 5 and toks[j] not in _DETERMINERS:
+                j -= 1
+            if j >= 0 and toks[j] in {"a", "an"}:
+                out.append((head, _noun_phrase(bare, head), sex, s))
+    return out
+
+
+def read_figure(conn, *, role: str = "", kind: str = "", sex: str = "", name: str = "", summary: str = "",
+                appearance: str = "", source: str = "") -> dict[str, Any]:
+    """What the proposal and the turn's prose say of a figure: trade words, head noun, describing words, sex, age.
+
+    The sex is the proposal's own (``sex``) when given, else a sex noun in its
+    words ("a middle-aged man"), else the pronouns of the sentences that mention
+    it (``_prose_sex``). A trade word counts only when the model wrote it: the
+    op's role, or a word the prose itself has (a seeded face's role guessed by
+    the engine is not the figure's trade).
+    """
+    text, line = _turn_text()
+    flat_text = _flat(text)
     words = [w for w in _words(role) + _words(kind) if w not in _vague()]
-    hostile = bool(set(words) & HOSTILE_WORDS) or str(attitude or "").strip().lower() == "hostile"
-    creature = _is_creature(conn, kind) and not words_match_trades(conn, spot, words)
-    if hostile or creature:
-        out_kind = kind or (words[-1] if words else "stranger")
-        _report()["outsiders"].append(f"{out_kind} ({'creature' if creature else 'hostile'})")
-        return {"outsider": out_kind}
-    role_kinds: set[str] = set()
+    if source == "shell" and flat_text and words:
+        said = set(_words(flat_text)) | set(_words(summary)) | set(_words(appearance))
+        if not (set(words) & said):
+            words = []  # the engine's guess at a trade (world._seed_role_for), not the prose's
+    head = _words(kind)[-1] if _words(kind) else ""
+    forms: list[str] = []
+    name = str(name or "").strip()
+    if name:
+        forms.append(name)
+        first = name.split()[0]
+        if len(first) >= 3 and first != name:
+            forms.append(first)
+    own = " ".join(x for x in (summary, appearance) if x)
+    sentences: list[str] = []
+    if forms:
+        all_sentences = _sentences(text)
+        for i, s in enumerate(all_sentences):
+            m = next((m for f in forms for m in [_mention_re(f).search(s)] if m), None)
+            if m is None:
+                continue
+            before = s[:m.start()]
+            if i and (before.count("\"") % 2 == 1 or before.count("“") > before.count("”")):
+                # "I'm Cuthbert Dale": the speaker is the one the prose brought in just
+                # before (the nearest of the three sentences before with a man or a woman in it).
+                for back in range(i - 1, max(-1, i - 4), -1):
+                    if any(_noun_sex(t) for t in _tokens(_SPEECH_RE.sub(" ", all_sentences[back]))):
+                        sentences.append(all_sentences[back])
+                        break
+            sentences.append(s)
+    if head:
+        sentences += [s for s in _sentences(own or text) if head in _tokens(s)][:2]
+    for w in words:
+        if not sentences:
+            sentences += [s for s in _sentences(text) if w in _words(s)][:2]
+    if not head:
+        for s in sentences + _sentences(own):
+            nouns = [t for t in _tokens(s) if _noun_sex(t)]
+            if nouns:
+                head = nouns[0]
+                break
+    if not head and forms and not sentences and flat_text:
+        # A name the prose never writes (the op names the figure the prose only
+        # describes): the one kind of figure the prose brings in ("A stocky man
+        # with graying hair steps out"), when every such figure is of one sex.
+        intro = _introduced_figures(flat_text)
+        if intro and len({s for _h, _d, s, _x in intro}) == 1:
+            head, sentences = intro[0][0], [intro[0][3]]
+    if not head and words:
+        head = words[-1]
+    desc: list[str] = []
+    for s in ([own] if own else []) + sentences:
+        if head:
+            desc += [w for w in _noun_phrase(s, head) if w not in desc]
+    desc = desc[:6]
+    sex_from = ""
+    shown = sex if sex in {"male", "female"} else ""
+    if shown:
+        sex_from = "proposal"
+    if not shown:
+        for w in _tokens(" ".join([role, kind, appearance])) + [head] + desc:
+            shown = _noun_sex(w)
+            if shown:
+                sex_from = "words"
+                break
+    if not shown and flat_text:
+        mention_forms = forms + ([head] if head and not forms else []) + ([words[-1]] if words and not forms else [])
+        shown = _prose_sex(flat_text, [f for f in mention_forms if f])
+        if shown:
+            sex_from = "prose"
+        elif not mention_forms:
+            # A voice with nothing to call it by (a line nobody known speaks): the
+            # prose's he or she, when every one outside the quotes is the same.
+            said = [w for w in _tokens(_SPEECH_RE.sub(" ", flat_text)) if w in {"he", "she"}]
+            if said and len(set(said)) == 1:
+                shown, sex_from = ("male" if said[0] == "he" else "female"), "prose_all"
+    age = ""
+    for w in _tokens(" ".join([role, kind, appearance])) + [head] + desc:
+        if w in _AGE_WORDS:
+            age = _AGE_WORDS[w]
+            break
+    cue_text = " ".join(sentences + [own])
+    outsider = bool(set(words) & OUTSIDER_WORDS) or bool(_FROM_AWAY_RE.search(cue_text))
+    door = bool(_DOOR_RE.search(line)) or bool(_DOOR_RE.search(" ".join(sentences)))
+    return {"name": name, "role": str(role or ""), "kind": str(kind or ""), "words": words, "head": head,
+            "desc": desc, "sex": shown, "sex_from": sex_from, "age": age, "outsider": outsider, "door": door,
+            "line": line}
+
+
+def _age_fits(person: dict[str, Any], age: str) -> bool:
+    band = str(person.get("age_band") or "")
+    if not age:
+        return band != "child"
+    return band in AGE_BANDS.get(age, (band,))
+
+
+def _sex_fits(person: dict[str, Any], sex: str) -> bool:
+    return not sex or not str(person.get("sex") or "") or str(person["sex"]) == sex
+
+
+def _trade_fits(person: dict[str, Any], words: list[str], role_kinds: set[str], workplace_kind: str) -> bool:
+    if not words:
+        return False
+    mine = set(_words(person.get("trade") or "")) | set(_words(person.get("role") or ""))
+    if mine & set(words):
+        return True
+    return bool(workplace_kind and workplace_kind in role_kinds)
+
+
+def _role_kinds(conn, words: list[str], role: str) -> set[str]:
     from app import venues
 
+    kinds: set[str] = set()
     for w in words + ([str(role)] if role else []):
         try:
-            role_kinds |= set(venues.workplace_kinds_for_role(w, _era(conn)))
+            kinds |= set(venues.workplace_kinds_for_role(w, _era(conn)))
         except Exception:
             pass
-    sex = sex if sex in {"female", "male"} else ""
-    here = int(spot["location_id"])
-    seated_here = []
+    return kinds
+
+
+def _faced_plot(conn, spot: dict[str, Any]) -> int | None:
+    """The plot of this spot: the one the player is in, or the one whose door they stand at in the street."""
+    if spot.get("plot") is not None:
+        return int(spot["plot"])
+    from app import town_grid as tg
+    from app import town_moves as tm
+
+    pos = tm.get_position(conn) or {}
+    parsed = tg.parse_plot_id(str(pos.get("plot") or ""))
+    if parsed is None or parsed[0] != str(spot.get("city_id") or ""):
+        return None
+    local = [int(v) for v in ((spot.get("cell") or {}).get("local") or [])]
+    if local and [parsed[1], parsed[2]] != local:
+        return None
+    return int(parsed[3])
+
+
+def _tile_map(conn, spot: dict[str, Any]):
+    from app import day_plan
+
+    try:
+        return day_plan._tile(conn, spot["city_id"], spot["cx"], spot["cy"], None, day_plan._census_meta(conn))
+    except Exception:
+        return None
+
+
+def _centre(tile, spot: dict[str, Any], plot: int | None) -> int | None:
+    if tile is None:
+        return None
+    if spot.get("point") is not None:
+        x, y = spot["point"]
+        return int(y) * tile.side + int(x)
+    if plot is not None:
+        return tile.front.get(int(plot))
+    return None
+
+
+def _cheb(tile, a: int | None, b: int | None) -> int:
+    if tile is None or a is None or b is None:
+        return 1 << 20
+    s = tile.side
+    return max(abs(a % s - b % s), abs(a // s - b // s))
+
+
+def _handed_people(conn, here: int) -> list[dict[str, Any]]:
+    """The census people seated at the place now (the ones the narrator was handed), alive."""
+    from app import census
+    from app import world as W
+
+    out = []
     for row in conn.execute(
         "SELECT * FROM npcs WHERE location_id = ? AND COALESCE(cast_id, '') != '' ORDER BY id", (here,)
     ).fetchall():
         if W._dead_row(row):
             continue
-        from app import census
-
         person = census.person(conn, str(row["cast_id"]))
-        if person is not None:
-            seated_here.append(person)
-    now = [p for p in people_at(conn, spot) if not int(p.get("npc_id") or 0)]
-    street = [p for p in passing_near(conn, spot) if not int(p.get("npc_id") or 0)]
-    if words:
-        pools = (seated_here, _order(conn, now, spot), _order(conn, street, spot))
-    else:
-        pools = (_order(conn, now, spot), _order(conn, street, spot))
-    for pool in pools:
-        for person in pool:
-            row = npc_row_of(conn, person)
-            if row is not None and W._dead_row(row):
-                continue
-            if not _fit(conn, person, words, role_kinds, sex, _workplace_kind(spot, person, conn)):
-                continue
-            npc_id = seat(conn, person, here)
-            if not npc_id:
-                continue
-            _report()["bound"].append(f"{name or role or kind or 'figure'} -> {person['name']} ({source})")
-            return {"bound": npc_id}
-    if str(spot.get("kind") or "") in OUTSIDER_KINDS:
-        out_kind = (words[-1] if words else "") or "traveller"
-        _report()["outsiders"].append(f"{out_kind} (outsider place)")
+        if person is not None and not int(person.get("died_day") or 0):
+            person["npc_id"] = int(row["id"])
+            out.append(person)
+    return out
+
+
+def _alive(conn, person: dict[str, Any]) -> bool:
+    from app import world as W
+
+    if int(person.get("died_day") or 0):
+        return False
+    row = npc_row_of(conn, person)
+    return row is None or not W._dead_row(row)
+
+
+# ---------------------------------------------------------------------------
+# The same figure across turns (a settings row, rewound with the turn)
+# ---------------------------------------------------------------------------
+
+
+def load_figures(conn) -> dict[str, Any]:
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (FIGURES_KEY,)).fetchone()
+        data = json.loads(str(row[0] or "{}")) if row else {}
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data.setdefault("places", {})
+    data.setdefault("seen", {})
+    return data
+
+
+def save_figures(conn, data: dict[str, Any]) -> None:
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (FIGURES_KEY, json.dumps(data, ensure_ascii=True, sort_keys=True)),
+    )
+
+
+def figure_place(spot: dict[str, Any] | None) -> str:
+    """Where figures are remembered: a plot of a tile ("C45:5494:13837:p1261"), or the tile's streets ("...:s").
+
+    By the census spot, not the place row: the opening's start place and the
+    town's row are one street (census run 2: "Thornhallow", then "Larkby").
+    Street figures carry their point; a later one matches within BIND_STREET_METRES.
+    """
+    if not spot:
+        return ""
+    base = f"{spot.get('city_id')}:{spot.get('cx')}:{spot.get('cy')}"
+    return f"{base}:p{int(spot['plot'])}" if spot.get("plot") is not None else f"{base}:s"
+
+
+def _remember(conn, spot: dict[str, Any], fig: dict[str, Any], person: dict[str, Any], npc_id: int,
+              rule: str = "") -> None:
+    place = figure_place(spot)
+    if not place:
+        return
+    data = load_figures(conn)
+    old = [e for e in data["places"].get(place) or [] if isinstance(e, dict)]
+    before = next((e for e in old if str(e.get("cast")) == str(person["id"])), None)
+    entries = [e for e in old if e is not before]
+    if before is not None and rule == "memory":
+        rule = str(before.get("rule") or "")  # the same figure again: how it first came in stays
+        fig = {**fig, "name": fig["name"] or str(before.get("name") or ""), "head": fig["head"] or str(before.get("head") or ""),
+               "desc": fig["desc"] or list(before.get("desc") or []), "words": fig["words"] or list(before.get("trade") or []),
+               "sex": fig["sex"] or str(before.get("sex") or "")}
+    point = list(spot["point"]) if spot.get("point") is not None else None
+    entries.append({"npc": int(npc_id), "cast": str(person["id"]), "name": fig["name"][:60], "head": fig["head"],
+                    "desc": list(fig["desc"])[:6], "trade": list(fig["words"])[:4], "sex": fig["sex"],
+                    "turn": _turn_now(conn), "pt": point, "rule": str(rule or "")[:8]})
+    data["places"][place] = entries[-FIGURES_PER_PLACE:]
+    data["seen"][place] = _turn_now(conn)
+    save_figures(conn, data)
+
+
+def _same_name(a: str, b: str) -> bool:
+    a, b = str(a or "").strip().lower(), str(b or "").strip().lower()
+    if not a or not b:
+        return False
+    return a == b or a.split()[0] == b.split()[0] and len(a.split()[0]) >= 3
+
+
+def _figures_here(conn, spot: dict[str, Any], tile) -> list[dict[str, Any]]:
+    """The remembered figures of this spot: its plot's, or the street's within BIND_STREET_METRES of the player."""
+    from app import town_grid as tg
+
+    entries = [e for e in load_figures(conn)["places"].get(figure_place(spot)) or [] if isinstance(e, dict)]
+    if spot.get("point") is None:
+        return entries
+    r = tg.metres_to_tiles(BIND_STREET_METRES, tile.side) if tile is not None else 12
+    x, y = (int(v) for v in spot["point"])
+    return [e for e in entries if not e.get("pt") or max(abs(int(e["pt"][0]) - x), abs(int(e["pt"][1]) - y)) <= r]
+
+
+def _recall(conn, spot: dict[str, Any], tile, fig: dict[str, Any],
+            taken: set[str]) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """The figure bound here in the last few turns that this one is: (entry, census person) or None.
+
+    The same invented name; or the same head noun and a sex that does not
+    differ, with no trade word against it and, when both are described, a
+    describing word in common; or the player's line refers back to it ("the
+    stocky man"); or a figure with no words at all, the one bound here the
+    turn before. Most describing words shared first, then the newest.
+    """
+    from app import census
+
+    entries = _figures_here(conn, spot, tile)
+    line_words = set(_tokens(fig.get("line") or ""))
+    turn = _turn_now(conn)
+    anonymous = not (fig["name"] or fig["head"] or fig["words"] or fig["desc"])
+    best = None
+    for e in entries:
+        if str(e.get("cast")) in taken:
+            continue
+        e_sex = str(e.get("sex") or "")
+        e_trade = [str(t) for t in (e.get("trade") if isinstance(e.get("trade"), list) else [e.get("trade")]) if t]
+        e_desc = set(e.get("desc") or [])
+        if fig["sex"] and e_sex and fig["sex"] != e_sex:
+            continue
+        if fig["words"] and e_trade and not (set(e_trade) & set(fig["words"])):
+            continue
+        if fig["name"] and e.get("name") and not _same_name(fig["name"], e["name"]):
+            continue  # two names the model gave: two people
+        overlap = len(set(fig["desc"]) & e_desc)
+        referred = bool(e.get("head")) and str(e["head"]) in line_words and bool(e_desc & line_words)
+        score = None
+        if fig["name"] and _same_name(fig["name"], e.get("name") or ""):
+            score = 4
+        elif referred:
+            score = 3
+        elif fig["head"] and fig["head"] == str(e.get("head") or "") and (
+                overlap or len(fig["desc"]) < 2 or len(e_desc) < 2):
+            score = 2
+        elif fig["words"] and set(e_trade) & set(fig["words"]):
+            score = 1
+        elif anonymous and turn - int(e.get("turn") or 0) <= 1 and (
+                not fig["door"] or str(e.get("rule") or "") == "c"):
+            score = 0  # at a door: only the one who answered it before
+        if score is None:
+            continue
+        key = (score, overlap, int(e.get("turn") or 0))
+        if best is None or key > best[0]:
+            best = (key, e)
+    if best is None:
+        return None
+    person = census.person(conn, str(best[1]["cast"]))
+    if person is None or not _alive(conn, person):
+        return None
+    return best[1], person
+
+
+def forget_figures(conn, spot: dict[str, Any] | None, turn: int) -> None:
+    """The player is at ``spot`` on ``turn``: a place left more than FIGURES_FORGET_TURNS turns ago is forgotten."""
+    data = load_figures(conn)
+    if not data["places"] and not data["seen"]:
+        return
+    here = figure_place(spot)
+    if here and here in data["places"]:
+        data["seen"][here] = int(turn)
+    for place in list(data["places"]):
+        if place != here and int(turn) - int(data["seen"].get(place) or 0) > FIGURES_FORGET_TURNS:
+            data["places"].pop(place, None)
+    data["seen"] = {k: v for k, v in data["seen"].items() if k in data["places"]}
+    save_figures(conn, data)
+
+
+# ---------------------------------------------------------------------------
+# The binder
+# ---------------------------------------------------------------------------
+
+
+def bind_figure(conn, location_id: int, *, role: str = "", kind: str = "", sex: str = "", name: str = "",
+                attitude: str = "", source: str = "", summary: str = "", appearance: str = "") -> dict[str, Any] | None:
+    """Bind a person the model proposes at ``location_id`` to someone the engine made (the rungs above).
+
+    None: the place is in no census tile (today's rules). Otherwise
+    {"bound": npc_id, "rule": rung} (a census person, seated here and held),
+    {"outsider": kind} (the caller makes the numbered row), or {"refused": why}.
+    The model's proposed name, sex and trade are never written for a census person.
+    """
+    spot = spot_of(conn, location_id)
+    if spot is None:
+        return None
+    fig = read_figure(conn, role=role, kind=kind, sex=sex, name=name, summary=summary, appearance=appearance,
+                      source=source)
+    words = fig["words"]
+    label = name or role or kind or (" ".join(fig["desc"] + [fig["head"]]).strip()) or "figure"
+    hostile = bool(set(words) & HOSTILE_WORDS) or str(attitude or "").strip().lower() == "hostile"
+    creature = _is_creature(conn, kind) and not words_match_trades(conn, spot, words)
+    if hostile or creature:
+        out_kind = kind or (words[-1] if words else "stranger")
+        _report()["outsiders"].append(f"{out_kind} ({'creature' if creature else 'hostile'})")
+        turn_ledger.note("census", "figure_outsider", rule="e", figure=str(label)[:60], words=words[:6], sex=fig["sex"],
+                         why="a creature" if creature else "a hostile")
         return {"outsider": out_kind}
-    why = f"nobody here fits {role or kind or 'the figure'!r}"
-    _report()["refused"].append(f"{name or role or kind} ({source})")
+    here = int(spot["location_id"])
+    binds = _turn_binds(conn)
+    key = (fig["name"].lower() if fig["name"] else
+           "|".join([fig["head"], ",".join(sorted(fig["desc"])), ",".join(words), fig["sex"]]))
+    if key in binds["figures"]:
+        npc_id = int(binds["figures"][key])
+        if conn.execute("SELECT 1 FROM npcs WHERE id = ?", (npc_id,)).fetchone():
+            return {"bound": npc_id, "rule": "same_figure"}
+    taken: set[str] = binds["taken"]
+    role_kinds = _role_kinds(conn, words, role)
+    tile = _tile_map(conn, spot)
+    plot = _faced_plot(conn, spot)
+    considered: set[str] = set()
+
+    def workplace_kind(person: dict[str, Any]) -> str:
+        if tile is None or person.get("workplace") is None:
+            return ""
+        return str(tile.kind.get(int(person["workplace"]), ""))
+
+    def fits(person: dict[str, Any], *, trade: bool = False, age: bool = True) -> bool:
+        """Sex (never the other one), age word (or no child for an adult figure), not taken; the trade when asked."""
+        pid = str(person["id"])
+        considered.add(pid)
+        if pid in taken or not _sex_fits(person, fig["sex"]):
+            return False
+        if age and not _age_fits(person, fig["age"]):
+            return False
+        if not age and fig["age"] != "child" and str(person.get("age_band") or "") == "child":
+            return False
+        return not trade or _trade_fits(person, words, role_kinds, workplace_kind(person))
+
+    def done(person: dict[str, Any], rule: str) -> dict[str, Any] | None:
+        if not _alive(conn, person):
+            return None
+        npc_id = seat(conn, person, here)
+        if not npc_id:
+            return None
+        _hold(conn, person, here)
+        taken.add(str(person["id"]))
+        binds["figures"][key] = npc_id
+        _report()["bound"].append(f"{label} -> {person['name']} ({source})")
+        turn_ledger.note("census", "figure_bound", rule=rule, figure=str(label)[:60], words=words[:6],
+                         head=fig["head"], desc=fig["desc"][:6], sex=fig["sex"], sex_from=fig["sex_from"],
+                         age=fig["age"], person=str(person["name"]), person_sex=str(person.get("sex") or ""),
+                         person_trade=str(person.get("trade") or ""), candidates=len(considered), source=source)
+        if words and not _trade_fits(person, words, role_kinds, workplace_kind(person)):
+            turn_ledger.note("census", "bound_trade_differs", figure=str(label)[:60], figure_trade=" ".join(words)[:40],
+                             person=str(person["name"]), person_trade=str(person.get("trade") or role_of(person)))
+        try:
+            _remember(conn, spot, fig, person, npc_id, "c" if rule.endswith("c") else rule)
+        except Exception as exc:
+            turn_ledger.note("census", "figure_memory_failed", error=f"{type(exc).__name__}: {exc}"[:160])
+        return {"bound": npc_id, "rule": rule}
+
+    def first(pool: Iterable[dict[str, Any]], rule: str, *, other_figures: bool = True, **kw) -> dict[str, Any] | None:
+        for person in pool:
+            if not other_figures and str(person["id"]) in remembered:
+                continue  # someone else the story has shown here: not "anyone"
+            if fits(person, **kw):
+                got = done(person, rule)
+                if got:
+                    return got
+        return None
+
+    # The same figure as before here.
+    recalled = _recall(conn, spot, tile, fig, taken)
+    if recalled is not None:
+        considered.add(str(recalled[1]["id"]))
+        got = done(recalled[1], "memory") if _sex_fits(recalled[1], fig["sex"]) else None
+        if got:
+            return got
+    remembered = {str(e.get("cast")) for e in _figures_here(conn, spot, tile)}
+    minute = _minute(conn)
+    handed = _handed_people(conn, here)
+    handed_ids = {str(p["id"]) for p in handed}
+    in_view: list[dict[str, Any]] = []
+    seen_ids = set(handed_ids)
+    for p in _order(conn, people_at(conn, spot, minute), spot) + _order(conn, passing_near(conn, spot, minute), spot):
+        # Asleep in their own house is not in view (they belong to it: rung c).
+        if str(p["id"]) not in seen_ids and p.get("doing") != "sleeping":
+            seen_ids.add(str(p["id"]))
+            in_view.append(p)
+    belongs = _belonging(conn, spot, plot, minute)
+    street = _street_trade(conn, spot, tile, plot, words, role_kinds, minute, seen_ids) if words else ([], [])
+    # A name the model wrote that is a census person's own: them, if they could be here.
+    if fig["name"]:
+        wanted = fig["name"].strip().lower()
+        for rule, pool in (("name_a", handed), ("name_b", in_view), ("name_c", belongs),
+                           ("name_d", street[0] + street[1])):
+            match = [p for p in pool if str(p.get("name") or "").strip().lower() == wanted]
+            got = first(match, rule, age=False)
+            if got:
+                return got
+    if fig["outsider"]:
+        out_kind = (words[-1] if words else "") or "traveller"
+        _report()["outsiders"].append(f"{out_kind} (from away)")
+        turn_ledger.note("census", "figure_outsider", rule="e", figure=str(label)[:60], words=words[:6], sex=fig["sex"],
+                         why="a role only someone from away has" if set(words) & OUTSIDER_WORDS else "the prose has them from away")
+        return {"outsider": out_kind}
+    c_first = fig["door"] and plot is not None
+    order: list[tuple[str, Any]] = []
+    if c_first:
+        order.append(("c", None))
+    if words:
+        order += [("a", None), ("b", True)]
+    else:
+        order += [("b", None)]
+    if not c_first:
+        order.append(("c", None))
+    if words:
+        order.append(("d", None))
+    for rung, _ in order:
+        got = None
+        if rung == "a":
+            got = first(handed, "a", trade=True)
+        elif rung == "b":
+            got = first(in_view, "b", trade=bool(words), other_figures=bool(words))
+        elif rung == "c":
+            ranked = belongs
+            if words:
+                plot_kind = str(tile.kind.get(int(plot), "")) if tile is not None and plot is not None else ""
+                trade_ok = [p for p in belongs if fits(p, trade=True)]
+                rest = [p for p in belongs if p not in trade_ok]
+                ranked = trade_ok + (rest if (fig["door"] or plot_kind in role_kinds) else [])
+            got = first(ranked, "c")
+        elif rung == "d":
+            got = first(street[0], "d") or first(street[1], "d_tile")
+        if got:
+            return got
+    if words and str(spot.get("kind") or "") in OUTSIDER_KINDS:
+        out_kind = words[-1] or "traveller"
+        _report()["outsiders"].append(f"{out_kind} (outsider place)")
+        turn_ledger.note("census", "figure_outsider", rule="e", figure=str(label)[:60], words=words[:6], sex=fig["sex"],
+                         why="nobody of that trade here, and strangers come through this place")
+        return {"outsider": out_kind}
+    got = first(handed + in_view, "f", age=False, other_figures=False)
+    if got:
+        return got
+    why = (f"nobody here fits {role or kind or label!r}" + (f" ({fig['sex']})" if fig["sex"] else "")
+           + ("" if considered else ": nobody is here"))
+    _report()["refused"].append(f"{name or role or kind or label} ({source})")
     turn_ledger.note("census", "figure_refused", name=str(name or "")[:60], role=str(role or "")[:60],
-                     kind=str(kind or "")[:40], place=int(location_id), why=why, source=source)
+                     kind=str(kind or "")[:40], place=int(location_id), why=why, source=source, sex=fig["sex"],
+                     sex_from=fig["sex_from"], age=fig["age"], words=words[:6], candidates=len(considered))
     return {"refused": why}
+
+
+def _hold(conn, person: dict[str, Any], here: int) -> None:
+    """A bound person stays with the player a while: out of their day (day_plan's elsewhere), seated here."""
+    from app import day_plan
+
+    try:
+        day_plan.mark_elsewhere(conn, str(person["id"]), f"with the player at {int(here)}",
+                                until=_minute(conn) + BOUND_HOLD_MINUTES)
+    except Exception as exc:
+        turn_ledger.note("census", "bound_hold_failed", error=f"{type(exc).__name__}: {exc}"[:160])
+
+
+def _belonging(conn, spot: dict[str, Any], plot: int | None, minute: int) -> list[dict[str, Any]]:
+    """Who belongs to this plot, wherever their day has them: keeper, staff, then the household (adults first)."""
+    from app import census, day_plan
+
+    if plot is None:
+        return []
+    away = day_plan.away_ids(conn, minute)
+    folk = [p for p in census.people_of_plot(conn, spot["city_id"], spot["cx"], spot["cy"], int(plot))
+            if str(p["id"]) not in away and _alive(conn, p)]
+
+    def rank(p: dict[str, Any]) -> tuple:
+        works = p.get("workplace") is not None and int(p["workplace"]) == int(plot)
+        lives = p.get("home") is not None and int(p["home"]) == int(plot)
+        r = 0 if works and p.get("role") == "keeper" else 1 if works else 2 if lives and p.get("age_band") != "child" else 3
+        return r, str(p["id"])
+
+    return sorted(folk, key=rank)
+
+
+def _street_trade(conn, spot: dict[str, Any], tile, plot: int | None, words: list[str], role_kinds: set[str],
+                  minute: int, exclude: set[str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """People of the figure's trade: those whose home or work door is within BIND_STREET_METRES, then the tile's; nearest home first."""
+    from app import census, day_plan
+    from app import town_grid as tg
+
+    if tile is None:
+        return [], []
+    centre = _centre(tile, spot, plot)
+    if centre is None:
+        return [], []
+    away = day_plan.away_ids(conn, minute)
+    r = tg.metres_to_tiles(BIND_STREET_METRES, tile.side)
+    near: list[tuple] = []
+    far: list[tuple] = []
+    for p in census.people_of_tile(conn, spot["city_id"], spot["cx"], spot["cy"]):
+        pid = str(p["id"])
+        if pid in exclude or pid in away:
+            continue
+        wk = str(tile.kind.get(int(p["workplace"]), "")) if p.get("workplace") is not None else ""
+        if not _trade_fits(p, words, role_kinds, wk):
+            continue
+        home_d = _cheb(tile, centre, tile.front.get(int(p["home"])) if p.get("home") is not None else None)
+        work_d = _cheb(tile, centre, tile.front.get(int(p["workplace"])) if p.get("workplace") is not None else None)
+        (near if min(home_d, work_d) <= r else far).append((home_d, pid, p))
+    near.sort(key=lambda t: (t[0], t[1]))
+    far.sort(key=lambda t: (t[0], t[1]))
+    return [t[2] for t in near], [t[2] for t in far]
 
 
 def words_match_trades(conn, spot: dict[str, Any], words: list[str]) -> bool:
@@ -1114,7 +1942,14 @@ def after_turn(conn, *, player_input: str = "", narration: str = "", result: dic
                     _report()["story_moved"].append(name)
         state["held"] = held
         state["known"] = sorted(known)
+        if here:
+            story = note_story_venues(conn, here, text, int(turn or 0))
+            if story:
+                state["story_venues"] = {"place": here, "plots": story, "turn": _turn_now(conn)}
+            elif isinstance(state.get("story_venues"), dict) and int(state["story_venues"].get("place") or 0) != here:
+                state.pop("story_venues", None)
         save_state(conn, state)
+        forget_figures(conn, spot_of(conn, here) if here else None, _turn_now(conn))
         sync_deaths(conn)
         if here and here != place:
             # The turn's rewind record was taken before this: the rows the seating
@@ -1128,6 +1963,7 @@ def after_turn(conn, *, player_input: str = "", narration: str = "", result: dic
         turn_ledger.note("census", "after_turn_failed", error=f"{type(exc).__name__}: {exc}"[:200])
     finally:
         _flush_report()
+        set_turn_text("", "")
 
 
 def _world_day(conn) -> int:

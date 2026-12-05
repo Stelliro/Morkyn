@@ -261,3 +261,35 @@ The crowd is still only real people, where their day puts them (app/day_plan.py,
   went from 0 / 1 / 2 / 0 / 0 at 08:00 / 12:00 / 17:30 / 22:00 / 03:00 to 15 / 20 / 12 / 2 / 0; a dense
   tile of Collmere (3,320) at its market hall from 0 / 1 / 0 / 0 / 0 to 14 / 17 / 9 / 4 / 0. Drinkers in
   that tile's taverns and inns at 23:00 went from 0 to about 230, at 01:00 from 0 to about 60.
+
+### 7.2 Who a figure becomes (2026-12-05)
+
+Census run 2 (docs/showcase/hermes-census-runs-2026-12-05.md, C2 and C5): every figure the model put in
+an empty dawn street was refused, the one bind made a man ("Cuthbert Dale") of a woman, and the pawn shop's
+keeper was never handed. Now (app/census_play.py `bind_figure`, tests/test_census_bind.py, behind the same
+switch) a figure the prose or an op brings who is none of the handed people becomes a census person, the
+first that fits the **sex the prose shows** (the proposal's own, a sex word in its description, else the
+he / she after each mention; unknown fits anyone) and the **age word** (child, young, old; "graying" or
+"middle-aged" is adult or older):
+
+1. **The same figure as before** at this spot (a plot, or the street within 80 m): the same invented name,
+   the same head noun with no describing word against it, or the player's line referring back ("the stocky
+   man"). Kept in the settings row `census_figures`, rewound with the turn: six a place, forgotten four
+   turns after the player leaves.
+2. **A census name** the model wrote, if that person could be here (by the rungs below).
+3. a. someone handed this turn of that trade; b. someone in view of that trade (a figure with no trade word:
+   anyone in view); c. someone who belongs to this plot (keeper, staff, household), brought to the door
+   (first when the player knocks or the prose is at a door); d. someone of that trade whose door is within
+   80 m, then anyone of it in the tile, nearest home first; e. an outsider (a traveller or pilgrim, a figure
+   the prose has from away, a creature, a hostile; also at inns, gates and markets when nobody fits);
+   f. anyone in view of the right sex who is not another figure the story has shown here. Nobody: refused.
+
+The person keeps their own name, sex and trade; a trade the prose gave that differs is noted
+(`census/bound_trade_differs`) and left in the prose. A bound person is taken out of their day for an hour
+and seated with the player, so the narrator is handed them next turn (name not yet known). Each bind is a
+`census/figure_bound` note (rule, words, sex and where it was read, age, candidates); each refusal says why.
+
+The keeper is at hand: inside a venue that is open, its keeper is seated even when their day has them out
+for a moment. On a street, a venue the prose names there is in view for three turns whatever the distance
+(the run's player was walked to the pawn shop in prose only; its door was 7 tiles off, past the 40 m view,
+so only its porter, held with the player, was handed and was called "the pawnbroker").

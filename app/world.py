@@ -2273,6 +2273,7 @@ def create_shell_npc(
             answer = census_play.bind_figure(
                 conn, int(location_id), role="" if str(role or "").strip().lower() in generic_roles else str(role),
                 kind=str(kind or ""), sex=sex, name=str(name or ""), source="shell",
+                summary=str(summary or ""), appearance=str(appearance or ""),
             )
             if answer is not None:
                 if answer.get("bound"):
@@ -18313,7 +18314,8 @@ def _census_bind_proposal(
         asked_role = ""
     try:
         answer = census_play.bind_figure(conn, int(location_id), role=asked_role, sex=sex, name=name,
-                                         attitude=attitude, source="npc_op")
+                                         attitude=attitude, source="npc_op",
+                                         summary=str(npc.get("summary") or ""))
     except Exception as exc:
         turn_ledger.note("census", "bind_failed", name=name, error=f"{type(exc).__name__}: {exc}"[:160])
         return None
@@ -30478,6 +30480,17 @@ def apply_turn(
     # Name repair rebinds `result` to a new dict. Gear and narration updates
     # after that have to land on the object the caller returns as the turn.
     caller_result = result
+    # The census binds a figure the prose shows to one of its people by the sex and
+    # words the prose gives it (AI_RPG_CENSUS=on; app/census_play.py): it reads this turn's text.
+    try:
+        from app import census as _census_text
+
+        if _census_text.enabled():
+            from app import census_play as _census_play_text
+
+            _census_play_text.set_turn_text(_narration_text(result), player_input if input_kind == "player" else "")
+    except Exception:
+        pass
     # A turn applied without play_turn (a tool, a replay) still shows coins, not "$69420" (m1).
     try:
         _render_money_commands(result)

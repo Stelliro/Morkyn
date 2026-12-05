@@ -345,7 +345,10 @@ class Binding(unittest.TestCase):
         self.assertEqual(ghoul["name"], "Ghoul 1")
         self.assertEqual(_rows("SELECT name FROM npcs WHERE id = ?", raider)[0]["name"], "Raider 1")
 
-    def test_no_fit_where_strangers_make_no_sense_is_refused_and_noted(self):
+    def test_no_fit_where_strangers_make_no_sense_binds_someone_here_and_notes_the_trade(self):
+        # The binding order of 2026-12-05 (app/census_play.py, rung f): a figure
+        # whose trade nobody has, where strangers make no sense, is someone in
+        # view (the trade noted, the prose left); refused only when nobody is.
         from app import town_moves as tm
         from app.db import connect
         from app.tile_world import get_map
@@ -359,9 +362,34 @@ class Binding(unittest.TestCase):
             before = _scalar("SELECT COUNT(*) FROM npcs")
             with _notes() as notes:
                 got = _upsert({"name": "Bertram Vole", "role": "airship pilot"})
+        row = _rows("SELECT * FROM npcs WHERE id = ?", got)[0]
+        self.assertTrue(row["cast_id"])
+        self.assertEqual(_scalar("SELECT COUNT(*) FROM npcs"), before)
+        self.assertEqual(_scalar("SELECT COUNT(*) FROM npcs WHERE name = 'Bertram Vole'"), 0)
+        self.assertTrue(any(n[:2] == ("census", "bound_trade_differs") for n in notes), notes)
+        bound = [n[2] for n in notes if n[:2] == ("census", "figure_bound")]
+        self.assertEqual(bound[0]["rule"], "f", bound)
+
+    def test_no_one_at_all_is_refused_and_noted(self):
+        from app import census_play, town_moves as tm
+        from app.db import connect
+        from app.tile_world import get_map
+
+        with _census_on():
+            _set_clock(2, 11 * 60)
+            with connect().closing() as conn:
+                shop_venue = tm.realize_plot(conn, get_map(None, conn=conn), self.info["shop"]["id"])
+                conn.execute("UPDATE player SET current_location_id = ? WHERE id = 1", (shop_venue,))
+            before = _scalar("SELECT COUNT(*) FROM npcs")
+            with _notes() as notes, mock.patch.object(census_play, "people_at", return_value=[]), \
+                    mock.patch.object(census_play, "passing_near", return_value=[]), \
+                    mock.patch.object(census_play, "_belonging", return_value=[]):
+                got = _upsert({"name": "Bertram Vole", "role": "airship pilot"})
         self.assertIsNone(got)
         self.assertEqual(_scalar("SELECT COUNT(*) FROM npcs"), before)
-        self.assertTrue(any(n[:2] == ("census", "figure_refused") for n in notes), notes)
+        refused = [n[2] for n in notes if n[:2] == ("census", "figure_refused")]
+        self.assertTrue(refused, notes)
+        self.assertIn("nobody here fits", refused[0]["why"])
 
     def test_a_plotted_venues_keeper_is_the_census_keeper(self):
         from app import census, town_moves as tm, world
