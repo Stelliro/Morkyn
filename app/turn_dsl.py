@@ -2765,6 +2765,11 @@ def facts_to_keep(context: Any, limit: int = 6) -> list[str]:
         held = []
     facts.extend(held)
     limit += len(held)
+    # Where a known person the player's line names is, when not here (AI_RPG_CENSUS=on; census run 5,
+    # F6): world._census_whereabouts, from their day plan ("X [[O]] is not here: asleep at home (...)").
+    where = [str(f) for f in (context.get("census_whereabouts") or []) if str(f or "").strip()][:2]
+    facts.extend(where)
+    limit += len(where)
     contract = context.get("movement_contract")
     town = contract.get("town") if isinstance(contract, dict) else None
     places = town.get("places_here") if isinstance(town, dict) else None

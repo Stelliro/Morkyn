@@ -1214,10 +1214,19 @@ def away_ids(conn, abs_minute: int) -> set[str]:
             if isinstance(entry, dict) and (int(entry.get("until") or 0) <= 0 or int(entry["until"]) > now)}
 
 
-def mark_elsewhere(conn, person_id: str, where_text: str, *, until: int = 0) -> None:
-    """Take a census person out of their day (travelling, in the player's party, locked up) until ``until`` (0: until cleared)."""
+def mark_elsewhere(conn, person_id: str, where_text: str, *, until: int = 0,
+                   at: dict[str, Any] | None = None) -> None:
+    """Take a census person out of their day (travelling, in the player's party, locked up) until ``until`` (0: until cleared).
+
+    ``at``: the spot a hold with the player was made at (census_play's spot key:
+    the plot, or the street and its point); census_play ends the hold when the
+    player leaves that spot.
+    """
     data = _away(conn)
-    data[str(person_id)] = {"where": str(where_text or "")[:80], "until": int(until or 0)}
+    entry: dict[str, Any] = {"where": str(where_text or "")[:80], "until": int(until or 0)}
+    if isinstance(at, dict) and at.get("place"):
+        entry["at"] = {"place": str(at["place"]), "pt": list(at["pt"]) if at.get("pt") else None}
+    data[str(person_id)] = entry
     conn.execute(
         "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         (AWAY_KEY, json.dumps(data, ensure_ascii=True, sort_keys=True)))

@@ -18,6 +18,9 @@ census tile (elsewhere today's rules stand):
    so later turns swap it too, before the lookup. An alias ends when a real
    person of that name is seated here. He/she words are mended with
    prose_state.repair_pinned_pronouns (only where the figure is the one person).
+   A word of an alias inside another run of name words is never swapped
+   (census run 5, F5); this turn's bound figure takes the fuller name the
+   prose wrote, kept as an alias too.
 1. **Find it by lookup, no ask.** A name word is a capitalised word in the
    given or family lists of the name registries (app/name_registry.py) or of
    a census person of this tile, that is also used as a name (``detect``):
@@ -30,6 +33,10 @@ census tile (elsewhere today's rules stand):
      Cropper's Bakery, a possessive owning nothing, a shop or sign words
      ("head to Hazelrigg's and see", "Hazelrigg's smithy", "\"Cropper's Bread &
      Pastries\""), a name after a place noun and "of" ("the hills of X");
+   - a name before a landmark noun ("the Northcott Guildhall"), after a
+     preposition of going or being somewhere ("bound for X", "to the X",
+     "in X"), or a one-letter slip of a place on record or typed by the player
+     ("Halfpenny Bride") is a place (census run 5, F2);
    - a word English also uses as a plain word (``_COMMON``: modals, months,
      days, a few hundred everyday words) is a name at the start of a sentence
      or quote only with evidence: a second name word joined to it, an
@@ -70,8 +77,10 @@ census tile (elsewhere today's rules stand):
    what was done.
 5. **Nobody here** (no living person handed to the narrator): nothing to pick,
    so nothing is cut; ``name_repair/unbound_name`` notes the name and sentence.
-   A name this turn's own ops propose for a new person is the binder's to
-   settle (step 0), never asked about: ``left_for_binder``.
+   A name this turn's own ops propose for a new person (in full or in part)
+   is the binder's to settle (step 0), never asked about: ``left_for_binder``;
+   so is someone saying their own name ("I'm X"), whom the prose readers
+   propose (census run 5, F2).
 6. **The player's own words** (a sentence holding their quoted words, or five
    words in a row of their line retold) are never cut or rewritten here.
 
@@ -209,15 +218,33 @@ _VENUE_NOUNS = (
     "Goods|Wares|Den|Hearth|Table|Kitchen|Cellar|Guild|Chandlery|Provisions|Exchange|Reliquary|Cistern|"
     "Jeweller|Herbalist|Joiner|Apothecary|Tannery|Livery|Shambles|Post|Bathhouse|Brewery|Taproom"
 )
+# Buildings and landmarks a name may stand before (census run 5, F2: "the Northcott Guildhall" was cut as a person).
+_LANDMARK_NOUNS = (
+    "Guildhall|Abbey|Priory|Keep|Castle|Fort|Fortress|Cathedral|Church|Chapel|Temple|Shrine|Minster|Barracks|Gaol|"
+    "Jail|Prison|Docks?|Harbou?r|Port|Ford|Tower|Manor|Library|Academy|College|School|Hospital|Almshouse|Workhouse|"
+    "Hamlet|Village|Town|City|Bridgeways?"
+)
 _CAP = r"[A-Z][\w’'-]*"
 _PLACE_SHAPES = (
     # "Fowler and Daughters", "Padgett & Sons", "Marlow and Co"
     re.compile(rf"\b{_CAP}(?:\s+{_CAP}){{0,2}}\s+(?:and|&)\s+(?:Daughters?|Sons?|Co\b\.?|Company|Brothers|Sisters|Kin)\b"),
     # "Rendle's Bakehouse", "The Boar's Rest", "Chandler's Guild"
     re.compile(rf"\b(?:{_CAP}\s+){{0,2}}{_CAP}['’]s\s+(?:{_CAP}\s+)?(?:{_VENUE_NOUNS})\b"),
-    # "Rooke Alley", "King's Road", "the Copper Market"
-    re.compile(rf"\b(?:{_CAP}(?:['’]s)?\s+){{1,3}}(?:{_STREET_NOUNS}|{_VENUE_NOUNS})\b"),
+    # "Rooke Alley", "King's Road", "the Copper Market", "the Northcott Guildhall"
+    re.compile(rf"\b(?:{_CAP}(?:['’]s)?\s+){{1,3}}(?:{_STREET_NOUNS}|{_VENUE_NOUNS}|{_LANDMARK_NOUNS})\b"),
 )
+# A name governed by a preposition of going or being somewhere is a place (census run 5, F2: "I'm bound
+# for Halfpenny Bride" was cut as a person): "bound for X", "the road to X", "walk to X", "to the X",
+# "at the X", "in the X", "from the X", and "in X" / "from X". A person after one of these is left,
+# never cut: a cut removes story.
+_PLACE_PREP_RE = re.compile(
+    r"(?:\bbound\s+for|\bheaded\s+for|\bmaking\s+for|\bheading\s+(?:for|to|towards?)|"
+    r"\b(?:road|way|path|route|track|lane|trail|journey|gate|gates)\s+(?:to|towards?|for)|"
+    r"\b(?:go|goes|going|gone|went|walk|walks|walked|walking|travel|travels|travelled|traveled|travelling|traveling|"
+    r"ride|rides|rode|riding|journey|journeys|journeyed|head|heads|headed|march|marches|marched|sail|sails|sailed|"
+    r"return|returns|returned|returning|deliver\w*(?:\s+[a-z]+){0,4})\s+(?:back\s+)?(?:to|towards?|for)|"
+    r"\b(?:to|at|in|into|from|near|past|towards?|outside|inside|beyond)\s+the|\bin|\bfrom)\s+$",
+    re.I)
 _TOKEN_RE = re.compile(r"[A-Z][a-z]+(?:['’-][A-Za-z]+)?")
 _CODE_AFTER_RE = re.compile(r"\s*\[\[[A-Z]{1,3}\]\]")
 _POSSESSIVE_RE = re.compile(r"['’]s\b")
@@ -227,6 +254,8 @@ _FRAME_BEFORE_RE = re.compile(
     r"\b(?:says|said|asks|asked|replies|replied|adds|added|answers|answered|mutters|whispers))[ \t]+$",
     re.I,
 )
+# Someone saying their own name: "I'm Bertram Jessop", "my name is X" (census run 5, F2).
+_SELF_FRAME_RE = re.compile(r"(?:\bI['’]m|\bI am|\bname['’]s|\bname is|\bcall me)[ \t]+$", re.I)
 # Greetings and interjections, said rather than addressed (census run 5, H2: '"Hail," she says' had
 # "Hail", a registry name, filled with the speaker's own name). Those a registry also holds as a name
 # (hail, ho, grace, mercy, faith, peace ...) are plain words here: a comma after one is no address.
@@ -511,6 +540,23 @@ class Lookup:
             return "common"
         return "strong"
 
+    def slip_of_place(self, run: str) -> bool:
+        """The run is a place on record (a town of the map, a street, a plot) or a place name the player typed,
+        with at most a one-letter slip ("Halfpenny Bride" for the player's "Halfpenny Bridge"; census run 5, F2)."""
+        low = run.strip().lower()
+        if len(low) < 6 or " " not in low:
+            return False
+        for phrase in self.places:
+            p = re.sub(r"^the\s+", "", phrase.strip().lower())
+            if abs(len(p) - len(low)) <= 1 and _one_slip(p, low):
+                return True
+        words = low.split()
+        typed = [w for w in words if w in self.typed]
+        slips = [w for w in words if w not in self.typed]
+        # Every word typed by the player but one, and that one a slip of a word they typed.
+        return bool(typed) and len(slips) == 1 and len(slips[0]) >= 4 and any(
+            abs(len(t) - len(slips[0])) <= 1 and _one_slip(t, slips[0]) for t in self.typed if len(t) >= 4)
+
     def census_full_name(self, full: str) -> bool:
         """A census person anywhere wears this full name: someone real, elsewhere."""
         if " " not in full.strip():
@@ -519,6 +565,21 @@ class Lookup:
             return self.conn.execute("SELECT 1 FROM cast WHERE name = ? LIMIT 1", (full.strip(),)).fetchone() is not None
         except Exception:
             return False
+
+
+def _one_slip(a: str, b: str) -> bool:
+    """a and b differ by at most one letter added, dropped or changed."""
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b)) == 1
+    short, long_ = (a, b) if len(a) < len(b) else (b, a)
+    i = 0
+    while i < len(short) and short[i] == long_[i]:
+        i += 1
+    return short[i:] == long_[i + 1:]
 
 
 def _opens_sentence(text: str, at: int, unit_start: int = 0) -> bool:
@@ -691,6 +752,11 @@ def find_faults(text: str, units: list[tuple[int, int, str]], look: Lookup) -> l
                 continue
             if any(_is_contraction(t) for t in run_tokens):
                 continue
+            # A place, not a person (census run 5, F2): governed by a preposition of going or being
+            # somewhere ("bound for X", "to the X"), or a place on record or typed by the player with a
+            # one-letter slip ("Halfpenny Bride").
+            if _PLACE_PREP_RE.search(text[max(0, start - 60):start]) or look.slip_of_place(_POSSESSIVE_RE.sub("", run)):
+                continue
             words = {_base(w).lower() for w in run_tokens}
             if words & look.not_names:
                 continue
@@ -714,7 +780,8 @@ def find_faults(text: str, units: list[tuple[int, int, str]], look: Lookup) -> l
                 continue
             bare = _POSSESSIVE_RE.sub("", run)
             fault = {"unit": index, "start": start, "end": start + len(bare), "name": bare,
-                     "sure": _sure(look, kinds, run_tokens, ev, text, end), "frame": ev["frame"]}
+                     "sure": _sure(look, kinds, run_tokens, ev, text, end), "frame": ev["frame"],
+                     "intro": bool(_SELF_FRAME_RE.search(text[max(0, start - 30):start]))}
             if fault["sure"]:
                 out.append(fault)
                 found = True
@@ -812,9 +879,54 @@ def _name_forms(alias: str, person: str) -> list[str]:
             if f.lower() not in _HARD and not (" " not in f and f.lower() in own)]
 
 
+_RUN_WORD = r"[A-Z][a-z]+(?:-[A-Z][a-z]+)?"
+
+
+def _name_run(text: str, start: int, end: int) -> tuple[int, int]:
+    """The run of name words joined by single spaces around text[start:end] (census run 5, F5).
+
+    A neighbour joins when it is capitalised, no function word, title, place
+    word or plain English word, and either inside a sentence or a registry name
+    ("I am Jory Colley": "Jory" joins "Colley"; "Then Colley nods" does not).
+    """
+    registry = registry_words()
+
+    def joins(word: str, at: int) -> bool:
+        low = word.lower()
+        if low in _HARD or low in _TITLES or low in _PLACE_WORDS or low in _UTTERANCES:
+            return False
+        if not _opens_sentence(text, at):
+            return low not in _COMMON or low in registry
+        return low in registry and low not in _COMMON
+
+    s, e = start, end
+    while True:
+        m = re.search(r"(?<![\w'’])(" + _RUN_WORD + r") $", text[max(0, s - 40):s])
+        if not m or not joins(m.group(1), s - len(m.group(0))):
+            break
+        s -= len(m.group(0))
+    while True:
+        m = re.match(r" (" + _RUN_WORD + r")(?![\w])", text[e:e + 40])
+        if not m or not joins(m.group(1), e + 1):
+            break
+        e += len(m.group(0))
+    return s, e
+
+
 def _swap(text: str, alias: str, person: dict[str, Any], protected: list[tuple[int, int]],
-          places: list[tuple[int, int]]) -> tuple[str, int]:
-    """Every mention of ``alias`` (full, given, family, possessive) becomes the person's name; the count."""
+          places: list[tuple[int, int]], *, grow: bool = False, grown: list[str] | None = None) -> tuple[str, int]:
+    """Every mention of ``alias`` (full, given, family, possessive) becomes the person's name; the count.
+
+    An invented full name is replaced as a whole, once, and never word by word
+    inside another name (census run 5, F5, T95: the alias "Reinald Colley" made
+    "I am Jory Colley" into "Jory Fernando Lyle", and the binder then bound "Jory
+    Fernando" and wrote "Aymer Brewster [[AZ]] Lyle [[BF]]"). A mention inside a
+    longer run of name words that is not this alias is left. With ``grow`` (this
+    turn's bound figure), a run that holds every word of the alias is the
+    figure's own fuller name ("Bertram" proposed, "I'm Bertram Jessop" written):
+    the whole run is replaced and put in ``grown``; a run that ends at another
+    person's code is never grown.
+    """
     forms = _name_forms(alias, person["name"])
     if not forms:
         return text, 0
@@ -823,21 +935,38 @@ def _swap(text: str, alias: str, person: dict[str, Any], protected: list[tuple[i
     code = str(person.get("code") or "")
     coded = bool(code) and f"[[{code}]]" in text
     given = person["name"].split()[0]
-    count = [0]
-
-    def repl(m: re.Match[str]) -> str:
-        if _in_spans(m.start(), protected) or _in_spans(m.start(), places):
-            return m.group(0)
-        tail = text[m.end():m.end() + 30]
+    alias_words = _words_of(alias)
+    count = 0
+    out: list[str] = []
+    last = 0
+    for m in pattern.finditer(text):
+        if m.start() < last:
+            continue
+        start, end = m.start(), m.end()
+        if _in_spans(start, protected) or _in_spans(start, places):
+            continue
+        run_start, run_end = _name_run(text, start, end)
+        if (run_start, run_end) != (start, end):
+            run = text[run_start:run_end]
+            if not grow or not alias_words <= _words_of(run) or _CODE_AFTER_RE.match(text[run_end:run_end + 12]):
+                continue  # a word of another name, not this alias
+            start, end = run_start, run_end
+            if grown is not None and run not in grown:
+                grown.append(run)
+        tail = text[end:end + 30]
         nxt = re.match(r"\s+([A-Za-z]+)", tail)
         if _CODE_AFTER_RE.match(tail) or (nxt and nxt.group(1).lower() in _PLACE_WORDS):
-            return m.group(0)
-        count[0] += 1
-        if count[0] == 1 and not coded:
-            return f"{person['name']} [[{code}]]" if code else person["name"]
-        return given if count[0] > 1 else person["name"]
-
-    return pattern.sub(repl, text), count[0]
+            continue
+        count += 1
+        if count == 1 and not coded:
+            new = f"{person['name']} [[{code}]]" if code else person["name"]
+        else:
+            new = given if count > 1 else person["name"]
+        out.append(text[last:start])
+        out.append(new)
+        last = end
+    out.append(text[last:])
+    return "".join(out), count
 
 
 def _protected_spans(text: str, player_line: str) -> list[tuple[int, int]]:
@@ -885,17 +1014,21 @@ def _person_row(conn, *, npc_id: int = 0, name: str = "") -> dict[str, Any] | No
 
 
 def _apply_swaps(conn, text: str, pairs: list[tuple[str, dict[str, Any]]], player_line: str,
-                 decision: str) -> str:
+                 decision: str, grown: dict[str, list[str]] | None = None) -> str:
+    """Swap each alias for its person, in order; with ``grown`` (this turn's binds), fuller names found go in it by alias."""
     from app import census_play
 
     protected = _protected_spans(text, player_line)
     places = place_spans(text, place_phrases(conn, census_play.spot_of(conn)))
     for alias, person in pairs:
-        new_text, count = _swap(text, alias, person, protected, places)
+        fuller: list[str] = []
+        new_text, count = _swap(text, alias, person, protected, places, grow=grown is not None, grown=fuller)
         if not count:
             continue
+        if grown is not None and fuller:
+            grown[alias] = fuller
         turn_ledger.note("name_repair", decision, was=alias, person=person["name"], code=str(person.get("code") or ""),
-                         mentions=count)
+                         mentions=count, **({"fuller": fuller[:3]} if fuller else {}))
         text = _mend_pronouns(conn, new_text, person, alias)
         protected = _protected_spans(text, player_line)
         places = place_spans(text, place_phrases(conn, census_play.spot_of(conn)))
@@ -932,7 +1065,17 @@ def swap_bound(conn, result: dict[str, Any], player_input: str = "", turn: int =
     text = W._narration_text_of(result)
     if not text.strip():
         return 0
-    new_text = _apply_swaps(conn, text, todo, W._player_line(player_input), "bound_swapped")
+    grown: dict[str, list[str]] = {}
+    new_text = _apply_swaps(conn, text, todo, W._player_line(player_input), "bound_swapped", grown)
+    if grown:
+        # The figure's fuller name in the prose ("Bertram" proposed, "Bertram Jessop" written) is its alias too.
+        for alias, fuller in grown.items():
+            rec = aliases.get(alias)
+            for name in fuller:
+                if rec and _looks_like_name(name) and name not in aliases:
+                    aliases[name] = dict(rec)
+                    turn_ledger.note("name_repair", "alias_made", was=name, person=rec.get("person"), turn=int(turn or 0))
+        save_aliases(conn, aliases)
     if new_text != text:
         W._set_narration_text(result, new_text)
     return len(todo)
@@ -1053,10 +1196,19 @@ def repair_turn(result: dict[str, Any], player_input: str, prompt_context: dict[
         sentence = plain(spans[fault["unit"]][2])
         if is_players_words(spans[fault["unit"]][2], quotes, runs):
             turn_ledger.note("name_repair", "player_words_left", name=fault["name"], sentence=sentence[:200])
-        elif _words_of(fault["name"]) and _words_of(fault["name"]) <= proposed_words:
-            turn_ledger.note("name_repair", "left_for_binder", name=fault["name"], sentence=sentence[:200])
+        elif _words_of(fault["name"]) and _words_of(fault["name"]) & proposed_words:
+            # The binder's to settle: a name an op of this turn proposes, in full or in part ("Bertram"
+            # proposed, "I'm Bertram Jessop" written: census run 5, F2, T27, where the sentence was cut).
+            turn_ledger.note("name_repair", "left_for_binder", name=fault["name"], sentence=sentence[:200],
+                             why="proposed")
         elif not handed:
             turn_ledger.note("name_repair", "unbound_name", name=fault["name"], sentence=sentence[:240])
+        elif fault.get("intro"):
+            # Someone saying their own name is a figure the prose introduces, never cut: the prose
+            # readers propose the self-named to the binder (world._self_named_people); bound, the swap
+            # puts the person's name in; refused, the sentence stays and the binder notes it.
+            turn_ledger.note("name_repair", "left_for_binder", name=fault["name"], sentence=sentence[:200],
+                             why="introduced")
         elif not fault.get("sure", True):
             # Too weak to cut or fill for (module doc, 4): left, never asked.
             turn_ledger.note("name_repair", "left_not_a_name", name=fault["name"], sentence=sentence[:200])

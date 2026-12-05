@@ -354,3 +354,35 @@ behind the same switch):
   whole quote its speaker says, or a greeting or interjection a registry also holds as a name (hail, ho,
   grace, mercy ...), is never a name on a comma alone. A name repair never fills in the person the sentence
   says is speaking the quote as an address to themselves (`name_repair/left_speaker_own_name`).
+
+### 7.5 Holds, children, knocks and whereabouts (2026-12-05, census run 5, F2 to F8)
+
+The rest of census run 5's faults (tests/test_census_bind.py, tests/test_name_repair.py, behind the same switch):
+
+- **A hold stays where it was made.** A bound or spoken-with person is held at the spot (`census_play.spot_key`:
+  the plot, or the tile's street and the player's point on it), not the place row: the town's street is one row,
+  so the hold had followed the player from the forge to the bakery, the jeweller's and the road. When the player is
+  more than 80 m along the street or in another plot, the hold ends (`census/hold_ended`) and the person goes back
+  to their day; a member of the player's party (`party_members`) keeps it. Someone spoken with on a turn that walks
+  the player off the spot is not held at the new one. An old save's holds run out by their minutes.
+- **A child word needs a child.** "boy", "girl", "child", "lad" and the like never bind to a grown person at any
+  rung but a census name the model wrote; rung f used to read no age at all (it only kept a child out of a grown
+  figure). With no child or young person in view the figure is refused (`figure_refused`, `child_word`). Other age
+  words stay soft at rung f.
+- **One name is swapped whole.** An alias swap never replaces a word of the alias inside another run of name words
+  ("Reinald Colley" no longer turns "Jory Colley" into "Jory Fernando Lyle"). This turn's bound figure takes the
+  fuller name the prose wrote ("Bertram" proposed, "Bertram Jessop" written), kept as an alias too.
+- **Places and introductions are not cut.** A name before a landmark noun (Guildhall, Abbey, Keep, Ford ...),
+  after a preposition of going or being somewhere ("bound for X", "to the X", "in X"), or a one-letter slip of a
+  place on record or one the player typed ("Halfpenny Bride") is a place. Someone saying their own name ("I'm X")
+  is left for the binder (`left_for_binder`, why "introduced"); the prose readers propose them.
+- **A knock at a house is answered by its household.** A line that knocks or calls at a house (a lower-case house
+  word) has the one who answers bound to a household of the house plots nearest the player (rung `house_c`), also
+  when no op proposed them (`census_play.bind_knock_answer`, before the bound names are swapped).
+- **Where the known person is.** A met census person the player's line names who is not at the player's spot is one
+  line of `facts_to_keep`: "<name> [[C]] is not here: asleep at home (<place>)." (`world._census_whereabouts`,
+  `census_play.whereabouts_facts`, from `day_plan.where`); someone awake at the place the line walks to is left to
+  the walk.
+- **The towns near.** With a line about towns, villages, travel or the nearest place, the narrator's map view has
+  `settlements_near`: the map's three nearest settlements with direction and distance (km, days on foot).
+  Walking between settlements is not built: the nearest is hundreds of kilometres away on this map.

@@ -1190,6 +1190,256 @@ class OneTownName(unittest.TestCase):
             self.assertEqual(tm.city_by_id(tm.world_chart(conn), "C45")["name"], "Larkby")
 
 
+def _far_door(from_plot: int = 1269) -> str:
+    """The ref of the nearest plot whose door is well past a street hold's reach from ``from_plot``'s door."""
+    from app import census_play, town_grid as tg
+    from app.db import connect
+
+    with connect().closing() as conn:
+        spot = census_play.spot_of(conn)
+        tile = census_play._tile_map(conn, spot)
+        r = tg.metres_to_tiles(census_play.BIND_STREET_METRES, tile.side)
+        here = tile.front[from_plot]
+        far = sorted((census_play._cheb(tile, here, f), n) for n, f in tile.front.items()
+                     if census_play._cheb(tile, here, f) > 2 * r)
+    return TAVERN_DOOR.rsplit(".", 1)[0] + f".{far[0][1]}"
+
+
+def _walk_to(plot_ref: str) -> None:
+    from app import town_moves as tm
+    from app.db import connect
+
+    with connect().closing() as conn:
+        assert tm.arrive_at_plot(conn, plot_ref) is not None
+        conn.commit()
+
+
+class HoldStaysWhereMade(unittest.TestCase):
+    """Census run 5, F4 (trace 000082, T81): "Giles", a boy, was bound by rung f to Swein Courtenay, an older water
+    carrier; the hold, kept by the town's one street row, followed the player to the forge, the bakery at night and
+    the jeweller's, and the narrator had him answer for each ("a water carrier with you", T88)."""
+
+    def setUp(self):
+        _base_game()
+
+    def _bind_stranger(self) -> tuple[int, str]:
+        from app import census_play, day_plan
+
+        with _census_on(), _turn("A stocky man with graying hair leans on the wall by the tavern door.") as conn:
+            got = _bind(conn, kind="man", source="shell", appearance="stocky graying")
+            self.assertTrue(got and got.get("bound"), got)
+            person = _person_of(conn, got["bound"])
+            entry = day_plan._away(conn).get(str(person["id"]))
+            self.assertEqual((entry or {}).get("at", {}).get("place"), census_play.figure_place(census_play.spot_of(conn)))
+        return int(got["bound"]), str(person["id"])
+
+    def test_a_bound_person_stays_at_the_street_stretch_and_goes_back_to_their_day_when_the_player_walks_on(self):
+        from app import census_play, day_plan
+
+        _at_tavern_door(12 * 60)
+        npc_id, pid = self._bind_stranger()
+        with _census_on(), _turn("He nods to you.") as conn:
+            self.assertEqual(census_play.load_state(conn)["doing"].get(str(npc_id)), "with you", "held while here")
+        _walk_to(_far_door())
+        with _census_on(), _notes() as notes, _turn("You walk on down the street.") as conn:
+            state = census_play.load_state(conn)
+            away = day_plan.away_ids(conn, census_play._minute(conn))
+        self.assertNotEqual(state["doing"].get(str(npc_id)), "with you")
+        self.assertNotIn(pid, away, "back to their own day")
+        ended = [n for n in notes if n[:2] == ("census", "hold_ended")]
+        self.assertTrue(ended, notes)
+
+    def test_someone_spoken_with_on_the_walk_is_not_held_at_the_new_spot(self):
+        """T82-T84: "I give up on the forge for now and walk to Cropper's Bakery": a person talked with during the
+        walk is not held at the spot the walk ends on."""
+        from app import census_play
+        from app.db import connect
+
+        _at_tavern_door(12 * 60)
+        npc_id, _pid = self._bind_stranger()
+        with _census_on():
+            with connect().closing() as conn:
+                census_play.seat_turn(conn)
+                turn = _bump_turn(conn)
+                conn.commit()
+            _walk_to(_far_door())
+            with connect().closing() as conn:
+                conn.execute("INSERT INTO conversations (npc_id, turn, summary) VALUES (?, ?, 'Aye.')", (npc_id, turn))
+                census_play.after_turn(conn, player_input="I walk on.", narration="He walks with you.", turn=turn)
+                state = census_play.load_state(conn)
+                conn.commit()
+        self.assertNotIn(str(npc_id), state.get("held") or {})
+
+    def test_a_party_member_keeps_the_hold(self):
+        from app import census_play, day_plan
+        from app.db import connect
+
+        _at_tavern_door(12 * 60)
+        npc_id, pid = self._bind_stranger()
+        with connect().closing() as conn:
+            conn.execute("INSERT INTO party_members (npc_id, npc_name, joined_turn) VALUES (?, 'x', 1)", (npc_id,))
+            conn.commit()
+        _walk_to(_far_door())
+        with _census_on(), _turn("You walk on down the street.") as conn:
+            self.assertIn(pid, day_plan.away_ids(conn, census_play._minute(conn)))
+
+    def test_a_boy_is_never_bound_to_a_grown_man(self):
+        """T81: NPC_NEW "Giles", role "drover", "a young boy emerges from around the side of the building" at the
+        closed forge at night; rung f took Swein Courtenay (older). A child word needs a child or young person."""
+        _at_tavern_door(3 * 60 + 1)
+        narration = ("You approach the closed gates, calling out a greeting. Instead, a young boy emerges from around "
+                     "the side of the building. \"Oi! You there!\" he calls, hurrying over to you.")
+        with _census_on(), _notes() as notes, _turn(narration, "Good morning. Do you know the smith?") as conn:
+            got = _bind(conn, name="Giles", role="drover", sex="male", source="npc_op",
+                        summary="A young boy who works the yard.")
+            person = _person_of(conn, got["bound"]) if got and got.get("bound") else None
+        if person is not None:
+            self.assertIn(person["age_band"], ("child", "young"))
+        else:
+            refused = [n for n in notes if n[:2] == ("census", "figure_refused")]
+            self.assertEqual(refused[-1][2].get("child_word"), "boy", refused)
+
+
+class KnockAtAHouse(unittest.TestCase):
+    """Census run 5, F7 (trace 000072): "I walk down a side street to a small house and knock on its door, waiting to
+    see who answers."; the prose had "an old man" answer, "I am Elias Hobb, sage of Thornhallow", and the save had no
+    row for him (no op reached the binder: the walk was not made)."""
+
+    LINE = "I walk down a side street to a small house and knock on its door, waiting to see who answers."
+    NARRATION = ("You make your way down a narrow side street, footsteps echoing on the cobblestones as you approach "
+                 "a small, unremarkable house. Knocking softly on the wooden door, you wait with bated breath for an "
+                 "answer. The door slowly creaks open, revealing an old man with a thick grey beard and twinkling "
+                 "eyes. \"Ah, fresh faces,\" he greets you warmly. \"Welcome to my humble abode,\" he introduces "
+                 "himself proudly. \"I am Elias Hobb, sage of Thornhallow.\"")
+
+    def setUp(self):
+        _base_game()
+
+    def test_the_one_who_answers_is_of_a_household_of_the_nearest_houses_and_wears_their_own_name(self):
+        from app import cast, census_play, name_repair, world
+        from app.db import connect
+
+        _at_tavern_door(17 * 60)
+        with _census_on(), _notes() as notes, _turn(self.NARRATION, self.LINE) as conn:
+            spot = census_play.spot_of(conn)
+            tile = census_play._tile_map(conn, spot)
+            houses = census_play._houses_knocked(spot, tile, census_play._faced_plot(conn, spot), self.LINE)
+            got = census_play.bind_knock_answer(conn, self.LINE, self.NARRATION)
+            self.assertTrue(got and got.get("bound"), notes)
+            person = _person_of(conn, got["bound"])
+            result = {"narration": self.NARRATION, "narration_segments": [{"label": "scene", "text": self.NARRATION}]}
+            name_repair.swap_bound(conn, result, self.LINE, _turn_now(conn))
+        self.assertEqual(got["rule"], "house_c")
+        self.assertIn(int(person["home"]), houses)
+        self.assertIn(str(tile.plots[int(person["home"])].get("k")), cast.HOUSE_PLOT_KINDS)
+        self.assertEqual(person["sex"], "male")
+        self.assertEqual(person["age_band"], "older", "the prose's 'old man'")
+        shipped = world._narration_text_of(result)
+        self.assertNotIn("Elias Hobb", shipped)
+        self.assertIn(person["name"], shipped)
+
+    def test_no_answer_in_the_prose_binds_nobody_and_a_venue_door_is_no_house(self):
+        from app import census_play
+
+        _at_tavern_door(17 * 60)
+        quiet = "You knock on the door of the small house. Nobody comes; the windows stay dark."
+        with _census_on(), _turn(quiet, self.LINE) as conn:
+            self.assertIsNone(census_play.bind_knock_answer(conn, self.LINE, quiet))
+            self.assertIsNone(census_play.bind_knock_answer(conn, "I knock on the tavern door.", self.NARRATION))
+        self.assertFalse(census_play.knocks_at_house("I knock at the door of the Copper House."))
+
+
+def _turn_now(conn) -> int:
+    from app import census_play
+
+    return census_play._turn_now(conn)
+
+
+class WhereTheKnownPersonIs(unittest.TestCase):
+    """Census run 5, F6 (trace 000086, T85): "I say goodbye to Swein and walk to the jeweller to greet Edgar Cotton."
+    at half past three at night; Edgar (met on day one) was asleep at home and the narrator, told nothing of him,
+    put another jeweller at the door. Edgar and the one who came (Moakad Stoarrhand) are two keepers of two jewellers'
+    plots (1262 and 1127), not two shifts of one."""
+
+    def setUp(self):
+        _base_game()
+
+    def test_a_met_person_not_here_is_a_fact_of_where_their_day_has_them(self):
+        from app import census, census_play, turn_dsl, world
+
+        _at_tavern_door(12 * 60)
+        with _census_on(), _turn("The street is busy.") as conn:
+            handed, view = _in_view(conn)
+            person = next(p for p in view + handed if p.get("age_band") in ("adult", "older")
+                          and p.get("home") is not None and p.get("home") != p.get("workplace"))
+            npc_id = census_play.seat(conn, person, _here())
+            code = conn.execute("SELECT code FROM npcs WHERE id = ?", (npc_id,)).fetchone()[0]
+        _set_clock(3 * 60 + 30, day=2)
+        _walk_to(_far_door())
+        with _census_on(), _notes() as notes, _turn("The street is dark.") as conn:
+            facts = census_play.whereabouts_facts(conn, [code])
+            said = census_play.whereabouts(conn, census.person(conn, person["id"]))
+        self.assertTrue(said, "the day plan says where they are")
+        self.assertEqual(facts, [f"{person['name']} [[{code}]] is not here: {said}."], notes)
+        self.assertTrue(any(n[:2] == ("census", "whereabouts_told") for n in notes))
+        with _census_on():
+            through = world._census_whereabouts(f"I go looking for {person['name']}.")
+        self.assertEqual(through, facts)
+        kept = turn_dsl.facts_to_keep({"census_whereabouts": through})
+        self.assertIn(facts[0], kept)
+        with _census_on():
+            self.assertEqual(world._census_whereabouts("I look around."), [])
+        self.assertEqual(world._census_whereabouts(f"I greet {person['name']}."), [], "off with the switch off")
+
+    def test_someone_awake_at_the_place_the_line_walks_to_is_left_to_the_walk(self):
+        """T85's line by day: "walk to the jeweller to greet Edgar Cotton" with Edgar at work there is a meeting the
+        walk makes, not a fact that he is elsewhere; asleep there (the run's 03:30), the fact is told."""
+        from app import census_play
+
+        info = {"plot": 1262, "label": "Thornhallow Jeweller [[L8]]", "kind": "jeweller", "doing": "working"}
+        line = "I say goodbye to Swein and walk to the jeweller to greet Edgar Cotton."
+        self.assertTrue(census_play._line_goes_to(line, info))
+        self.assertTrue(census_play._line_goes_to("I head to Thornhallow Jeweller.", info))
+        self.assertFalse(census_play._line_goes_to("I go looking for Edgar Cotton.", info))
+
+    def test_the_two_jewellers_of_the_run_keep_two_plots(self):
+        from app import census
+        from app.db import connect
+
+        with connect().closing() as conn:
+            rows = {r["name"]: dict(r) for r in conn.execute(
+                "SELECT name, role, trade, workplace FROM cast WHERE name IN ('Edgar Cotton', 'Moakad Stoarrhand')")}
+        if len(rows) == 2:  # the start city only is written here; the run's census had both
+            self.assertNotEqual(rows["Edgar Cotton"]["workplace"], rows["Moakad Stoarrhand"]["workplace"])
+            self.assertEqual({r["role"] for r in rows.values()}, {"keeper"})
+
+
+class SettlementsNear(unittest.TestCase):
+    """Census run 5, F8 (T86-T93): "which village or town is nearest to Thornhallow, and how do I get there?" got an
+    invented "Halfpenny Bridge": the map's neighbours (map_space.places_in_reach) never reached the narrator's view."""
+
+    SPACE = {"width": 16383, "height": 16383, "player": {"x": 5494, "y": 13837, "terrain": "city"},
+             "places_in_reach": [{"name": "Greyby", "direction": "southwest", "distance": 547},
+                                 {"name": "Vespercombe", "direction": "southeast", "distance": 1260},
+                                 {"name": "Collhaven", "direction": "west", "distance": 1548},
+                                 {"name": "Wrencombe", "direction": "east", "distance": 1671}]}
+
+    def test_the_nearest_three_go_to_the_narrator_when_the_line_asks_after_them(self):
+        from app import prompts
+
+        line = "Evening. Also, which village or town is nearest to Thornhallow, and how do I get there?"
+        with _census_on():
+            view = prompts._map_view({"map_space": self.SPACE}, line) or {}
+            quiet = prompts._map_view({"map_space": self.SPACE}, "I buy a loaf.") or {}
+        near = view.get("settlements_near") or []
+        self.assertEqual([p["name"] for p in near], ["Greyby", "Vespercombe", "Collhaven"])
+        self.assertEqual(near[0]["direction"], "southwest")
+        self.assertEqual(near[0]["distance"], "about 438 km, about 15 days on foot")
+        self.assertNotIn("settlements_near", quiet)
+        off = prompts._map_view({"map_space": self.SPACE}, line) or {}
+        self.assertNotIn("settlements_near", off, "off with the switch off")
+
+
 class SwitchOff(unittest.TestCase):
     def test_off_nothing_is_bound_or_remembered(self):
         from app import census_play

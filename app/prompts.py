@@ -761,6 +761,51 @@ def _weather_view(context: dict[str, Any]) -> dict[str, Any] | None:
     return view
 
 
+# The player asking after, or setting out for, another settlement (census run 5, F8: "which village or
+# town is nearest to Thornhallow, and how do I get there?" got an invented "Halfpenny Bridge"; the map's
+# real neighbours were in map_space.places_in_reach, which the narrator's view never showed).
+_SETTLEMENT_ASK_RE = re.compile(
+    r"\b(?:villages?|towns?|cit(?:y|ies)|hamlets?|settlements?|nearest|neighbou?ring|road\s+to|journey\w*|"
+    r"travel\w*|leave\s+(?:town|the\s+(?:town|city|village)))\b",
+    re.I,
+)
+SETTLEMENTS_NEAR = 3
+WALK_KM_PER_DAY = 30
+
+
+def _settlements_near(space: dict[str, Any], player_input: str) -> list[dict[str, Any]]:
+    """The nearest settlements of the map (name, direction, distance), with the census on and a line about them.
+
+    From map_space.places_in_reach (app/tile_world.py: Chebyshev world cells);
+    a world cell is town_grid.CELL_METRES across, a day on foot WALK_KM_PER_DAY.
+    """
+    from app import census
+
+    if not census.enabled() or not _SETTLEMENT_ASK_RE.search(str(player_input or "")):
+        return []
+    from app.town_grid import CELL_METRES
+
+    out: list[dict[str, Any]] = []
+    for place in space.get("places_in_reach") or []:
+        if len(out) >= SETTLEMENTS_NEAR:
+            break
+        if not isinstance(place, dict) or not str(place.get("name") or "").strip():
+            continue
+        try:
+            km = int(place.get("distance") or 0) * CELL_METRES / 1000.0
+        except (TypeError, ValueError):
+            continue
+        hours = km / 4.0
+        if hours < 10:
+            walk = f"about {max(1, round(hours))} hour{'s' if round(hours) > 1 else ''} on foot"
+        else:
+            days = max(1, round(km / WALK_KM_PER_DAY))
+            walk = f"about {days} day{'s' if days > 1 else ''} on foot"
+        out.append({"name": str(place["name"]).strip(), "direction": str(place.get("direction") or ""),
+                    "distance": f"about {max(1, round(km))} km, {walk}"})
+    return out
+
+
 def _map_view(context: dict[str, Any], player_input: str) -> dict[str, Any] | None:
     """Standing tile, the stretch's people-leaning, and exits only while walking."""
     space = context.get("map_space") if isinstance(context.get("map_space"), dict) else None
@@ -784,6 +829,9 @@ def _map_view(context: dict[str, Any], player_input: str) -> dict[str, Any] | No
             local["option"] = option
         if local:
             view["people_leaning"] = local
+    near = _settlements_near(space, player_input)
+    if near:
+        view["settlements_near"] = near
     if _is_travel(context, player_input):
         view["step_budget"] = int(space.get("step_budget") or 4)
         exits = space.get("exits") if isinstance(space.get("exits"), dict) else {}

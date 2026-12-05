@@ -24966,8 +24966,9 @@ def _introduced_people(
 
 
 # Someone giving their own name in their own line: '"I am Fulbert Kemp," he says'.
+# A trailing-off "Erm...I'm Bertram Jessop" counts too (census run 5, T27): no space after "...".
 _SELF_NAMED_RE = re.compile(
-    r"(?:^|[.!?,;]\s+|\b(?:[Yy]es|[Aa]ye|[Ww]ell|[Oo]h)\W+)"
+    r"(?:^|[.!?,;]\s+|(?:\.\.\.|…)\s*|\b(?:[Yy]es|[Aa]ye|[Ww]ell|[Oo]h)\W+)"
     r"(?:I\s+am|I['’]m|[Mm]y\s+name\s+is|[Mm]y\s+name['’]s|[Nn]ame['’]s|[Cc]all\s+me)\s+"
     r"(?P<name>[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)\b(?!\s+(?:Street|Lane|Road|House|Hall|Inn))"
 )
@@ -31885,8 +31886,16 @@ def apply_turn(
             from app import census as _census_names
 
             if _census_names.enabled():
+                from app import census_play as _census_knock
                 from app import name_repair
 
+                # A knock at a house the prose answered, with nobody bound yet: the one
+                # who answers is someone of a household near the player (census run 5, F7).
+                if input_kind == "player":
+                    try:
+                        _census_knock.bind_knock_answer(conn, _player_line(player_input), _narration_text(result))
+                    except Exception as exc:
+                        turn_ledger.note("census", "knock_bind_failed", error=f"{type(exc).__name__}: {exc}"[:200])
                 if name_repair.swap_bound(conn, result, player_input, turn):
                     narration = _narration_text(result)
         except Exception as exc:
@@ -35738,6 +35747,33 @@ def _absent_target_outcome(
     return outcome
 
 
+def _census_whereabouts(model_input: str) -> list[str]:
+    """Facts of where the census people the player's own line names are, when not at the player's spot.
+
+    Census run 5, F6 (T85): "I ... walk to the jeweller to greet Edgar Cotton"
+    at half past three at night; Edgar was asleep at home and the narrator, told
+    nothing, put another jeweller at the door. The people the line names are
+    found as the absent-target check finds them (interpreter.Matcher on the
+    records); census_play.whereabouts_facts says where each one's day has them.
+    No ask. Off with the switch off.
+    """
+    from app import census as _census_switch
+
+    if not _census_switch.enabled():
+        return []
+    own = re.split(r"\n\s*\n", _player_line(model_input), maxsplit=1)[0].strip()
+    if not own:
+        return []
+    from app import census_play, interpreter
+
+    with connect().closing() as conn:
+        records = interpreter.load_records(conn)
+        match = interpreter.Matcher(records.get("people"), records.get("places"))
+        living = [r for r in match.people if not interpreter.is_dead(r)]
+        named = match.named(interpreter.line_text(own), living, records.get("player_names"))
+        return census_play.whereabouts_facts(conn, [str(r.get("code") or "") for r in named], own)
+
+
 def _aimed_at_absent(item: dict[str, Any], code: str, how: str, by_default: Any = ()) -> bool:
     """A pending check that would roll the act at the absent person ``code`` (see _absent_target_outcome).
 
@@ -36231,6 +36267,14 @@ def play_turn(
             except Exception as exc:
                 turn_ledger.note("check", "absent_target_failed", error=f"{type(exc).__name__}: {exc}"[:200])
                 dead_talk = None
+        # Where a known census person the line names is, when not here (AI_RPG_CENSUS=on;
+        # census run 5, F6): one fact each in facts_to_keep, from their day plan.
+        try:
+            whereabouts = _census_whereabouts(model_input)
+            if whereabouts:
+                context["census_whereabouts"] = whereabouts
+        except Exception as exc:
+            turn_ledger.note("census", "whereabouts_failed", error=f"{type(exc).__name__}: {exc}"[:200])
     dead_talk_code = str((dead_talk or {}).pop("dead", "") or "").upper()
     absent_code = str((dead_talk or {}).pop("absent", "") or "").upper()
     absent_how = str((dead_talk or {}).pop("how", "") or "")

@@ -594,6 +594,175 @@ class BoundFigure(unittest.TestCase):
         self.assertIsNone(play._scalar("SELECT value FROM settings WHERE key = 'name_aliases'"))
 
 
+class CensusRun5(unittest.TestCase):
+    """The 100-turn census run (docs/showcase/hermes-census-runs-2026-12-05.md, run 5): F2's wrong cuts and F5."""
+
+    def setUp(self):
+        from app import name_repair
+
+        self.info = play._fresh()
+        with play._census_on():
+            play._seat()
+        self.people = play._rows("SELECT * FROM npcs WHERE COALESCE(cast_id, '') != '' ORDER BY id")
+        self.assertGreaterEqual(len(self.people), 2)
+        self.asked: list[str] = []
+        self.previous = name_repair.set_pick_ask(lambda phase, prompt, n: self.asked.append(prompt) or "0")
+
+    def tearDown(self):
+        from app import name_repair
+
+        name_repair.set_pick_ask(self.previous)
+
+    def _repair(self, text: str, player_input: str = "I look around.", npcs_ops: list | None = None) -> tuple[str, list]:
+        from app import name_repair, world
+
+        result = {"narration": text, "narration_segments": [{"label": "scene", "text": text}],
+                  "_model_trace": [{"event": "request"}], "npcs": npcs_ops or []}
+        context = {"current_location": {"id": int(self.info["venue"]), "npcs": [dict(r) for r in self.people]}}
+        with play._census_on(), play._notes() as notes:
+            name_repair.repair_turn(result, player_input, context)
+        return world._narration_text_of(result), notes
+
+    def _person(self, i: int) -> dict:
+        from app import name_repair
+        from app.db import connect
+
+        with connect().closing() as conn:
+            return name_repair._person_row(conn, npc_id=int(self.people[i]["id"]))
+
+    # -- F5: two people's names run together ---------------------------------
+
+    def test_an_alias_word_inside_another_invented_name_is_left(self):
+        """census5 T95 (trace 000096): the draft's '"I am Jory Colley, the evening watchman for this ward," he replies'
+        met the alias "Reinald Colley" (Fernando Lyle, T80); its family word was swapped inside "Jory Colley",
+        giving "Jory Fernando Lyle [[BF]]", and the binder then bound "Jory Fernando" to the guard: "I am Aymer
+        Brewster [[AZ]] Lyle [[BF]]". An invented full name is replaced as a whole or not at all."""
+        from app import name_repair
+        from app.db import connect
+
+        lyle = self._person(1)
+        with connect().closing() as conn:
+            name_repair.save_aliases(conn, {"Reinald Colley": {"npc_id": int(lyle["id"]), "code": lyle["code"],
+                                                               "person": lyle["name"], "turn": 80}})
+            conn.commit()
+            text = ("You step forward, calling out to a figure in the distance. "
+                    "\"I am Jory Colley, the evening watchman for this ward,\" he replies curtly without looking back.")
+            self.assertEqual(name_repair.swap_aliases(conn, text, "I'm Wren. And you are?"), text)
+            # The alias itself, and its family word alone, still swap.
+            again = name_repair.swap_aliases(conn, "Reinald Colley waves. Later Colley nods.", "")
+        self.assertIn(f"{lyle['name']} [[{lyle['code']}]] waves", again)
+        self.assertNotIn("Colley", again)
+
+    def test_the_bound_figure_takes_the_whole_invented_name_once(self):
+        """census5 T95: once the swap leaves "Jory Colley" whole, the binder's pair ("Jory Colley", the guard)
+        puts the guard's name in its place, one name, no second person's words after it."""
+        from app import census_play, name_repair, world
+        from app.db import connect
+
+        guard = self._person(0)
+        text = ("The man pauses but does not turn. "
+                "\"I am Jory Colley, the evening watchman for this ward,\" he replies curtly without looking back.")
+        result = {"narration": text, "narration_segments": [{"label": "scene", "text": text}]}
+        census_play._REPORT.value = None
+        census_play._report()["bound"].append(f"Jory Colley -> {guard['name']} (shell)")
+        try:
+            with play._census_on(), connect().closing() as conn:
+                name_repair.swap_bound(conn, result, "I'm Wren. And you are?", 96)
+                conn.commit()
+        finally:
+            census_play._REPORT.value = None
+        shipped = world._narration_text_of(result)
+        self.assertIn(f"\"I am {guard['name']} [[{guard['code']}]], the evening watchman", shipped)
+        self.assertNotIn("Colley", shipped)
+        self.assertNotIn("Jory", shipped)
+
+    def test_a_proposed_given_name_grows_to_the_full_name_the_prose_wrote(self):
+        """census5 T27 (trace 000028): the op proposed "Bertram"; the prose had '"Erm...I'm Bertram Jessop. Welcome
+        to Thornhallow," he says gruffly'. Bound, the whole "Bertram Jessop" becomes the person (no stray "Jessop"),
+        and the fuller name is kept as an alias for later turns."""
+        from app import census_play, name_repair, world
+        from app.db import connect
+
+        person = self._person(0)
+        text = ("A man looks up from a crate of bottles. "
+                "\"Erm...I'm Bertram Jessop. Welcome to Thornhallow,\" he says gruffly, not making eye contact.")
+        result = {"narration": text, "narration_segments": [{"label": "scene", "text": text}]}
+        census_play._REPORT.value = None
+        census_play._report()["bound"].append(f"Bertram -> {person['name']} (npc_op)")
+        try:
+            with play._census_on(), connect().closing() as conn:
+                name_repair.swap_bound(conn, result, "I look around.", 27)
+                conn.commit()
+                aliases = name_repair.load_aliases(conn)
+        finally:
+            census_play._REPORT.value = None
+        shipped = world._narration_text_of(result)
+        self.assertIn(f"I'm {person['name']} [[{person['code']}]]. Welcome", shipped)
+        self.assertNotIn("Jessop", shipped)
+        self.assertEqual(aliases.get("Bertram Jessop", {}).get("npc_id"), int(person["id"]))
+
+    # -- F2: places and introductions cut as people ---------------------------
+
+    def test_a_name_before_a_landmark_noun_or_after_to_the_is_a_place(self):
+        """census5 T60 (trace 000061): '"... Said something about delivering some important package to the Northcott
+        Guildhall. That's all I know."' was asked about ("Northcott Guildhall"), answered 0 and cut."""
+        from app import name_repair
+
+        self.assertIn("northcott", name_repair.registry_words(), "the case is a registry name before a landmark")
+        text = ("The keeper shrugs and sets down the cup. "
+                "\"He's a merchant, passed through here a couple of days ago heading north. Said something about "
+                "delivering some important package to the Northcott Guildhall. That's all I know.\"")
+        shipped, _notes = self._repair(text)
+        self.assertEqual(self.asked, [])
+        self.assertEqual(shipped, text)
+
+    def test_a_name_after_bound_for_is_a_place_and_a_slip_of_a_typed_place_too(self):
+        """census5 T91 (trace 000092): '"Not tonight, thank you. I'm bound for Halfpenny Bride."' (the player had
+        typed "Halfpenny Bridge") was cut as a person."""
+        from app import census_play, name_repair
+        from app.db import connect
+
+        text = ("The jeweller looks up from his tray of rings. \"Not tonight, thank you. I'm bound for Halfpenny "
+                "Bride.\" He bows his head and goes back to his work.")
+        line = "\"I'm bound for Halfpenny Bridge. You're Edgar the jeweller?\" We walk on together along the road."
+        shipped, _notes = self._repair(text, player_input=line)
+        self.assertEqual(self.asked, [])
+        self.assertEqual(shipped, text)
+        # A slip of a place the player typed on an earlier turn, or of a town of the map, is a place wherever it is.
+        with connect().closing() as conn:
+            conn.execute("INSERT INTO journal (turn, kind, content) VALUES (90, 'player', ?)",
+                         ("I walk the road to Halfpenny Bridge.",))
+            conn.commit()
+            spot = census_play.spot_of(conn)
+            look = name_repair.Lookup(conn, [], "I look around.", spot)
+            town = next(p for p in look.places if len(p.split()) == 1 and len(p) >= 6)
+        self.assertTrue(look.slip_of_place("Halfpenny Bride"))
+        self.assertFalse(look.slip_of_place("Halfpenny Garrick"))
+        self.assertTrue(name_repair._one_slip(town.lower(), town.lower()[:-1]))
+
+    def test_a_self_introduction_is_left_for_the_binder_never_cut(self):
+        """census5 T27 (trace 000028): '"Erm...I'm Bertram Jessop. Welcome to Thornhallow," he says gruffly, not
+        making eye contact.' was asked about, answered 0 and cut, so the stranger's introduction vanished and the
+        op's "Bertram" was then dropped as not shown. A self-introduction is a figure for the binder."""
+        text = ("A broad man in a leather apron looks up from a crate of bottles. "
+                "\"Erm...I'm Bertram Jessop. Welcome to Thornhallow,\" he says gruffly, not making eye contact.")
+        shipped, notes = self._repair(text, npcs_ops=[{"name": "Bertram", "role": "wine seller"}])
+        self.assertEqual(self.asked, [])
+        self.assertEqual(shipped, text)
+        left = [n for n in notes if n[:2] == ("name_repair", "left_for_binder")]
+        self.assertEqual(left[0][2]["why"], "proposed")
+        # With no op proposing him, still never cut: the prose readers hand him to the binder.
+        shipped, notes = self._repair(text)
+        self.assertEqual(self.asked, [])
+        self.assertEqual(shipped, text)
+        left = [n for n in notes if n[:2] == ("name_repair", "left_for_binder")]
+        self.assertEqual(left[0][2]["why"], "introduced")
+        from app import world
+
+        found = world._self_named_people(text, [r["name"] for r in self.people])
+        self.assertEqual([f["name"] for f in found], ["Bertram Jessop"])
+
+
 class Off(unittest.TestCase):
     def test_off_nothing_is_read_or_asked(self):
         from app import name_repair, world
