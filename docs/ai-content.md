@@ -138,6 +138,10 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   house_c, whereabouts / whereabouts_facts (world._census_whereabouts; one facts_to_keep line "<name> is not
   here: ..."); name_repair _swap / _name_run, _LANDMARK_NOUNS, _PLACE_PREP_RE, Lookup.slip_of_place;
   prompts._settlements_near (map view key `settlements_near`).
+- Census run 6 fixes (2026-12-05): town_moves.plan_town_move `_talks_inside_after` (a walk that goes on to talk
+  enters; switch on or off), `_plot_by_short_name`, `_find_kind_or_family`; census_play `years_of`, person nouns
+  never creatures, memory needs name / describing word / pointing back, rung `venue`; name_repair skips sign text
+  and venue titles.
 - The census (2026-12-05): app/census.py, everyone written at world creation and daily births and deaths rolled by
   tile, behind AI_RPG_CENSUS (off by default); tests/test_census.py.
 - People made before the game, slice A (2026-12-05): app/cast.py, the seeded cast of a town cell (keepers, staff,
