@@ -351,7 +351,7 @@ def naming_contract(resolved: dict[str, Any] | None) -> dict[str, Any] | None:
         return None
     name = str(resolved["name"])
     source = str(resolved.get("source") or "")
-    if source in {"ledger", "history", "player"}:
+    if source in {"ledger", "history", "player", "census"}:
         rule = (
             f"The player asked for a name and this world already committed to one: {name}. "
             f"State {name} plainly in the narration. Do not hedge, do not describe the name "

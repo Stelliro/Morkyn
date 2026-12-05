@@ -1526,6 +1526,73 @@ _SLEEP_THE_NIGHT_RE = re.compile(
 )
 
 
+# "I wait until the tavern opens", "wait till it opens", "wait for the shop to open" (census run 7, T15: the
+# clock moved five minutes, the Red Thimble stayed shut until eleven and the next "go in" was refused).
+_WAIT_OPENS_RE = re.compile(
+    r"\b(?:wait|waits|waiting|bide|bides|linger\w*|stay|stays|sit|sits|loiter\w*)\b[^.!?]{0,60}?"
+    r"\b(?:until|till|til|for)\s+(?P<what>[^.!?]{0,50}?)\s*"
+    r"\b(?:opens?(?:\s+up|\s+its\s+doors)?|to\s+open(?:\s+up)?|unlocks?|is\s+open|opening(?:\s+time)?)\b",
+    re.I,
+)
+WAIT_OPEN_MAX_MINUTES = 18 * 60
+
+
+def _wait_until_open_minutes(conn, text: str) -> int | None:
+    """Minutes until the place a wait names (or the shut place the player stands at) opens; None when the line
+    waits for no opening. The hours are the place row's, else the town grid's for that plot; a place open now
+    is 0. Capped at WAIT_OPEN_MAX_MINUTES. Noted ``time/wait_until_open``."""
+    m = _WAIT_OPENS_RE.search(text or "")
+    if not m:
+        return None
+    what = re.sub(r"\b(?:the|a|an|its|it|this|that|place|doors?)\b", " ", str(m.group("what") or "").lower())
+    words = {w for w in re.findall(r"[a-z']+", what) if len(w) > 2}
+    from app import town_moves as tm
+
+    pos = tm.get_position(conn) or {}
+    faced = str(pos.get("plot") or "")
+    rows = [dict(r) for r in conn.execute(
+        "SELECT id, name, kind, plot_id, open_minute, close_minute FROM locations WHERE COALESCE(kind, '') != ''")]
+    pick: dict[str, Any] | None = None
+    if words:
+        for row in rows:
+            own = {w for w in re.findall(r"[a-z']+", str(row["name"] or "").lower()) if len(w) > 2}
+            kind_words = set(str(row["kind"] or "").lower().replace("_", " ").split())
+            if (own & words) or (kind_words & words):
+                if pick is None or (faced and str(row.get("plot_id") or "") == faced):
+                    pick = row
+    else:
+        pick = next((r for r in rows if faced and str(r.get("plot_id") or "") == faced), None)
+    hours: tuple[int, int] | None = None
+    label = ""
+    if pick is not None and int(pick.get("open_minute") if pick.get("open_minute") is not None else -1) >= 0:
+        hours = (int(pick["open_minute"]), int(pick["close_minute"]))
+        label = str(pick["name"] or "")
+    elif faced:
+        try:
+            found = tm.locate_plot(conn, tm.world_chart(conn), faced)
+        except Exception:
+            found = None
+        plot = found[3] if found else None
+        vk = str((plot or {}).get("vk") or "")
+        if vk and (not words or words & set(vk.replace("_", " ").split()) or words & {
+                w.lower() for w in re.findall(r"[A-Za-z']+", str((plot or {}).get("name") or ""))}):
+            hours = tuple(venues.default_hours(vk))  # type: ignore[assignment]
+            label = str((plot or {}).get("name") or vk)
+    if hours is None:
+        return None
+    now = get_world_time(conn)
+    minute = int(now.get("minute") or 0)
+    day_length = int(now.get("day_length_minutes") or WORLD_DAY_LENGTH_MINUTES)
+    if venues.is_open(int(hours[0]), int(hours[1]), minute):
+        turn_ledger.note("time", "wait_until_open", place=label, minutes=0, why="open now")
+        return 0
+    ahead = (int(hours[0]) - minute) % day_length
+    capped = min(int(ahead), WAIT_OPEN_MAX_MINUTES)
+    turn_ledger.note("time", "wait_until_open", place=label, opens=int(hours[0]), minutes=capped,
+                     **({"capped_from": int(ahead)} if capped != ahead else {}))
+    return capped
+
+
 def _wait_until_minutes(conn, player_line: str) -> int:
     """Minutes from the world clock to the time of day a wait, rest or sleep in the player's line ends at; 0 when none.
 
@@ -1534,6 +1601,9 @@ def _wait_until_minutes(conn, player_line: str) -> int:
     of the line only: a wait said in speech asks nothing of the clock.
     """
     text = venues.strip_speech(_player_line(player_line))
+    opens = _wait_until_open_minutes(conn, text)
+    if opens is not None:
+        return opens
     match = _WAIT_UNTIL_RE.search(text) or _OPENS_AT_TIME_RE.match(text)
     target = None
     if match:
@@ -7387,6 +7457,100 @@ def _amend_last_snapshot(conn, extra: dict[str, list[dict[str, Any]]], *, turn: 
 _CENSUS_SEAT_KINDS = frozenset({"player", "continue", "opening", "wait"})
 
 
+def _census_hand_walk_end(context: dict[str, Any], player_input: str) -> dict[str, Any] | None:
+    """On a census turn whose town walk ends at another spot, the narrator is handed the people there.
+
+    Census run 7 (P1/P2): the walk is planned before the draft and made after it, so T3 ("I go to the bakery
+    and ask the person at the counter their name") was handed the forge's smith as the one the player was
+    talking to, T6 ("I step out onto the street") the bakery's people, T10 ("walk back to the forge to greet
+    Efa Knight") the street's, and each was written where the player went. The place's people rows in the
+    context become the walk's end's (census_play.walk_end_people), the place's keeper and count line of the
+    place left are dropped, and the conversation memory keeps only people there: a partner from the place
+    left is no one the line is said to. The place, its code and the movement facts stay the records' (the
+    walk is still made by apply_turn). Returns {"spot", "people"} when it changed the context, else None.
+    """
+    from app import census_play
+    from app.town_moves import plan_turn as plan_town_turn
+
+    with connect().closing() as conn:
+        here_spot = census_play.spot_of(conn)
+        if here_spot is None:
+            return None
+        town_turn = plan_town_turn(conn, player_input, input_kind="player", context=context)
+        plan = (town_turn or {}).get("plan") if isinstance(town_turn, dict) else None
+        spot = census_play.walk_end_spot(conn, plan, here_spot)
+        if spot is None:
+            return None
+        left_plot = here_spot.get("plot") if spot.get("point") is not None else None
+        people, others = census_play.walk_end_people(conn, spot, left_plot)
+    current = context.get("current_location") if isinstance(context.get("current_location"), dict) else None
+    if current is None:
+        return None
+    from app.prompts import _location_with_people
+
+    left = [str(n.get("name") or "") for n in (_location_with_people(context) or {}).get("npcs") or []
+            if isinstance(n, dict)]
+    current = dict(current)
+    current["npcs"] = people
+    current.pop("keeper", None)
+    if others:
+        current["others_here"] = others
+    else:
+        current.pop("others_here", None)
+    context["current_location"] = current
+    here_id = current.get("id")
+    locations = []
+    for loc in context.get("locations") or []:
+        if isinstance(loc, dict) and here_id is not None and loc.get("id") == here_id:
+            loc = {**loc, "npcs": [dict(p) for p in people]}
+        locations.append(loc)
+    context["locations"] = locations
+    codes = {str(p.get("code") or "").upper() for p in people if str(p.get("code") or "")}
+    if isinstance(context.get("conversations"), list):
+        context["conversations"] = [
+            c for c in context["conversations"]
+            if isinstance(c, dict) and str(c.get("npc_code") or c.get("code") or "").upper() in codes
+        ]
+    names = [str(p.get("name") or "") for p in people]
+    turn_ledger.note("census", "walk_end_handed", spot=census_play.figure_place(spot), people=names[:8],
+                     dropped=[n for n in left if n and n not in names][:8], kind=str((plan or {}).get("kind") or ""))
+    return {"spot": spot, "people": people}
+
+
+def _census_trim_conversation(context: dict[str, Any], conv: dict[str, Any]) -> dict[str, Any]:
+    """A census street person handed at a shop's door away from the player is no one a line falls to by memory.
+
+    Census run 7, T9: outside the jeweller's, "I ask the old man what he sells" went to the baker, at her own
+    door 40 m off, as "the one the player was talking to". Named, tagged or chosen still reaches them; the
+    partner, last speaker, newcomer and only-present rules do not, and they are not listening.
+    """
+    from app import census as _census_switch
+
+    if not _census_switch.enabled() or not isinstance(conv, dict):
+        return conv
+    from app import census_play
+    from app.prompts import _location_with_people
+
+    current = _location_with_people(context) or {}
+    away = {str(n.get("code") or "").upper() for n in current.get("npcs") or []
+            if isinstance(n, dict) and str(n.get("code") or "") and census_play.at_a_door(n.get("doing"))}
+    if not away:
+        return conv
+    if str(conv.get("rule") or "") not in {"tag", "name", "chosen", "called"}:
+        dropped = [c for c in conv.get("addressed") or [] if str(c).upper() in away]
+        if dropped:
+            conv["addressed"] = [c for c in conv.get("addressed") or [] if str(c).upper() not in away]
+            if not conv["addressed"]:
+                conv["rule"] = "none"
+                conv["group"] = False
+            turn_ledger.note("census", "door_person_not_addressed", codes=dropped[:6],
+                             why="at their own shop's door, away from the player")
+    conv["present"] = [c for c in conv.get("present") or [] if str(c).upper() not in away
+                       or c in (conv.get("addressed") or [])]
+    conv["listening"] = [c for c in conv.get("listening") or [] if str(c).upper() not in away]
+    return conv
+
+
 def _save_snapshot(
     conn,
     turn: int,
@@ -12601,6 +12765,9 @@ def _hold_unasked_move(conn, result: dict[str, Any], report: dict[str, Any], pla
     town_walk = isinstance(town_plan, dict) and town_plan.get("kind") in ("walk", "enter", "exit", "leave")
     if not (patch and (patch.get("move_to_location") or patch.get("move_to_location_code"))) and not town_walk:
         return report
+    # A knock at a house outside steps out first: the line asked for it (census run 7, T12; town_moves).
+    if town_walk and str((town_plan or {}).get("asked_by") or "") == "knock":
+        return report
     patch = patch if patch is not None else {}
     if str(player_input or "").lstrip().startswith("__") or _turn_kind(player_input) != "player_action":
         return report
@@ -14947,6 +15114,42 @@ def _set_narration_text(result: dict[str, Any], text: str) -> None:
     ]
 
 
+def _census_naming(state: dict[str, Any], player_input: str) -> dict[str, Any] | None:
+    """With the census on, a person's name asked for is only ever that census person's own (else no answer).
+
+    Census run 7, T1 / T13 / T14: "I walk to the forge and greet the smith, asking her name" minted "Jasper"
+    under the subject "knight", read from the engine's own footer naming Efa Knight, and "The name is Jasper."
+    was added to the prose three times. The engine made every person and knows each name: the answer is the
+    one present person the line is said to (the conversation's addressed person, seated here), when the
+    player has not heard their name; otherwise nothing is resolved, minted or recorded, and the binder
+    settles a figure the prose brings. None when the census is off or the line asks for no person's name.
+    """
+    from app import census as _census_switch
+
+    if not _census_switch.enabled():
+        return None
+    from app.naming import name_request_intent
+
+    line = _player_line(player_input)
+    intent = name_request_intent(line)
+    if not intent.get("asked") or intent.get("kind") not in ("person",):
+        return None
+    empty = {"asked": False, "kind": "person", "subject": "", "name": "", "source": "census"}
+    conv = state.get("conversation_turn") if isinstance(state.get("conversation_turn"), dict) else {}
+    addressed = [str(c).upper() for c in conv.get("addressed") or [] if str(c).strip()]
+    if len(addressed) != 1:
+        return empty
+    from app.prompts import _location_with_people
+
+    current = _location_with_people(state) or {}
+    person = next((n for n in current.get("npcs") or []
+                   if isinstance(n, dict) and str(n.get("code") or "").upper() == addressed[0]), None)
+    if person is None or not str(person.get("cast_id") or "") or person.get("name_known") is not False:
+        return empty
+    return {"asked": True, "kind": "person", "subject": addressed[0], "name": str(person.get("name") or ""),
+            "source": "census"}
+
+
 def resolve_turn_naming(state: dict[str, Any], player_input: str) -> dict[str, Any]:
     """Answer a naming demand before the model writes, so the answer is fixed.
 
@@ -14954,6 +15157,9 @@ def resolve_turn_naming(state: dict[str, Any], player_input: str) -> dict[str, A
     afterwards agree on one name. Resolving twice would let them disagree, which
     is how "the name is X" ends up next to a paragraph naming Y.
     """
+    census_answer = _census_naming(state, player_input)
+    if census_answer is not None:
+        return census_answer
     try:
         from app.naming import resolve_name_demand
 
@@ -30996,6 +31202,9 @@ def apply_turn(
 
         # Flatten nested locations[].npcs + conversation speakers; drop place-as-person junk
         collected_npcs = _collect_npcs_from_turn_result(result)
+        # The ops' people as proposed, before the readers below drop the unshown ones: an invented name
+        # for someone seated here is swapped from these (name_repair.swap_invented, census run 7, T2).
+        proposed_npcs = [dict(n) for n in collected_npcs if isinstance(n, dict)]
         # An op's "name" that is only a kind the prose shows (NPC_NEW "Ghoul"
         # over "a ghoul lunges at you") is not filed by name: the figure is
         # numbered below by unnamed.file_figures, with the op's attitude.
@@ -31897,6 +32106,9 @@ def apply_turn(
                     except Exception as exc:
                         turn_ledger.note("census", "knock_bind_failed", error=f"{type(exc).__name__}: {exc}"[:200])
                 if name_repair.swap_bound(conn, result, player_input, turn):
+                    narration = _narration_text(result)
+                # An op's new name for someone seated here that no bind took (census run 7, T2: "Leofric").
+                if name_repair.swap_invented(conn, result, prompt_context, player_input, proposed=proposed_npcs):
                     narration = _narration_text(result)
         except Exception as exc:
             turn_ledger.note("name_repair", "bound_swap_crashed", error=f"{type(exc).__name__}: {exc}"[:200])
@@ -33269,6 +33481,8 @@ def _clerk_refused_line(req: dict[str, Any], verdict: dict[str, Any], who: str, 
 # Conversation rules that are the engine's guess, not someone the player spoke with: a person
 # who only just came into the scene (app/conversation.py RULE_TEXT).
 _CLERK_WEAK_ADDRESS_RULES = frozenset({"revealed", "none", ""})
+# Rules where the player's own line picked the person (named, tagged, chosen, called): the clerk keeps them.
+_CLERK_NAMED_RULES = frozenset({"tag", "name", "chosen", "called", "group"})
 
 
 def _clerk_census_keeper_payee(addressed: str | None, rule: str, here_codes: set[str]) -> str | None:
@@ -33283,8 +33497,9 @@ def _clerk_census_keeper_payee(addressed: str | None, rule: str, here_codes: set
     """
     from app import census
 
-    if not census.enabled() or rule not in _CLERK_WEAK_ADDRESS_RULES:
+    if not census.enabled() or rule in _CLERK_NAMED_RULES:
         return None
+    venue_folk: set[str] = set()
     try:
         with connect().closing() as conn:
             row = conn.execute(
@@ -33292,24 +33507,33 @@ def _clerk_census_keeper_payee(addressed: str | None, rule: str, here_codes: set
                 "JOIN npcs n ON n.id = l.keeper_npc_id WHERE p.id = 1 AND COALESCE(l.plot_id, '') != '' "
                 "AND n.location_id = l.id AND COALESCE(n.dead, 0) = 0 AND COALESCE(n.cast_id, '') != ''"
             ).fetchone()
-            if row is None:
-                # No keeper pinned on the row yet: the census person who keeps this plot, seated here.
-                from app import census_play
+            from app import census_play
 
-                spot = census_play.spot_of(conn)
-                if spot is not None and spot.get("plot") is not None:
-                    folk = census.people_of_plot(conn, spot["city_id"], spot["cx"], spot["cy"], int(spot["plot"]))
-                    keepers = sorted((p for p in folk if p.get("role") == "keeper" and p.get("workplace") is not None
-                                      and int(p["workplace"]) == int(spot["plot"])), key=lambda p: str(p["id"]))
-                    for person in keepers:
-                        row = conn.execute(
-                            "SELECT code, name FROM npcs WHERE cast_id = ? AND location_id = ? AND COALESCE(dead, 0) = 0",
-                            (str(person["id"]), int(spot["location_id"]))).fetchone()
-                        if row is not None:
-                            break
+            spot = census_play.spot_of(conn)
+            if spot is not None and spot.get("plot") is not None:
+                # The keeper (else the staff) of this plot seated here: census run 7, T4 in the bakery bought
+                # the roll from the smith, the remembered partner the story had carried in.
+                folk = census.people_of_plot(conn, spot["city_id"], spot["cx"], spot["cy"], int(spot["plot"]))
+                workers = sorted((p for p in folk if p.get("role") in ("keeper", "staff") and p.get("workplace") is not None
+                                  and int(p["workplace"]) == int(spot["plot"])),
+                                 key=lambda p: (0 if p.get("role") == "keeper" else 1, str(p["id"])))
+                for person in workers:
+                    found = conn.execute(
+                        "SELECT code, name FROM npcs WHERE cast_id = ? AND location_id = ? AND COALESCE(dead, 0) = 0",
+                        (str(person["id"]), int(spot["location_id"]))).fetchone()
+                    if found is None:
+                        continue
+                    venue_folk.add(str(found["code"] or "").strip().upper())
+                    if row is None:
+                        row = found
     except Exception as exc:
         turn_ledger.note("clerk", "clerk_keeper_unread", error=f"{type(exc).__name__}: {exc}"[:160])
         return None
+    if rule not in _CLERK_WEAK_ADDRESS_RULES:
+        # The partner or the last to speak keeps the deal when they are here and work this venue; anyone else
+        # (a remembered partner from another place, a visitor) does not, the venue's own people do.
+        if str(addressed or "").upper() in here_codes and (not venue_folk or str(addressed or "").upper() in venue_folk):
+            return None
     code = str(row["code"] or "").strip().upper() if row is not None else ""
     if not code or code == str(addressed or "").upper():
         return None
@@ -35893,12 +36117,20 @@ def play_turn(
                 context = get_state(include_hidden=True)
         except Exception as exc:
             turn_ledger.note("census", "seating_crashed", error=f"{type(exc).__name__}: {exc}"[:200])
+    # The people at the end of this turn's town walk, not those of the place it leaves (census run 7, P1/P2).
+    census_walk_end: dict[str, Any] | None = None
+    if census_on and input_kind == "player":
+        try:
+            census_walk_end = _census_hand_walk_end(context, player_input)
+        except Exception as exc:
+            turn_ledger.note("census", "walk_end_hand_failed", error=f"{type(exc).__name__}: {exc}"[:200])
     # Who this line is said to (playtest #6/#7). Decided here, once, by the
     # engine; the draft, verify, paragraph and consolidation passes all read
     # context["conversation_turn"], and apply_turn moves the target after.
     from app.conversation import resolve as resolve_conversation
 
-    context["conversation_turn"] = resolve_conversation(context, player_input if input_kind == "player" else "")
+    context["conversation_turn"] = _census_trim_conversation(
+        context, resolve_conversation(context, player_input if input_kind == "player" else ""))
     # What the player is in the middle of, after this line (playtest #20). The
     # draft, verify and paragraph passes read context["scene_thread"]; apply_turn
     # stores the thread after the quest report and the move.
@@ -35910,7 +36142,13 @@ def play_turn(
     model_input = _expand_input_references(context, player_input)
     if _ensure_combat_profiles_for_input(context, model_input):
         context = get_state(include_hidden=True)
-        context["conversation_turn"] = resolve_conversation(context, player_input if input_kind == "player" else "")
+        if census_walk_end:
+            try:
+                _census_hand_walk_end(context, player_input)
+            except Exception as exc:
+                turn_ledger.note("census", "walk_end_hand_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+        context["conversation_turn"] = _census_trim_conversation(
+            context, resolve_conversation(context, player_input if input_kind == "player" else ""))
         context["scene_thread"] = begin_scene_thread(
             context, player_input if input_kind == "player" else "", context["conversation_turn"]
         )

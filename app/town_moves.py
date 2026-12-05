@@ -2218,6 +2218,29 @@ def plan_town_move(conn, chart: dict[str, Any], city: dict[str, Any], text: str,
     goes = W.travel_intent(words) or bool(_GO_RE.search(words))
     leave_by_name = _leave_by_name(words, city)
     moving = goes or bool(doorway) or bool(_leave_asked(words)) or bool(leave_by_name)
+    if str(pos.get("inside") or ""):
+        from app import census as _census_switch
+
+        if _census_switch.enabled():
+            # A knock at a house or door outside the building the player is in steps them out first (census
+            # run 7, T12: "I knock on the door of a house nearby" from inside the forge kept the player at the
+            # anvil and nobody answered); the knock's answer is bound on the street (census_play.bind_knock_answer).
+            from app import census_play
+
+            inside_ref = str(pos.get("inside") or "")
+            found = locate_plot(conn, chart, inside_ref)
+            inside_kind = str((found[3] if found else {}).get("k") or "")
+            if census_play.knocks_outside(words, inside_kind):
+                source = _CellSource(conn, chart, generate=generate)
+                view = _CityView(conn, chart, city, pos, source)
+                here_town = view.town(int(pos["cx"]), int(pos["cy"]))
+                if here_town is not None:
+                    side = int(here_town["side"])
+                    turn_ledger.note("movement", "steps_out_to_knock", inside=inside_ref)
+                    plan = _street_exit_plan(chart, view, pos, side, _pos_index(pos, side), inside_ref)
+                    if isinstance(plan, dict):
+                        plan["asked_by"] = "knock"  # the line asks for this step out (world._hold_unasked_move)
+                    return plan
     if not moving:
         return None
     source = _CellSource(conn, chart, generate=generate)

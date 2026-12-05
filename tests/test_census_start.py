@@ -285,8 +285,9 @@ class StartWithAMap(unittest.TestCase):
             self.assertIn(row["name"], names)
         people = {p["name"]: p for p in view.get("people") or []}
         first = people[seated[0]["name"]]
-        # An open shop's keeper or staff first, then people in the street, then people passing.
-        self.assertTrue(str(first.get("doing") or "").startswith("working at the "), first)
+        # An open shop's keeper or staff first, then people in the street, then people passing. A keeper seen
+        # from the street is told at their shop's door, with how far and which way (census run 7, P2).
+        self.assertTrue(str(first.get("doing") or "").startswith("at the door of "), first)
         self.assertIs(first.get("name_known"), False)
         for row in seated:
             p = people[row["name"]]
@@ -697,6 +698,224 @@ class CensusRun6Walks(unittest.TestCase):
                    10 * 60)
         self.assertEqual(_here()["plot_id"], BAKERY)
         self.assertEqual(_position()["inside"], BAKERY)
+
+
+def _handed(seen: dict) -> list[dict]:
+    """The people rows the narrator was handed (the place view of the context the draft read)."""
+    from app import prompts
+
+    return list((prompts._place_view(seen["context"]) or {}).get("people") or [])
+
+
+def _npc(name: str) -> dict:
+    return _rows("SELECT * FROM npcs WHERE name = ?", name)[0]
+
+
+class CensusRun7Hands(unittest.TestCase):
+    """Census run 7 (2026-12-05, Hermes 8B, this map): the save was right and the story put people where they
+    were not, because the narrator was handed the people of the place a walk left (P1, P2), the engine minted a
+    name for the smith (P3), the clerk sold bread from the smith (P4), a wait did not move the clock (P5) and a
+    knock from inside the forge stayed inside (P6)."""
+
+    FORGE_T1 = ('You walk to Hazelrigg\'s Forge. Efa Knight [[{c}]] looks up from the anvil. "Good morrow," she says.')
+    FORGE_T2 = ('Efa Knight [[{c}]] wipes her brow. "The Red Thimble, just south down Stag Way," she says. '
+                '"Closed this hour, mind."')
+
+    def setUp(self):
+        _base_game()
+
+    def _to_the_forge(self) -> str:
+        """T1 and T2 of the run: into the forge, talking with the smith. Returns her code."""
+        _set_clock(8 * 60 + 5)
+        _opening()
+        _set_clock(8 * 60 + 5)
+        _play("I walk to the forge and greet the smith, asking her name.", "You walk to the forge. The smith looks up.")
+        self.assertEqual(_here()["plot_id"], FORGE)
+        code = _npc("Efa Knight")["code"]
+        _set_clock(8 * 60 + 11)
+        _play("I ask the smith what the nearest tavern is called.", self.FORGE_T2.format(c=code))
+        return code
+
+    def test_p1_the_walk_into_the_bakery_hands_the_bakerys_people_not_the_smith(self):
+        """T3 "I go to the bakery and ask the person at the counter their name." was handed the forge's people with
+        Efa Knight as the one the player was talking to; the prose put her at the bakery's counter, the arrival
+        rule filed her there, the hold kept her "with you" and T4 "I buy a bread roll for 2 copper." bought from
+        her. The people handed are the bakery's (its keeper first); the smith is in no list, nobody answers for
+        her, and the story showing her at the counter does not carry her."""
+        with _census_on(), _notes() as notes:
+            code = self._to_the_forge()
+            seen: dict = {}
+            _set_clock(8 * 60 + 16)
+            _play("I go to the bakery and ask the person at the counter their name.",
+                  f"You walk to Cropper's Bakery. Efa Knight [[{code}]] stands behind the counter and smiles.", seen)
+            handed = _handed(seen)
+            names = [p["name"] for p in handed]
+            self.assertNotIn("Efa Knight", names, handed)
+            self.assertIn("Amabilia Draper", names, handed)
+            baker = next(p for p in handed if p["name"] == "Amabilia Draper")
+            self.assertEqual(baker.get("works_at"), "Cropper's Bakery", baker)
+            talk = seen["context"]["conversation_turn"]
+            self.assertNotIn(code, talk.get("addressed") or [], talk)
+            self.assertNotIn(code, talk.get("present") or [], talk)
+            self.assertEqual(_here()["plot_id"], BAKERY)
+            self.assertNotEqual(int(_npc("Efa Knight")["location_id"]), int(_here()["id"]),
+                                "the story showing the smith at the counter does not carry her")
+            self.assertTrue([n for n in notes if n[:2] == ("census", "walk_end_handed")], notes)
+            seen4: dict = {}
+            _set_clock(8 * 60 + 24)
+            _play("I buy a bread roll for 2 copper.", "Amabilia Draper hands you a warm roll.", seen4)
+            self.assertNotIn("Efa Knight", [p["name"] for p in _handed(seen4)])
+        efa = int(_npc("Efa Knight")["id"])
+        assumed = [n for n in notes if n[:2] == ("clerk", "clerk_stock_assumed")]
+        self.assertFalse([n for n in assumed if int(n[2].get("seller") or 0) == efa], assumed)
+
+    def test_p2_out_of_the_shop_the_baker_is_inside_behind_you_and_keepers_are_at_their_doors(self):
+        """T6 "I step out onto the street and ask the first person I see their name and trade.": the baker the
+        player had just left was told as the street's first person; T9 outside the jeweller's she "approaches from
+        Cropper's Bakery" and T10 "calls out from across the forge". Out of the shop she is inside it, behind the
+        player; seen from a street point a keeper is at their shop's door, with how far and which way, and is
+        nobody the line falls to by memory; inside the forge the street's people are not handed."""
+        with _census_on():
+            _set_clock(8 * 60 + 16)
+            _opening()
+            _set_clock(8 * 60 + 16)
+            _play("I go to the bakery and ask the person at the counter their name.",
+                  'You step into Cropper\'s Bakery. Amabilia Draper looks up. "Amabilia," she says.')
+            self.assertEqual(_here()["plot_id"], BAKERY)
+            seen: dict = {}
+            _set_clock(8 * 60 + 34)
+            _play("I step out onto the street and ask the first person I see their name and trade.",
+                  "You step out onto the street.", seen)
+            handed = _handed(seen)
+            baker = [p for p in handed if p["name"] == "Amabilia Draper"]
+            if baker:
+                self.assertTrue(str(baker[0].get("doing") or "").startswith("inside "), baker)
+                self.assertNotEqual(handed[0]["name"], "Amabilia Draper", "she is not the first person on the street")
+            self.assertFalse(_position()["inside"])
+            # From the jeweller's door every open shop's keeper in view is at their own door, metres away.
+            seen9: dict = {}
+            _set_clock(9 * 60 + 5)
+            _play("I go to the jeweller's.", "You walk to the jeweller's door.")
+            self.assertEqual(_position()["plot"], JEWELLER)
+            _set_clock(9 * 60 + 10)
+            _play("I ask the old man what he sells and for how much.", "The old man shrugs.", seen9)
+            doors = [p for p in _handed(seen9) if str(p.get("doing") or "").startswith("at the door of ")]
+            self.assertTrue(doors, _handed(seen9))
+            for p in doors:
+                if not p["doing"].endswith("beside you"):
+                    self.assertRegex(p["doing"], r", \d+ m [a-z]+$", p)
+            talk = seen9["context"]["conversation_turn"]
+            away = {p.get("code") for p in doors if not p["doing"].endswith("beside you")}
+            self.assertFalse(away & set(talk.get("addressed") or []), talk)
+            seen10: dict = {}
+            _set_clock(9 * 60 + 15)
+            _play("I leave the shop and walk back to the forge to greet Efa Knight.",
+                  "You walk back to the forge.", seen10)
+            names = [p["name"] for p in _handed(seen10)]
+            self.assertIn("Efa Knight", names)
+            self.assertNotIn("Amabilia Draper", names)
+            self.assertEqual(_here()["plot_id"], FORGE)
+
+    def test_p3_the_smiths_name_is_her_own_and_an_invented_one_is_swapped(self):
+        """T1 "I walk to the forge and greet the smith, asking her name." minted "Jasper" (subject "knight", read
+        from the engine's footer naming Efa Knight) and "The name is Jasper." was added on T1, T13 and T14. T2's
+        retried draft proposed NPC_NEW "Leofric" ROLE "blacksmith" and wrote '"Leofric," you greet her.'. With the
+        census on the name asked for is the smith's own, nothing is minted, and the invented name wears hers."""
+        from app import world
+
+        with _census_on(), _notes() as notes:
+            _set_clock(8 * 60 + 5)
+            _opening()
+            seen: dict = {}
+            _set_clock(8 * 60 + 5)
+            out = _play("I walk to the forge and greet the smith, asking her name.",
+                        "You walk to the forge. The smith looks up from her anvil and nods.", seen)
+            contract = seen["context"].get("naming_contract")
+            if contract:
+                self.assertEqual(contract["name"], "Efa Knight", contract)
+            self.assertNotIn("Jasper", str(out.get("narration") or ""))
+            self.assertFalse(_rows("SELECT * FROM name_ledger WHERE source = 'minted'"))
+            _set_clock(8 * 60 + 11)
+            out2 = _play("I ask the smith what the nearest tavern is called.",
+                         '"Leofric," you greet her. She points south. "The Red Thimble," she says.',
+                         npcs=[{"name": "Leofric", "role": "blacksmith", "location": "L2"}])
+            text = world._narration_text_of(out2) if isinstance(out2, dict) else ""
+            if not text:
+                text = str(_rows("SELECT content FROM journal WHERE kind = 'narration' ORDER BY id DESC LIMIT 1")[0]["content"])
+        self.assertNotIn("Leofric", text)
+        self.assertIn("Efa", text)
+        self.assertTrue([n for n in notes if n[:2] == ("census", "invented_name_dropped")], notes)
+
+    def test_p4_the_clerk_buys_from_the_venues_keeper_and_a_smith_stocks_no_bread(self):
+        """T4 in the bakery, "I buy a bread roll for 2 copper.": clerk_stock_assumed {item: bread roll, seller: Efa
+        Knight, why: "their trade"} and "Efa wants 50 silver for that one". The counterparty is the bakery's keeper
+        (seated here), never the remembered partner from elsewhere; a smith's trade stocks no bread."""
+        from app import clerk
+
+        with _census_on():
+            self.assertFalse(clerk._trade_stocks("smith", "bread roll"))
+            self.assertTrue(clerk._trade_stocks("baker", "bread roll"))
+            self.assertTrue(clerk._trade_stocks("shopkeeper", "bread roll"))
+            self.assertTrue(clerk._trade_stocks("smith", "odd trinket"))
+        self.assertTrue(clerk._trade_stocks("smith", "bread roll"), "switch off: as before")
+        with _census_on(), _notes() as notes:
+            self._to_the_forge()
+            _set_clock(8 * 60 + 16)
+            _play("I go to the bakery and ask the person at the counter their name.",
+                  "You walk into Cropper's Bakery. The baker looks up from the counter.")
+            self.assertEqual(_here()["plot_id"], BAKERY)
+            _set_clock(8 * 60 + 24)
+            with mock.patch.dict(os.environ, {"AI_RPG_CLERK": "on"}):
+                _play("I buy a bread roll for 2 copper.", "The baker takes your coins and hands you a roll.")
+        efa = int(_npc("Efa Knight")["id"])
+        baker = int(_npc("Amabilia Draper")["id"])
+        sellers = [int(n[2].get("seller") or 0) for n in notes if n[:2] == ("clerk", "clerk_stock_assumed")]
+        self.assertNotIn(efa, sellers, notes)
+        offers = _rows("SELECT * FROM trade_offers ORDER BY id")
+        for row in offers:
+            self.assertNotEqual(int(row.get("npc_id") or 0), efa, row)
+        if sellers:
+            self.assertEqual(sellers, [baker])
+
+    def test_p5_a_wait_until_the_tavern_opens_moves_the_clock_and_the_next_go_in_enters(self):
+        """T15 "I wait until the tavern opens." at the Red Thimble's door at 09:33 moved the clock five minutes; T16
+        "I go into the Red Thimble and ask the keeper their name." was refused (closed until 11:00) and the save
+        stayed on the street to T18 while the prose went in and out. The wait ends when the place opens."""
+        from app import world
+        from app.db import connect
+
+        with _census_on():
+            _set_clock(9 * 60 + 17)
+            _opening()
+            _set_clock(9 * 60 + 17)
+            _play("I walk to the Red Thimble tavern and ask whoever is at the door or inside their name.",
+                  "The tavern's doors are barred.")
+            self.assertEqual(_position()["plot"], RED_THIMBLE)
+            self.assertFalse(_position()["inside"])
+            _set_clock(9 * 60 + 33)
+            _play("I wait until the tavern opens.", "You wait outside until the doors open.")
+            with connect().closing() as conn:
+                now = world.get_world_time(conn)
+            self.assertEqual(int(now["minute"]), 11 * 60)
+            _play("I go into the Red Thimble and ask the keeper their name.", "You step into the tavern.")
+        self.assertEqual(_here()["plot_id"], RED_THIMBLE)
+        self.assertEqual(_position()["inside"], RED_THIMBLE)
+
+    def test_p6_a_knock_at_a_house_nearby_from_inside_the_forge_steps_out_first(self):
+        """T12 "I knock on the door of a house nearby and ask whoever answers their name." from inside the forge:
+        the save stayed in the forge and nobody was bound. The knock asks for the street first; the one who
+        answers is bound to a household near the player."""
+        with _census_on(), _notes() as notes:
+            self._to_the_forge()
+            _set_clock(9 * 60 + 7)
+            _play("I knock on the door of a house nearby and ask whoever answers their name.",
+                  "You knock on the wooden front gate of a small house. A tall, stern-looking woman in a black "
+                  'dress and apron opens it. "State your business," she says curtly.')
+        self.assertFalse(_position()["inside"], "stepped out of the forge")
+        self.assertNotEqual(_here()["plot_id"], FORGE)
+        self.assertTrue([n for n in notes if n[:2] == ("movement", "steps_out_to_knock")], notes)
+        bound = [n for n in notes if n[:2] == ("census", "figure_bound")]
+        self.assertTrue(bound, [n for n in notes if n[0] == "census"])
 
 
 class SwitchOff(unittest.TestCase):

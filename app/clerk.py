@@ -1470,6 +1470,41 @@ _TRADE_WORDS_RE = re.compile(
     r"cobbler|cooper|tanner|weaver|potter|brewer|emporium|general\s+goods|trading\s+post|mill|miller)\b", re.I)
 
 
+# The kind of work a thing to buy is made or sold by (census_play.TRADE_FAMILIES' names): sorts a name
+# into a family, as the body-slot words sort one into a slot; no item is listed or priced here.
+_ITEM_FAMILY_WORDS: dict[str, frozenset[str]] = {
+    "cook": frozenset("""bread roll rolls loaf loaves bun buns pie pies cake cakes pastry pastries biscuit biscuits
+        tart tarts scone scones muffin crust flatbread stew soup porridge""".split()),
+    "barkeep": frozenset("ale beer mead wine cider stout porter tankard mug pint flagon".split()),
+    "smith": frozenset("""nail nails horseshoe horseshoes hinge hinges chain chains tongs hammer anvil blade sword
+        knife dagger axe hatchet spearhead arrowhead buckle rivet rivets pot kettle""".split()),
+    "healer": frozenset("potion potions salve poultice tincture remedy elixir tonic draught balm".split()),
+    "cloth": frozenset("cloth linen wool shirt tunic dress cloak hood scarf gown bolt thread".split()),
+    "leather": frozenset("boots boot shoes shoe belt saddle satchel gloves pouch".split()),
+    "wood": frozenset("barrel cask stool chair bucket wheel crate".split()),
+}
+
+
+def _trade_stocks(role: str, item: str) -> bool:
+    """With the census on: a seller's own trade stocks the thing unless the thing's kind of work is known and is
+    not theirs (census run 7, T4: the smith was taken to stock a bread roll "by their trade"). A general seller
+    (shopkeeper, merchant, trader) stocks anything; an unknown kind of thing is left as before."""
+    from app import census
+
+    if not census.enabled():
+        return True
+    from app import census_play
+
+    words = re.findall(r"[a-z]+", str(item or "").lower())
+    wanted = {fam for fam, members in _ITEM_FAMILY_WORDS.items() if any(w in members for w in words)}
+    if not wanted:
+        return True
+    own = census_play.trade_families(re.findall(r"[a-z]+", str(role or "").lower()))
+    if not own or "seller" in own:
+        return True
+    return bool(own & wanted)
+
+
 def stock_plausible(conn: sqlite3.Connection, npc_id: int, name: str, here: int) -> str | None:
     """Why this seller plausibly has the thing to sell when no holding says so, else None: they quoted a price for
     it (price_ledger with their id), or their role or the place they stand in names a trade."""
@@ -1483,6 +1518,10 @@ def stock_plausible(conn: sqlite3.Connection, npc_id: int, name: str, here: int)
     try:
         row = conn.execute("SELECT role FROM npcs WHERE id = ?", (_int(npc_id),)).fetchone()
         if row is not None and _TRADE_WORDS_RE.search(str(row[0] or "")):
+            if not _trade_stocks(str(row[0] or ""), name):
+                turn_ledger.note("clerk", "clerk_stock_not_their_trade", item=name, seller=_int(npc_id),
+                                 role=str(row[0] or "")[:60])
+                return None
             return "their trade"
         if here:
             place = conn.execute("SELECT name FROM locations WHERE id = ?", (_int(here),)).fetchone()

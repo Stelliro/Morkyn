@@ -1115,6 +1115,89 @@ def swap_bound(conn, result: dict[str, Any], player_input: str = "", turn: int =
     return len(todo)
 
 
+def swap_invented(conn, result: dict[str, Any], prompt_context: dict[str, Any] | None, player_input: str = "",
+                  proposed: list[dict[str, Any]] | None = None) -> int:
+    """An op's new name for a census person seated here, never filed: the prose's use of it wears their name.
+
+    Census run 7, T2: at the forge, with the smith Efa Knight handed, the retried draft proposed NPC_NEW
+    "Leofric" ROLE "blacksmith" and wrote '"Leofric," you greet her.'; the op was not filed (the name was
+    only spoken), so no binder ran and the invented name stayed in the prose. Called in apply_turn after the
+    binds and their swap: a proposal whose name is on no row and was bound to no one, and whose role is the
+    work of exactly one census person handed here (and of no other unfiled proposal), is that person: the
+    name is swapped for theirs (kept as an alias, like a bound figure's) and noted
+    ``census/invented_name_dropped``. Returns how many names were swapped.
+    """
+    from app import census_play
+    from app import world as W
+    from app.prompts import _location_with_people
+
+    if not isinstance(result, dict):
+        return 0
+    text = W._narration_text_of(result)
+    if not text.strip():
+        return 0
+    source = _location_with_people(prompt_context or {}) if isinstance(prompt_context, dict) else {}
+    seated = [n for n in (source or {}).get("npcs") or []
+              if isinstance(n, dict) and str(n.get("cast_id") or "") and int(n.get("id") or 0)
+              and not int(n.get("dead") or 0)]
+    if not seated:
+        return 0
+    aliases = load_aliases(conn)
+    bound = {str(p).strip().lower() for p, _person in census_play.bound_this_turn()}
+    picks: list[tuple[str, dict[str, Any], str]] = []
+    # ``proposed``: the ops' people before the readers dropped the unshown ones (apply_turn); else the turn's own.
+    for npc in (proposed if proposed is not None else result.get("npcs") or []):
+        if not isinstance(npc, dict) or str(npc.get("code") or "").strip():
+            continue
+        name = str(npc.get("name") or "").strip()
+        if not name or not _looks_like_name(name) or name in aliases or name.lower() in bound:
+            continue
+        if not re.search(r"(?<![\w'])" + re.escape(name) + r"(?![\w])", text):
+            continue
+        if conn.execute("SELECT 1 FROM npcs WHERE name = ? COLLATE NOCASE", (name,)).fetchone() is not None:
+            continue  # filed (bound or on record)
+        families = census_play.trade_families(census_play._words(str(npc.get("role") or "")))
+        if not families:
+            continue
+        fits = [n for n in seated
+                if census_play.trade_families(census_play._words(str(n.get("role") or ""))) & families]
+        if len(fits) != 1:
+            continue
+        person = _person_row(conn, npc_id=int(fits[0]["id"]))
+        if person is None or person["name"].lower() == name.lower():
+            continue
+        picks.append((name, person, str(npc.get("role") or "")))
+    # Two invented names for one person are two figures, not one renamed twice: left as they are.
+    counts: dict[int, int] = {}
+    for _name, person, _role in picks:
+        counts[int(person["id"])] = counts.get(int(person["id"]), 0) + 1
+    todo: list[tuple[str, dict[str, Any]]] = []
+    for name, person, role in picks:
+        if counts[int(person["id"])] != 1:
+            continue
+        aliases[name] = {"npc_id": int(person["id"]), "code": str(person.get("code") or ""),
+                         "person": str(person["name"]), "turn": _turn_of(conn)}
+        turn_ledger.note("census", "invented_name_dropped", name=name, person=person["name"],
+                         role=role[:60], why="an op named a census person seated here anew")
+        todo.append((name, person))
+    if not todo:
+        return 0
+    save_aliases(conn, aliases)
+    new_text = _apply_swaps(conn, text, todo, W._player_line(player_input), "invented_swapped")
+    if new_text != text:
+        W._set_narration_text(result, new_text)
+    return len(todo)
+
+
+def _turn_of(conn) -> int:
+    from app import world as W
+
+    try:
+        return int(W._turn_value(conn))
+    except Exception:
+        return 0
+
+
 def swap_aliases(conn, text: str, player_line: str) -> str:
     """Names kept from earlier bindings become their person's name (no ask); an alias a real person now wears ends."""
     aliases = load_aliases(conn)
