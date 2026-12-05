@@ -1603,6 +1603,25 @@ def is_own_gear_check(line: str) -> bool:
     return not _PLACE_SEARCH_RE.search(rest)
 
 
+# The player looks over their own money (census run 10, T49/T74/T75 "I count my coins." got no number).
+_PURSE_CHECK_RE = re.compile(
+    r"\b(?:count(?:s|ing|ed)?|check(?:s|ing|ed)?|tall(?:y|ies|ying|ied)|weigh(?:s|ing|ed)?|"
+    r"look(?:s|ing|ed)?\s+(?:at|in|into|through|over)|go(?:es|ing)?\s+through|empt(?:y|ies|ying)\s+out)\s+"
+    r"(?:up\s+)?(?:my|our)\s+(?:own\s+)?(?:remaining\s+|last\s+|few\s+)?(?:coins?|coin\s*purse|purse|money|funds|savings|"
+    r"wallet|{coins})\b|"
+    r"\bhow\s+much\s+(?:money|coin|{coins})\s+(?:do\s+)?(?:i|we)\s+(?:have|carry|hold|got)\b",
+)
+
+
+def is_purse_check(line: str, cset: dict[str, Any] | None = None) -> bool:
+    """The player's line counts or checks their own money ("I count my coins", "I check my purse", "how much gold do
+    I have"): the engine hands the purse as a fact. Read with the world's coin words (app.currency)."""
+    words = [re.escape(w) for w in currency.coin_words(cset or currency.current_set()) if str(w or "").strip()]
+    coins = "|".join(sorted(set(words), key=len, reverse=True)) or "gold"
+    pattern = _PURSE_CHECK_RE.pattern.replace("{coins}", coins)
+    return bool(re.search(pattern, _norm(line), re.I))
+
+
 def person_shown_before(narration: str, name: str, code: str = "", limit: int = 3) -> dict[str, Any] | None:
     """Does the previous scene mention this person (stage 7, F-O)? By the ``[[code]]`` tag or a word of the name,
     read as _named_person reads the line. {"passage": the sentence(s) as the model sees them, plain;

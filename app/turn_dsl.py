@@ -509,6 +509,20 @@ _PLACEHOLDER_ASIDE_RE = re.compile(
 )
 
 
+# Census run 10, T96: 'NPC_NEW: NAME, role, loc' is the op list's own field words written back with no value;
+# it was read as a person called "role" with the trade "loc", and the trade went onto the engine's outsider.
+# An op whose every word is one of the op list's field labels (any case) names nothing.
+def _only_field_labels(op: str, line: str) -> bool:
+    if op not in ("NPC_NEW", "LOC_NEW", "CAST"):
+        return False  # ops that name a new person or place; FOCUS: npc and the like keep their kind words
+    value = re.sub(r"^[A-Za-z_]+\s*:?\s*", "", line.strip(), count=1)
+    words = re.findall(r"[A-Za-z_]+", value)
+    if not words or re.search(r"[\"'“”\d\[@#!]", value):
+        return False
+    labels = {w.upper() for w in contract_labels()}
+    return all(w.upper() in labels for w in words)
+
+
 def _is_placeholder_aside(op: str, line: str) -> bool:
     if op in _BAND_OPS:
         return False
@@ -1223,7 +1237,7 @@ def parse_ops_detailed(
         # bare op word with nothing after it stays a malformed line.
         if canonical and (positionals or stripped.endswith(":")) and (
             _is_placeholder_op(canonical, positionals, flags) or _is_placeholder_aside(canonical, stripped)
-            or _says_its_own_op_is_empty(canonical, stripped)
+            or _says_its_own_op_is_empty(canonical, stripped) or _only_field_labels(canonical, stripped)
         ):
             if placeholders is not None:
                 placeholders.append(stripped[:80])
@@ -2770,6 +2784,11 @@ def facts_to_keep(context: Any, limit: int = 6) -> list[str]:
     where = [str(f) for f in (context.get("census_whereabouts") or []) if str(f or "").strip()][:2]
     facts.extend(where)
     limit += len(where)
+    # The purse, when the player's line counts or checks their money (census run 10, T49): world.play_turn.
+    purse = str(context.get("purse_count") or "").strip()
+    if purse:
+        facts.append(purse)
+        limit += 1
     contract = context.get("movement_contract")
     town = contract.get("town") if isinstance(contract, dict) else None
     places = town.get("places_here") if isinstance(town, dict) else None

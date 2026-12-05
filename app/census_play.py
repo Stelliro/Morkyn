@@ -1081,6 +1081,47 @@ def seat_turn(conn, *, pre_rows: dict | None = None, reason: str = "turn") -> di
 # ---------------------------------------------------------------------------
 
 
+# Census run 10 (T76, T79): the town's street is one place row, and a census person whose day has them out in the
+# street or at an unfiled house is filed at that row (plan_place gives the town's row). Everyone the player had met in
+# town was therefore "at" the street the player stood on: handed as people here, listening, a payee and a figure's
+# match, and written "sitting outside" the bakery or "nearby, listening intently" at the jeweller's. On a street spot
+# the people here are the ones this turn's seating put in view (``state["doing"]``: in view, held, with the player).
+
+
+def out_of_view_ids(conn, location_id: int) -> set[int]:
+    """Ids of the census rows filed at the street row ``location_id`` whom this turn's seating did not put in view.
+
+    Only on a street spot (inside a plot its row is the plot's own), only when the seating state is this spot's, and
+    never a party member or a body. Empty off the census.
+    """
+    if not active():
+        return set()
+    here = int(location_id or 0)
+    if not here:
+        return set()
+    spot = spot_of(conn, here)
+    if spot is None or spot.get("plot") is not None or spot.get("point") is None:
+        return set()
+    state = load_state(conn)
+    if int(state.get("place") or 0) != here or not same_spot(conn, state.get("spot"), spot_key(spot), spot):
+        return set()
+    seated = {str(k) for k in (state.get("doing") or {})} if isinstance(state.get("doing"), dict) else set()
+    try:
+        party = {int(r[0]) for r in conn.execute("SELECT npc_id FROM party_members")}
+    except Exception:
+        party = set()
+    from app import world as W
+
+    out: set[int] = set()
+    for row in conn.execute(
+            "SELECT * FROM npcs WHERE location_id = ? AND COALESCE(cast_id, '') != ''", (here,)).fetchall():
+        rid = int(row["id"])
+        if str(rid) in seated or rid in party or W._dead_row(row):
+            continue
+        out.add(rid)
+    return out
+
+
 def stamp_context(conn, extras: dict[str, Any], npcs: list[dict[str, Any]], *, location_id: int) -> None:
     """Add doing / name_known / passing to the census people at the player's place; others_here goes in ``extras``."""
     state = load_state(conn)
@@ -1908,10 +1949,11 @@ def _handed_people(conn, here: int) -> list[dict[str, Any]]:
     from app import world as W
 
     out = []
+    unseen = out_of_view_ids(conn, here)  # filed at the street row, not in view (census run 10)
     for row in conn.execute(
         "SELECT * FROM npcs WHERE location_id = ? AND COALESCE(cast_id, '') != '' ORDER BY id", (here,)
     ).fetchall():
-        if W._dead_row(row):
+        if W._dead_row(row) or int(row["id"]) in unseen:
             continue
         person = census.person(conn, str(row["cast_id"]))
         if person is not None and not int(person.get("died_day") or 0):
@@ -2345,6 +2387,13 @@ def bind_figure(conn, location_id: int, *, role: str = "", kind: str = "", sex: 
             if name and name.strip().lower() != str(row["name"]).lower():
                 _report()["bound"].append(f"{name.strip()} -> {row['name']} ({source})")
             trade = str(role or "").strip() or " ".join(words)
+            from app.turn_dsl import contract_labels
+
+            labels = {w.upper() for w in contract_labels()}
+            if trade and all(w.upper() in labels for w in re.findall(r"[A-Za-z_]+", trade)):
+                # An op's field word ("loc", "role") is no trade (census run 10, T96: the outsider became a "loc").
+                turn_ledger.note("census", "outsider_trade_not_a_label", word=trade[:40], person=str(row["name"]))
+                trade = ""
             if trade and str(row["role"] or "") == OUTSIDER_ROLE:
                 conn.execute("UPDATE npcs SET role = ? WHERE id = ?", (trade[:80], npc_id))
             turn_ledger.note("census", "figure_bound", rule="picked", figure=str(label)[:60], words=words[:6],
@@ -2874,7 +2923,23 @@ _TALK_TO_RE = re.compile(
     r"call(?:s|ed)?\s+(?:out\s+)?to|introduc\w*|question\w*|chat\w*|whoever)\b", re.I)
 _PATRON_RE = re.compile(
     r"\b(?:a|an|another|one|some|any)\s+(?:of\s+the\s+)?(?:other\s+)?(?:patrons?|customers?|drinkers?|regulars?|guests?|"
-    r"shoppers?|diners?|visitors?)\b|\bsomeone\s+(?:drinking|eating|at\s+(?:the|a)\s+(?:bar|table|counter|hearth))\b", re.I)
+    r"shoppers?|diners?|visitors?)\b|\bsomeone\s+(?:drinking|eating|at\s+(?:the|a)\s+(?:bar|table|counter|hearth))\b|"
+    # "the patron at the next table" (census run 10, T26): a patron the line places, never singled out before.
+    r"\bthe\s+(?:patron|customer|drinker|regular|guest|shopper|diner|visitor)\s+(?:at|by|beside|near|next|nearest|"
+    r"across|sitting|standing|drinking|eating|in\s+the\s+corner)\b", re.I)
+# Someone other than the one just spoken with (census run 10, T70 "I turn to the next stall and ask ..." was answered
+# by the rag seller the player had just asked): "someone else", "another / the next / a different <person or stall>".
+_OTHER_ONE_RE = re.compile(
+    r"\b(?:some(?:one|body)\s+else|any(?:one|body)\s+else|"
+    r"(?:the\s+next|another|a\s+different|the\s+other)\s+(?:[a-z'’-]+\s+){0,2}?"
+    r"(?:person|people|man|woman|one|fellow|lad|lass|local|stranger|traveller|traveler|customer|patron|seller|"
+    r"vendor|trader|merchant|hawker|stalls?|stall\s*-?\s*(?:keeper|holder)s?|stallholders?|stallkeepers?|booth|cart|"
+    r"shopkeeper))\b", re.I)
+
+
+def asks_someone_else(line: str) -> bool:
+    """The line speaks to someone other than the one just spoken with ("the next stall", "someone else")."""
+    return bool(_OTHER_ONE_RE.search(_flat(line)))
 _STREET_ONE_RE = re.compile(
     r"\b(?:the\s+first\s+(?:person|passer-?by|man|woman|one|soul|local)|a\s+passer-?by|one\s+of\s+the\s+passers-?by|"
     r"someone\s+(?:on|in)\s+the\s+(?:street|road|lane|square|way)|someone\s+(?:nearby|passing(?:\s+by)?|walking\s+by)|"
@@ -2906,6 +2971,9 @@ def address_kind(line: str, spot: dict[str, Any] | None) -> str:
         return "patron"
     if spot.get("point") is not None and _STREET_ONE_RE.search(text):
         return "street"
+    if _OTHER_ONE_RE.search(text):
+        # Someone else than the one just spoken with: on a street, someone in the street; inside, one of the people in.
+        return "street" if spot.get("point") is not None else ("patron" if spot.get("plot") is not None else "")
     return ""
 
 
@@ -3088,7 +3156,7 @@ def _patron_outsider(conn, spot: dict[str, Any], minute: int) -> dict[str, Any] 
 
 
 def pick_addressed(conn, line: str, spot: dict[str, Any] | None = None,
-                   target_plot: Any = None) -> dict[str, Any] | None:
+                   target_plot: Any = None, exclude_codes: Iterable[str] = ()) -> dict[str, Any] | None:
     """The person an unspecified address in the line falls to, picked by the engine before the draft.
 
     ``spot``: where the line is said (the walk's end when the turn walks, else the player's spot). Knock: a member of
@@ -3100,7 +3168,8 @@ def pick_addressed(conn, line: str, spot: dict[str, Any] | None = None,
     after-draft binder (bind_figure's rung "picked"), and noted ``census/addressed_picked``. Returns {"kind",
     "entry" (the narrator's people row), "npc_id", "code", "name"}; with nobody there, entry None and "fact" (what
     the narrator is handed instead: ``_none_here_fact``), noted ``census/addressed_none_here``; None for a line
-    with no such address.
+    with no such address. ``exclude_codes``: the ones the line was said to by memory (the partner, the last to
+    speak); a line asking someone else ("the next stall", "someone else") never falls to them.
     """
     if not active():
         return None
@@ -3110,7 +3179,25 @@ def pick_addressed(conn, line: str, spot: dict[str, Any] | None = None,
         return None
     minute = _minute(conn)
     pool = _pick_pool(conn, kind, spot, line, minute, target_plot)
+    other = asks_someone_else(line)
+    if other and exclude_codes:
+        # "the next stall", "someone else": never the one just spoken with (census run 10, T70).
+        codes = [str(c or "").strip().upper() for c in exclude_codes if str(c or "").strip()]
+        cast_ids = {str(r[0]) for r in conn.execute(
+            f"SELECT cast_id FROM npcs WHERE UPPER(code) IN ({', '.join('?' for _ in codes)}) "
+            "AND COALESCE(cast_id, '') != ''", codes)} if codes else set()
+        if cast_ids:
+            before = len(pool)
+            pool = [(p, d) for p, d in pool if str(p["id"]) not in cast_ids]
+            if len(pool) != before:
+                turn_ledger.note("census", "addressed_other_than_partner", kind=kind, excluded=codes[:6],
+                                 why="the line asks someone else than the one just spoken with")
     if not pool:
+        if other and kind == "street":
+            fact = "Nobody else is about on this stretch of street just now."
+            turn_ledger.note("census", "addressed_none_here", kind=kind, spot=figure_place(spot),
+                             why="nobody else in view now", fact=fact)
+            return {"kind": kind, "entry": None, "npc_id": 0, "code": "", "name": "", "fact": fact}
         if kind == "patron":
             got = _patron_outsider(conn, spot, minute)
             if got is not None:
@@ -3332,6 +3419,42 @@ def make_outsider(conn, location_id: int, *, spot: dict[str, Any] | None = None,
 # ---------------------------------------------------------------------------
 # Venue keepers and workplaces
 # ---------------------------------------------------------------------------
+
+
+# A venue's own service, paid at its door: a room or bed for the night, a meal, a drink (census run 10, T73).
+_SERVICE_RE = re.compile(
+    r"\b(?:rooms?|beds?|lodgings?|a\s+night|the\s+night|night['’]s\s+(?:stay|lodging|rest)|meals?|supper|dinner|"
+    r"breakfast|stew|ale|mead|wine|drinks?|pints?|tankards?|board)\b", re.I)
+SERVICE_VENUE_KINDS = frozenset({"inn", "tavern"})
+
+
+def street_service_payee(conn, line: str, here_codes: Iterable[str]) -> dict[str, Any] | None:
+    """On a street, a line that pays for a venue's service is paid to that venue's keeper or staff (census run 10,
+    T73: "hand him the three silver for the room" outside the shut Red Thimble paid a charm seller and a street
+    sweeper). The venue is the one whose door the player stands at; its keeper (else staff) when among the people
+    here ({"code"}), else nobody ({"code": ""}). None off the census, inside a plot, or with no service word."""
+    if not active() or not _SERVICE_RE.search(_flat(line)):
+        return None
+    spot = spot_of(conn)
+    if spot is None or spot.get("plot") is not None or spot.get("point") is None:
+        return None
+    from app import census
+
+    here = {str(c or "").upper() for c in here_codes}
+    n = _faced_plot(conn, spot)
+    tile = _tile_map(conn, spot) if n is not None else None
+    if n is None or tile is None or str(tile.kind.get(int(n), "")) not in SERVICE_VENUE_KINDS:
+        return None  # not at the door of a place that sells rooms, meals and drinks: the line's own payee stands
+    folk =[p for p in census.people_of_plot(conn, spot["city_id"], spot["cx"], spot["cy"], int(n))
+            if p.get("role") in ("keeper", "staff") and p.get("workplace") is not None and int(p["workplace"]) == int(n)]
+    folk.sort(key=lambda p: (0 if p.get("role") == "keeper" else 1, str(p["id"])))
+    for person in folk:
+        row = conn.execute("SELECT code FROM npcs WHERE cast_id = ? AND location_id = ? AND COALESCE(dead, 0) = 0",
+                           (str(person["id"]), int(spot["location_id"]))).fetchone()
+        code = str((row["code"] if row else "") or "").upper()
+        if code and code in here:
+            return {"code": code, "plot": int(n)}
+    return {"code": "", "plot": int(n)}
 
 
 def venue_keeper(conn, venue_id: int) -> int | None:

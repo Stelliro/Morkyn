@@ -227,7 +227,8 @@ def known_elsewhere(context: dict[str, Any], here: set[str]) -> list[dict[str, A
     for location in context.get("locations") or []:
         if not isinstance(location, dict):
             continue
-        for npc in location.get("npcs") or []:
+        # People filed at the street row but not in view of the player's spot (census run 10) are known elsewhere.
+        for npc in list(location.get("npcs") or []) + list(location.get("npcs_out_of_view") or []):
             # The dead are not called over either (#154).
             if not isinstance(npc, dict) or int(npc.get("died_turn") or 0) > 0:
                 continue

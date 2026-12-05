@@ -198,6 +198,9 @@ _NOT_A_THING = {
     "trouble", "silence", "service", "services", "favour", "favor", "repair", "repairs", "lesson", "lessons",
     "payment", "payments",
     "trip", "journey", "meal", "drinks", "share", "cut", "half", "price", "cost", "rest", "safety", "protection",
+    # A price's own word is what a thing costs, never the thing: "The rate is two silver pieces for a bed" filed an
+    # offer of a "rate" and the clerk sold one into the pack (census run 10, T71/T73). A stay is lodging.
+    "rate", "rates", "prices", "costs", "fare", "fares", "tariff", "sum", "total", "lodging", "lodgings", "stay",
     # Paid as amends, not bought (staged-full 2026-11-18, factions T15 "two silver for the insult").
     "insult", "insults", "offence", "offense", "slight", "apology", "amends", "damage", "damages", "harm", "wrong",
     "rudeness", "inconvenience", "kindness", "hospitality", "advice", "company", "patience", "honesty", "courtesy",

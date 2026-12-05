@@ -7477,6 +7477,59 @@ def _amend_last_snapshot(conn, extra: dict[str, list[dict[str, Any]]], *, turn: 
 _CENSUS_SEAT_KINDS = frozenset({"player", "continue", "opening", "wait"})
 
 
+def _census_hand_in_view(context: dict[str, Any]) -> list[str]:
+    """On a census street, the people handed are the ones in view: the rest filed at the town's row are elsewhere.
+
+    Census run 10 (T76, T79): the town's street is one place row, so everyone the player had met in town whose day
+    had them out or at an unfiled house sat at that row, and the narrator was handed them as people here and as
+    listeners ("sitting outside" the bakery, "nearby, listening intently" at the jeweller's). The place's people rows
+    in the context keep the ones the seating put in view (census_play.out_of_view_ids); the others move to the entry's
+    ``npcs_out_of_view`` (still known: a line can name them, and the whereabouts fact says where they are), and their
+    conversation memory is not handed as talk here. The save is not changed. Returns the names moved out.
+    """
+    from app import census as _census_switch
+
+    if not _census_switch.enabled():
+        return []
+    current = context.get("current_location") if isinstance(context.get("current_location"), dict) else None
+    if not current or current.get("id") is None:
+        return []
+    here = int(current.get("id") or 0)
+    from app import census_play
+
+    with connect().closing() as conn:
+        unseen = census_play.out_of_view_ids(conn, here)
+    if not unseen:
+        return []
+    moved: list[dict[str, Any]] = []
+    locations = []
+    for loc in context.get("locations") or []:
+        if isinstance(loc, dict) and loc.get("id") == current.get("id"):
+            people = [n for n in loc.get("npcs") or [] if isinstance(n, dict)]
+            gone = [n for n in people if int(n.get("id") or 0) in unseen]
+            if gone:
+                moved.extend(gone)
+                loc = {**loc, "npcs": [n for n in people if int(n.get("id") or 0) not in unseen],
+                       "npcs_out_of_view": list(loc.get("npcs_out_of_view") or []) + gone}
+        locations.append(loc)
+    if not moved:
+        return []
+    context["locations"] = locations
+    if isinstance(current.get("npcs"), list):
+        context["current_location"] = {**current, "npcs": [n for n in current["npcs"] if not (
+            isinstance(n, dict) and int(n.get("id") or 0) in unseen)]}
+    codes = {str(n.get("code") or "").upper() for n in moved if str(n.get("code") or "")}
+    if isinstance(context.get("conversations"), list):
+        context["conversations"] = [
+            c for c in context["conversations"]
+            if not (isinstance(c, dict) and str(c.get("npc_code") or c.get("code") or "").upper() in codes)
+        ]
+    names = [str(n.get("name") or "") for n in moved]
+    turn_ledger.note("census", "out_of_view_not_handed", people=names[:12], codes=sorted(codes)[:12],
+                     why="filed at the town's street row, not in view of the player's spot")
+    return names
+
+
 def _census_hand_walk_end(context: dict[str, Any], player_input: str) -> dict[str, Any] | None:
     """On a census turn whose town walk ends at another spot, the narrator is handed the people there.
 
@@ -7575,7 +7628,8 @@ def _census_pick_addressed(context: dict[str, Any], player_input: str,
                     target = ((plan or {}).get("target") or {}).get("plot") if isinstance(plan, dict) else None
                 except Exception as exc:
                     turn_ledger.note("census", "door_target_failed", error=f"{type(exc).__name__}: {exc}"[:160])
-        picked = census_play.pick_addressed(conn, line, spot, target)
+        partners = [str(c) for c in (conv.get("addressed") or []) if str(c or "").strip()]
+        picked = census_play.pick_addressed(conn, line, spot, target, exclude_codes=partners)
         conn.commit()
     return picked
 
@@ -33764,6 +33818,26 @@ def _clerk_requests_for_line(
                                              {str(p.get("code") or "").upper() for p in people if isinstance(p, dict)})
     if keeper_code:
         addressed = keeper_code
+    elif str(conv.get("rule") or "") not in {"tag", "name", "chosen"}:
+        # At a tavern's or inn's door, a room, meal or drink is paid to its keeper or staff, else to nobody here
+        # (census run 10, T73). Census only; the line's own named payee stands.
+        try:
+            from app import census as _census_switch
+
+            if _census_switch.enabled():
+                from app import census_play
+
+                with connect().closing() as c_svc:
+                    svc = census_play.street_service_payee(
+                        c_svc, line, {str(p.get("code") or "").upper() for p in people if isinstance(p, dict)})
+                if svc is not None and str(svc.get("code") or "") != str(addressed or "").upper():
+                    turn_ledger.note("clerk", "clerk_payee_service_venue", code=str(svc.get("code") or ""),
+                                     was=str(addressed or ""), plot=svc.get("plot"),
+                                     why="a venue's service is paid to its keeper or staff"
+                                     + ("" if svc.get("code") else "; none of them is here"))
+                    addressed = str(svc.get("code") or "") or None
+        except Exception as exc:
+            turn_ledger.note("clerk", "clerk_service_payee_failed", error=f"{type(exc).__name__}: {exc}"[:160])
     player = context.get("player") if isinstance(context.get("player"), dict) else {}
     who = str(player.get("public_name") or player.get("name") or "you").strip() or "you"
     report: dict[str, Any] = {"asks": []}
@@ -33912,6 +33986,9 @@ def _clerk_requests_for_line(
                 # The scene before handed it over and the engine took it then (_clerk_accept_asked_gift): this
                 # line's take tells that again; nothing to move and nothing to refuse.
                 continue
+            if req.get("act") == "take" and _clerk_take_just_bought(conn, req, turn, here):
+                # The thing bought a turn or two ago, already in the pack (census run 10, T55): nothing to move.
+                continue
             kept_requests.append(req)
             # A take of a thing on no record that the previous scene showed (stage1 F-C): the holding is
             # filed from that scene (one yes/no) so the take goes through, instead of refused.
@@ -34017,6 +34094,51 @@ def _clerk_requests_for_line(
 
 
 _CLERK_TOOK_RE = re.compile(r"^Took (?P<item>.+?) x(?P<qty>\d+) from (?P<who>.+?)\.$")
+
+
+_CLERK_BOUGHT_RE = re.compile(r"^Bought (?P<item>.+?) x(?P<qty>\d+) from (?P<who>.+?) for .+\.$")
+# "take another loaf", "a second one": a further one, not the one already bought.
+_CLERK_ANOTHER_RE = re.compile(r"\b(?:another|second|more|extra)\b", re.I)
+
+
+def _clerk_take_just_bought(conn, req: dict[str, Any], turn: int, here: int) -> str:
+    """A take of a thing the player bought in the last two turns and holds, with none of it held here (census run 10,
+    T54-T55: "plain loaf of bread" bought from the baker, then "I thank her, take the loaf and walk to Hazelrigg's
+    Forge." filed the loaf the scene had shown as the bakery's holding and granted a second, "loaf"). The bought row's
+    name, noted ``clerk_take_already_bought``: the take tells the purchase's hand-over again, nothing moves and
+    nothing is refused. "" otherwise (a held one here, "another", nothing bought), and the take goes on as before."""
+    from app import clerk
+
+    item = req.get("item") if isinstance(req.get("item"), dict) else None
+    name = str((item or {}).get("name") or "").strip()
+    if not name or _CLERK_ANOTHER_RE.search(str(req.get("evidence") or "")):
+        return ""
+    code = str(req.get("other") or "").strip().upper()
+    if code:
+        npc = clerk._npc_by_code(conn, code)
+        if npc is None or clerk.holding_row(conn, "npc", int(npc["id"]), name) is not None:
+            return ""
+    elif here and clerk.holding_row(conn, "place", int(here), name) is not None:
+        return ""
+    try:
+        rows = conn.execute("SELECT content FROM journal WHERE kind = 'trade' AND turn >= ? ORDER BY id DESC LIMIT 20",
+                            (int(turn) - 2,)).fetchall()
+    except sqlite3.Error:
+        return ""
+    for row in rows:
+        m = _CLERK_BOUGHT_RE.match(str(row[0] or "").strip())
+        if not m:
+            continue
+        bought = m.group("item").strip()
+        if not (clerk._name_matches(name, bought) or clerk._name_matches(bought, name)):
+            continue
+        held = conn.execute("SELECT name FROM inventory WHERE name = ? AND quantity > 0", (bought,)).fetchone()
+        if held is None:
+            continue
+        turn_ledger.note("clerk", "clerk_take_already_bought", item=name, held=str(held[0]), seller=m.group("who"),
+                         why="the thing bought in the last two turns is in the pack; the take tells its hand-over again")
+        return str(held[0])
+    return ""
 
 
 def _clerk_take_already_given(conn, req: dict[str, Any], turn: int) -> str:
@@ -36459,6 +36581,12 @@ def play_turn(
                 context = get_state(include_hidden=True)
         except Exception as exc:
             turn_ledger.note("census", "seating_crashed", error=f"{type(exc).__name__}: {exc}"[:200])
+    # On a street only the people in view are here (census run 10, T76/T79).
+    if census_on:
+        try:
+            _census_hand_in_view(context)
+        except Exception as exc:
+            turn_ledger.note("census", "in_view_hand_failed", error=f"{type(exc).__name__}: {exc}"[:200])
     # The people at the end of this turn's town walk, not those of the place it leaves (census run 7, P1/P2).
     census_walk_end: dict[str, Any] | None = None
     if census_on and input_kind == "player":
@@ -36492,6 +36620,11 @@ def play_turn(
     model_input = _expand_input_references(context, player_input)
     if _ensure_combat_profiles_for_input(context, model_input):
         context = get_state(include_hidden=True)
+        if census_on:
+            try:
+                _census_hand_in_view(context)
+            except Exception as exc:
+                turn_ledger.note("census", "in_view_hand_failed", error=f"{type(exc).__name__}: {exc}"[:200])
         if census_walk_end:
             try:
                 _census_hand_walk_end(context, player_input)
@@ -37482,6 +37615,23 @@ def play_turn(
             clerk_facts["done"] = list(clerk_facts.get("done") or []) + [place_fact]
             mechanics_context["clerk"] = clerk_facts
             context["mechanics_context"] = mechanics_context
+
+    # A line that counts or checks the player's own money is handed the purse, read now (after any coin the clerk
+    # moved), as a fact in the world's coins (census run 10, T49/T74/T75 "I count my coins." got no number).
+    if input_kind == "player":
+        try:
+            from app.clerk_scene import is_purse_check
+
+            with connect().closing() as c_purse:
+                p_set = _currency.active_set(c_purse)
+                if is_purse_check(player_line, p_set):
+                    units = _purse.purse_units(c_purse, p_set)
+                    fact = (f"Your purse holds {_currency.format_amount(int(units), p_set, 'long')}." if units > 0
+                            else "Your purse is empty.")
+                    context["purse_count"] = fact
+                    turn_ledger.note("money", "purse_counted", units=int(units), fact=fact)
+        except Exception as exc:
+            turn_ledger.note("money", "purse_count_failed", error=f"{type(exc).__name__}: {exc}"[:200])
 
     prompt_context = build_prompt_context(context, model_input)
     # A typed answer to a walk-with (TODO n21): the engine is walking the player
