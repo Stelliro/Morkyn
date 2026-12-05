@@ -39,3 +39,27 @@ C1 to C5 are the new work's own faults and are being fixed by class: real reside
 the day plan (C1), a binder that looks wider and matches the sex the prose shows (C2), a name
 detector that knows ordinary words and place names and swaps a bound figure's name without asking
 (C3, C4). C6 to C8 are logged, not fixed here.
+
+## Run 3 (10 turns, build 4c8c0d7, same map): real people in the scene
+
+With street life, name repair by class and the wider binder. Census 341,238 people in 30.1 s; no
+fallbacks, no exceptions; turns 9 to 29 s, the opening 50 s. The opening seated 8 people with 7
+others and named the real baker and smith ("Amabilia Draper is hard at work in Cropper's Bakery ...
+Efa Knight works at Hazelrigg's Forge"); the bailiff and the tinker the narrator showed were bound
+to the real bailiff (Lapo Darcy) and tinker (Sabine Botfield). The save ended with **16 people, all
+the engine's**, none renamed, re-gendered or re-employed (one pronoun write refused by the lock),
+and the bakery on its real plot with its real keeper and oven hand.
+
+What went wrong, by class:
+
+| # | Class | What the run showed |
+|---|---|---|
+| D1 | A figure only talked about, bound to the wrong person | T2: asked about "the woman selling from the cart" (the tinker), the model named her "Elara, a wandering herb-woman"; the binder's last rung took the baker, and the name swap made the bailiff say the baker deals in poisons. |
+| D2 | A figure inside a venue bound to someone from another building | T4: the bakery's "older woman in a white apron" (op: "Petronel, cook") became the keeper of a tavern down the street, who then wandered the story for three turns. The baker herself was at hand. |
+| D3 | Pronouns against a locked identity | Orenge Bouchard is "she" in the save; the prose wrote "he" in T8 to T10. The save held (`identity_refused`); the prose was not corrected. |
+| D4 | Two town names | "Thornhallow [[L1]]" and "Larkby [[L2]]" both in the story. |
+| D5 | Engine text in prose | T3 ends with "SabineBotfield = Sabine Botfield [[I]] (@Csabine_botfield, I, NPC), ..."; T4 "You have 20 gold." An older class. |
+| D6 | The story acts for the player | T4 buys bread and a pie and leaves the shop for the player; several smaller ones. An older class. |
+| D7 | Invented shared past | "hello again", "last night's conversation" on day one. An older class. |
+
+C1 to C5 of run 2 did not come back. D1 to D4 are being fixed by class; D5 to D7 are logged.
