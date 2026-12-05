@@ -21,8 +21,16 @@ position at any minute is read off that day.
     so yesterday's 23:59 and today's 00:00 agree.
   * ``where(person, plan, minute_of_day, day)``: in a plot, or on the street
     between two plots with the progress and heading, and what they are doing.
+    Street life is in the plan too: a householder's daylight hours at home
+    are partly spent outdoors (the doorstep, a near well); a trade with no
+    workplace plot (a carter, a pie seller, the watch) works a seeded round
+    of shop fronts near home; a share of adults stays out late, and a few
+    regulars are at their tavern every night until after midnight.
   * ``who_is_at`` / ``who_is_on_street``: the living census people at a plot,
-    or passing near a point, now. One tile's people are read once
+    or in the street (walking, or outdoors before a door) near a point, now.
+    ``street_view``: who the player sees from a street spot, in the order the
+    narrator is handed them (open shops' keepers, people standing in the
+    street, people passing). One tile's people are read once
     (census.people_of_tile) and its plans are cached per day.
   * ``meetings_on_walk``: the people whose walking legs cross the player's path
     in the same minutes; each crossing is a seeded roll whose chance rises with
@@ -101,6 +109,53 @@ CHILD_PLACE_KINDS = frozenset({"well"})
 DOING_FOR_KIND = {**{k: "drinking" for k in DRINK_KINDS}, **{k: "at prayer" for k in PRAYER_KINDS},
                   **{k: "shopping" for k in MARKET_KINDS}}
 
+# Later evenings (Stell's tavern at 23:00 had nobody but staff). A share of
+# adults stays out past their bedtime on the nights they go out (home by a
+# late hour of their own); a smaller share are regulars who are at their
+# drinking place every night until a fixed hour after midnight, up to closing.
+# The calendar has no rest day, so work nights are not told apart.
+LATE_EVENING_SHARE: dict[str, float] = {"young": 0.40, "adult": 0.30, "older": 0.12}
+LATE_HOME = (22 * 60 + 30, 23 * 60 + 40)  # the late share is home by this (clock), never past OUTING_LATEST
+NIGHT_OWL_SHARE: dict[str, float] = {"young": 0.10, "adult": 0.08, "older": 0.03}
+NIGHT_OWL_ARRIVE = (20 * 60, 22 * 60 + 30)  # a regular sets out from home at this hour
+NIGHT_OWL_LEAVE = (30, 2 * 60)              # and leaves at this hour after midnight (or at closing)
+NIGHT_OWL_LAST_WORK_END = 22 * 60           # a regular's work ends by this, so they are in before midnight
+NIGHT_OWL_MIN_SLEEP = 5 * 60                # and leaves this much night before their next start
+
+# Street life (docs/PremadePeople.md 4.1: "no faceless crowd"). Householders
+# spend part of a daylight stretch at home outdoors: on the doorstep, at the
+# well, in the street before the house. A personal share of each period, its
+# phase moved by the day.
+DAYLIGHT = (7 * 60, 19 * 60 + 30)
+OUTDOOR_SHARE = (0.25, 0.55)
+OUTDOOR_PERIOD = (180, 300)
+OUTDOOR_MIN = 15                            # an outdoor spell shorter than this is not made
+WELL_WALK_MAX = 5                           # a well this near home is where some spells are spent
+WELL_EVERY = 3                              # one spell in this many goes to that well
+OUTDOOR_DOING: dict[str, tuple[str, ...]] = {
+    "child": ("playing",),
+    "young": ("at the door", "chatting"),
+    "adult": ("at the door", "hanging washing", "chatting", "sweeping the step"),
+    "older": ("sitting out", "at the door"),
+}
+WELL_DOING = {"child": "playing", "default": "drawing water"}
+OPEN_AIR_KINDS = frozenset({"well", "market_hall"})
+
+# Trades with no workplace plot work the streets of their tile: a seeded round
+# of street points (shop fronts near home) through their work hours.
+STREET_TRADE_WORDS = frozenset({
+    "carter", "porter", "runner", "messenger", "courier", "lamplighter", "catcher", "crier", "carrier",
+    "hawker", "peddler", "pedlar", "seller", "vendor", "sweeper", "grinder", "bearer", "picker", "tinker",
+    "drover", "lookout", "bailiff", "watchman", "watchwoman", "guard", "constable", "sentry", "busker",
+    "bellman",
+})
+STREET_SELL_WORDS = frozenset({"hawker", "peddler", "pedlar", "seller", "vendor"})
+STREET_WATCH_WORDS = frozenset({"watchman", "watchwoman", "guard", "constable", "sentry", "bailiff"})
+ROUND_STOP = (40, 90)                       # minutes at one street point
+ROUND_BUCKET_TILES = 16                     # round points are shop fronts within a bucket or so of home
+ROUND_MIN_POINTS = 3
+ROUND_NIGHT_MARGIN = 2 * 60                 # a round ending this near midnight is the same every night
+
 # ---------------------------------------------------------------------------
 # Street meetings
 # ---------------------------------------------------------------------------
@@ -127,7 +182,19 @@ AWAY_KEY = "census_away"
 
 _TAG_PLAN = "day_plan"
 _TAG_PLAN_DAY = "day_plan_day"
+_TAG_ROUND = "day_plan_round"
 _TAG_MEET = "census_meet"
+
+# The street reader (street_view): how far the player sees from a street spot,
+# and when it is night (only walkers, the watch and open venues are about).
+VENUE_VIEW_METRES = 40                      # an open shop whose door is this near: its keeper and staff are seen
+STANDING_VIEW_METRES = 40                   # people standing or working in the street this near
+NIGHT = (21 * 60 + 30, 5 * 60 + 30)         # from, to (clock)
+VIEW_RANK = {"venue": 1, "standing": 2, "passing": 3}
+OUT_BUCKET_TILES = 8
+# Nearest places: a list longer than this is searched by buckets (the same answer, faster).
+NEAR_SCAN_MAX = 48
+NEAR_BUCKET_TILES = 12
 
 _INF = float("inf")
 
@@ -227,11 +294,17 @@ class TileMap:
         if not self.markets:
             self.markets = sorted(n for k in ERRAND_FALLBACK_KINDS for n in self.by_kind.get(k, ()))
         self.child_places = sorted(n for k in CHILD_PLACE_KINDS for n in self.by_kind.get(k, ())) or self.markets
+        self.wells = list(self.by_kind.get("well", ()))
+        self.venue_plots = sorted(n for k, ns in self.by_kind.items() if k in venues.VENUE_KINDS for n in ns)
+        self._round: dict[tuple[int, int], list[int]] = {}
+        self._venue_buckets: dict[tuple[int, int], list[int]] | None = None
+        self._front_buckets: dict[tuple[int, int], list[int]] | None = None
         self._graph_built = False
         self._dist: dict[tuple[int, int], int] = {}
         self._near: dict[tuple[int, str], list[int]] = {}
         self._paths: dict[tuple[int, int], list[int]] = {}
         self._coords: dict[str, list[tuple[int, int, int]]] = {}
+        self._coords_buckets: dict[str, dict[tuple[int, int], list[tuple[int, int, int]]]] = {}
         self.habits: dict[tuple, Any] = {}
         self.offroad_pairs = 0
 
@@ -427,8 +500,96 @@ class TileMap:
         if coords is None:
             coords = self._coords[group] = [(self.front[n] % self.side, self.front[n] // self.side, n)
                                             for n in candidates]
-        out = [n for _d, n in heapq.nsmallest(k, ((abs(x - hx) + abs(y - hy), n) for x, y, n in coords))]
+        if len(coords) <= NEAR_SCAN_MAX:
+            out = [n for _d, n in heapq.nsmallest(k, ((abs(x - hx) + abs(y - hy), n) for x, y, n in coords))]
+        else:
+            out = self._nearest_bucketed(group, coords, hx, hy, k)
         self._near[key] = out
+        return out
+
+    def _nearest_bucketed(self, group: str, coords: list[tuple[int, int, int]], hx: int, hy: int,
+                          k: int) -> list[int]:
+        """The same answer as a scan of every candidate, from rings of buckets around the home.
+
+        A ring is searched until the k-th best distance is under the least
+        distance any candidate outside the searched square can have.
+        """
+        size = NEAR_BUCKET_TILES
+        buckets = self._coords_buckets.get(group)
+        if buckets is None:
+            buckets = {}
+            for x, y, n in coords:
+                buckets.setdefault((x // size, y // size), []).append((x, y, n))
+            self._coords_buckets[group] = buckets
+        bx, by = hx // size, hy // size
+        last = (self.side - 1) // size
+        found: list[tuple[int, int]] = []
+        reach = 0
+        while True:
+            for x in range(bx - reach, bx + reach + 1):
+                for y in range(by - reach, by + reach + 1):
+                    if max(abs(x - bx), abs(y - by)) != reach:
+                        continue
+                    for cx, cy, n in buckets.get((x, y), ()):
+                        found.append((abs(cx - hx) + abs(cy - hy), n))
+            outside = min(hx - (bx - reach) * size + 1, (bx + reach + 1) * size - hx,
+                          hy - (by - reach) * size + 1, (by + reach + 1) * size - hy)
+            if len(found) >= k:
+                best = heapq.nsmallest(k, found)
+                if best[-1][0] < outside:
+                    return [n for _d, n in best]
+            if bx - reach <= 0 and by - reach <= 0 and bx + reach >= last and by + reach >= last:
+                return [n for _d, n in heapq.nsmallest(k, found)]
+            reach += 1
+
+    # --- the street ----------------------------------------------------------
+
+    def _buckets(self, plots: Iterable[int], size: int) -> dict[tuple[int, int], list[int]]:
+        out: dict[tuple[int, int], list[int]] = {}
+        for n in plots:
+            f = self.front.get(n)
+            if f is not None:
+                out.setdefault(((f % self.side) // size, (f // self.side) // size), []).append(n)
+        return out
+
+    def round_points(self, home: int) -> list[int]:
+        """Shop doors near a home (its bucket and the eight around it): where a street trade works. Cached."""
+        f = self.front.get(int(home))
+        if f is None:
+            return []
+        size = ROUND_BUCKET_TILES
+        bx, by = (f % self.side) // size, (f // self.side) // size
+        found = self._round.get((bx, by))
+        if found is not None:
+            return found
+        if self._venue_buckets is None:
+            self._venue_buckets = self._buckets(self.venue_plots, size)
+        out: list[int] = []
+        for reach in (1, 2):
+            out = sorted(n for x in range(bx - reach, bx + reach + 1) for y in range(by - reach, by + reach + 1)
+                         for n in self._venue_buckets.get((x, y), ()))
+            if len(out) >= ROUND_MIN_POINTS:
+                break
+        if len(out) < ROUND_MIN_POINTS:
+            out = list(self.venue_plots) or sorted(self.front)
+        self._round[(bx, by)] = out
+        return out
+
+    def doors_near(self, centre: int, r: int) -> list[tuple[int, int]]:
+        """(Chebyshev tiles, plot n) of every plot whose door is within ``r`` road tiles of a tile."""
+        size = OUT_BUCKET_TILES
+        if self._front_buckets is None:
+            self._front_buckets = self._buckets(sorted(self.front), size)
+        px, py = centre % self.side, centre // self.side
+        out = []
+        for x in range((px - r) // size, (px + r) // size + 1):
+            for y in range((py - r) // size, (py + r) // size + 1):
+                for n in self._front_buckets.get((x, y), ()):
+                    f = self.front[n]
+                    dist = max(abs(f % self.side - px), abs(f // self.side - py))
+                    if dist <= r:
+                        out.append((dist, n))
+        out.sort()
         return out
 
 
@@ -475,6 +636,17 @@ class _Line:
             self.items.append([self.t, until, "street", a, "walking", b, purpose])
             self.t = until
 
+    def out(self, until: int, plot: int, doing: str) -> None:
+        """Outdoors, standing or working in the street before plot ``plot``'s door."""
+        until = min(int(until), self.end)
+        if until > self.t:
+            last = self.items[-1] if self.items else None
+            if last is not None and last[2] == "out" and last[3] == plot and last[4] == doing:
+                last[1] = until
+            else:
+                self.items.append([self.t, until, "out", plot, doing, None, None])
+            self.t = until
+
 
 def _norm(items: list[list[Any]]) -> list[dict[str, Any]]:
     """Cyclic stops onto 00:00-24:00: shifted by whole days, one stop split at midnight."""
@@ -489,6 +661,8 @@ def _norm(items: list[list[Any]]) -> list[dict[str, Any]]:
                 continue
             if at == "plot":
                 out.append({"start": ps, "end": pe, "at": "plot", "plot": a, "doing": doing})
+            elif at == "out":
+                out.append({"start": ps, "end": pe, "at": "out", "plot": a, "doing": doing})
             else:
                 out.append({"start": ps, "end": pe, "at": "street", "from": a, "to": b, "doing": "walking",
                             "for": purpose, "leg_start": leg_start, "leg_end": leg_start + length})
@@ -501,11 +675,27 @@ def _ri(r: random.Random, lo: int, hi: int) -> int:
     return lo + int(r.random() * (hi - lo + 1))
 
 
+def _part(x: float, n: int) -> tuple[float, float]:
+    """One draw split: (x's first digit in base n, as a share 0..1; the rest of x, again 0..1)."""
+    x *= n
+    whole = min(n - 1, int(x))
+    return whole / n, x - whole
+
+
+def _pick(x: float, lo: int, hi: int) -> tuple[int, float]:
+    """One draw split: (a whole number lo..hi; the rest of x, again 0..1)."""
+    span = hi - lo + 1
+    x *= span
+    whole = min(span - 1, int(x))
+    return lo + whole, x - whole
+
+
 class _Habits:
     """A person's own numbers, drawn in one fixed order so they never move."""
 
     __slots__ = ("prep", "sleep", "bedtime", "habit", "pick", "errand_at", "errand_pick", "evening_at", "stay_mid",
-                 "wind", "kind_roll", "window", "place")
+                 "wind", "kind_roll", "window", "place", "late", "late_home", "owl", "owl_arrive", "owl_leave",
+                 "out_share", "out_period", "out_phase", "out_word", "well_pick")
 
     def __init__(self, seed: int, pid: str, age: str) -> None:
         r = random.Random(seed_from(seed, _TAG_PLAN, pid))
@@ -521,13 +711,31 @@ class _Habits:
         self.stay_mid = _ri(r, *OUTING_STAY)
         self.wind = _ri(r, *WIND_DOWN)
         self.kind_roll = r.random()
+        # Drawn after the habits above, so those never move: later evenings and street life.
+        # Ten numbers from two draws (a dense tile makes thousands of these at once).
+        grown = age != "child"
+        a, b = r.random(), r.random()
+        part, pick = _part, _pick
+        late_roll, a = part(a, 100)
+        self.late = grown and late_roll < LATE_EVENING_SHARE.get(age, 0.0)
+        self.late_home, a = pick(a, *LATE_HOME)
+        owl_roll, a = part(a, 100)
+        self.owl = grown and owl_roll < NIGHT_OWL_SHARE.get(age, 0.0)
+        self.owl_arrive, a = pick(a, *NIGHT_OWL_ARRIVE)
+        self.owl_leave, _ = pick(a, *NIGHT_OWL_LEAVE)
+        share, b = part(b, 64)
+        self.out_share = OUTDOOR_SHARE[0] + share * (OUTDOOR_SHARE[1] - OUTDOOR_SHARE[0])
+        self.out_period, b = pick(b, *OUTDOOR_PERIOD)
+        self.out_phase, b = pick(b, 0, self.out_period - 1)
+        self.out_word, b = pick(b, 0, 11)
+        self.well_pick, _ = pick(b, 0, WELL_EVERY - 1)
         # Filled on first use (they need the tile): the work window and the evening place.
         self.window: Any = False
         self.place: Any = False
 
 
 class _DayRoll:
-    __slots__ = ("early", "late", "go", "stay", "errand", "errand_shift", "errand_stay")
+    __slots__ = ("early", "late", "go", "stay", "errand", "errand_shift", "errand_stay", "out_shift", "late_shift")
 
     def __init__(self, seed: int, pid: str, day: int | None) -> None:
         if day is None:
@@ -537,6 +745,8 @@ class _DayRoll:
             self.errand = None
             self.errand_shift = 0
             self.errand_stay = None
+            self.out_shift = 0
+            self.late_shift = 0
             return
         r = random.Random(seed_from(seed, _TAG_PLAN_DAY, pid, int(day)))
         self.early = _ri(r, 0, EARLY_JITTER_MAX)
@@ -546,6 +756,9 @@ class _DayRoll:
         self.errand = r.random()
         self.errand_shift = _ri(r, -ERRAND_JITTER, ERRAND_JITTER)
         self.errand_stay = _ri(r, *ERRAND_STAY)
+        # Drawn after the rolls above, so those never move.
+        self.out_shift = _ri(r, 0, 59)
+        self.late_shift = _ri(r, -20, 0)
 
 
 def _evening_place(tile: TileMap, home: int, h: _Habits, age: str) -> int | None:
@@ -560,8 +773,13 @@ def _evening_place(tile: TileMap, home: int, h: _Habits, age: str) -> int | None
 
 
 def _outing(line: _Line, tile: TileMap, at: int, home: int, h: _Habits, d: _DayRoll, age: str,
-            bed_limit: int) -> bool:
-    """Maybe go from ``at`` to the evening place and home. True when they went."""
+            bed_limit: int, owl: bool = False) -> bool:
+    """Maybe go from ``at`` to the evening place and home. True when they went.
+
+    ``owl``: a regular (_owl_fits) goes every night and stays until their hour
+    after midnight (or closing). Someone with the late habit stays, on the
+    nights they go, until their own late hour, past their bedtime.
+    """
     if age == "child":
         return False
     if h.place is False:
@@ -569,7 +787,7 @@ def _outing(line: _Line, tile: TileMap, at: int, home: int, h: _Habits, d: _DayR
     place = h.place
     if place is None:
         return False
-    goes = (d.go < h.habit) if d.go is not None else (h.habit >= 0.5)
+    goes = owl or ((d.go < h.habit) if d.go is not None else (h.habit >= 0.5))
     if not goes:
         return False
     t = line.t
@@ -578,16 +796,24 @@ def _outing(line: _Line, tile: TileMap, at: int, home: int, h: _Habits, d: _DayR
     clock = arrive % MINUTES_PER_DAY
     if clock < OUTING_EARLIEST:
         return False
-    day_end = (t // MINUTES_PER_DAY) * MINUTES_PER_DAY + OUTING_LATEST
-    latest_home = min(day_end, bed_limit, line.end - PREP_MIN)
+    day0 = (t // MINUTES_PER_DAY) * MINUTES_PER_DAY
+    if owl:
+        latest_home = min(day0 + MINUTES_PER_DAY + h.owl_leave + w2, line.end - PREP_MIN)
+    elif h.late:
+        latest_home = min(day0 + min(h.late_home + d.late_shift, OUTING_LATEST), line.end - PREP_MIN)
+    else:
+        latest_home = min(day0 + OUTING_LATEST, bed_limit, line.end - PREP_MIN)
     latest_leave = latest_home - w2
     o, c = tile.hours(place)
     if o >= 0 and c >= 0 and o != c:
         if not venues.is_open(o, c, clock):
             return False
         latest_leave = min(latest_leave, arrive + (c - clock) % MINUTES_PER_DAY)
-    stay = d.stay if d.stay is not None else h.stay_mid
-    stay = min(stay, latest_leave - arrive)
+    if owl or h.late:
+        stay = latest_leave - arrive
+    else:
+        stay = d.stay if d.stay is not None else h.stay_mid
+        stay = min(stay, latest_leave - arrive)
     if stay < OUTING_MIN_STAY:
         return False
     purpose = DOING_FOR_KIND.get(tile.kind.get(place, ""), "idle")
@@ -694,9 +920,10 @@ def plan_for(person: dict[str, Any], tile_plots: Any, seed: int, day: int | None
     ``person`` is a census row (census.people_of_tile / census.person): its
     id, home and workplace (plot n), trade, role, age_band and born_day.
     ``day`` None is their ordinary day; a day number adds that day's variation.
-    A stop is {"start", "end", "at": "plot", "plot", "doing"} or a walking leg
-    {"start", "end", "at": "street", "from", "to", "for", "leg_start", "leg_end"}
-    (the whole leg's minutes when midnight splits it).
+    A stop is {"start", "end", "at": "plot", "plot", "doing"}, outdoors before
+    a plot's door {"start", "end", "at": "out", "plot", "doing"}, or a walking
+    leg {"start", "end", "at": "street", "from", "to", "for", "leg_start",
+    "leg_end"} (the whole leg's minutes when midnight splits it).
     """
     tile = tile_plots if isinstance(tile_plots, TileMap) else TileMap(tile_plots)
     pid = str(person["id"])
@@ -717,28 +944,39 @@ def plan_for(person: dict[str, Any], tile_plots: Any, seed: int, day: int | None
     if h.window is False:
         h.window = _work_window(person, tile, seed)
     window = h.window
+    householder = str(person.get("role") or "") == "household"
     if window is None:
-        return {"person": pid, "day": day, "kind": "home", "stops": _norm(_idle_day(tile, home, h, d, age).items)}
+        owl = _owl_fits(tile, home, h, age, None)
+        line = _idle_day(tile, home, h, d, age, owl)
+        if householder:
+            _outdoors(line, tile, home, h, d, age)
+        return {"person": pid, "day": day, "kind": "home", "stops": _norm(line.items)}
     s, e, stays_put = window
     wp = person.get("workplace")
     wp = int(wp) if wp is not None and int(wp) in tile.plots else home
     keeper = person.get("role") == "keeper" and wp == home
     e = e if e > s else e + MINUTES_PER_DAY
+    street = householder and wp == home and _street_trade(str(person.get("trade") or ""))
+    # A round across (or ending near) midnight is the same every night, so the night before and after agree.
+    night_round = street and _side(e + ROUND_NIGHT_MARGIN) != _side(s + 1)
     w_in = tile.walk_minutes(home, wp)
     w_out = w_in
-    early = 0 if keeper else d.early
+    early = 0 if keeper or night_round else d.early
     if _side(s - early - w_in) != _side(s - w_in) or _side(s - early) != _side(s):
         early = 0
     line = _Line(s - early - w_in)
-    line.walk(home, wp, w_in, "work")
-    if e - s >= MEAL_SHIFT_MIN:
-        mid = s + (e - s) // 2 - MEAL_MINUTES // 2
-        line.stay(mid, wp, "working")
-        line.stay(mid + MEAL_MINUTES, wp, "eating")
-    late = 0 if keeper else d.late
+    late = 0 if keeper or night_round else d.late
     if _side(e + late) != _side(e) or _side(e + late + w_out) != _side(e + w_out):
         late = 0
-    line.stay(e + late, wp, "working")
+    if street:
+        _round(line, tile, home, e + late, person, seed, None if night_round else day)
+    else:
+        line.walk(home, wp, w_in, "work")
+        if e - s >= MEAL_SHIFT_MIN:
+            mid = s + (e - s) // 2 - MEAL_MINUTES // 2
+            line.stay(mid, wp, "working")
+            line.stay(mid + MEAL_MINUTES, wp, "eating")
+        line.stay(e + late, wp, "working")
     if stays_put:
         # An always-open venue: the keeper sleeps and eats there.
         line.stay(line.t + HOME_MEAL_MINUTES, wp, "eating")
@@ -746,27 +984,167 @@ def plan_for(person: dict[str, Any], tile_plots: Any, seed: int, day: int | None
         kind = "keeper"
     else:
         bed_limit = _bed_after(line, line.t, h)
-        went = _outing(line, tile, wp, home, h, d, age, bed_limit)
+        owl = _owl_fits(tile, home, h, age, (s - EARLY_JITTER_MAX - w_in, e + LATE_JITTER_MAX))
+        at = home if street else wp
+        if owl and line.t % MINUTES_PER_DAY < h.owl_arrive:
+            # A regular goes home first and sets out at their hour.
+            line.walk(at, home, tile.walk_minutes(at, home), "home")
+            line.stay(line.t + HOME_MEAL_MINUTES, home, "eating")
+            line.stay(line.t + (h.owl_arrive - line.t % MINUTES_PER_DAY), home, "idle")
+            at = home
+        went = _outing(line, tile, at, home, h, d, age, bed_limit, owl)
         if not went:
-            line.walk(wp, home, w_out, "home")
+            line.walk(at, home, tile.walk_minutes(at, home), "home")
         _home_night(line, tile, home, h, d, age, went, True)
+        if householder:
+            _outdoors(line, tile, home, h, d, age)
         kind = "keeper" if person.get("role") == "keeper" else "worker"
     return {"person": pid, "day": day, "kind": kind, "stops": _norm(line.items)}
 
 
-def _idle_day(tile: TileMap, home: int, h: _Habits, d: _DayRoll, age: str) -> _Line:
-    """No work: up, a market errand (a child to the well), maybe an evening place, to bed at their hour."""
-    wake = (h.bedtime + h.sleep) % MINUTES_PER_DAY
+def _street_trade(trade: str) -> bool:
+    """A trade worked in the streets, not in a shop of its own (a carter, a pie seller, the watch)."""
+    words = trade.lower().replace("-", " ").replace("'s", "").split()
+    return bool(words) and words[-1] in STREET_TRADE_WORDS
+
+
+def _owl_fits(tile: TileMap, home: int, h: _Habits, age: str, work: tuple[int, int] | None) -> bool:
+    """A regular (h.owl) whose evening place is a drinking place, whose work ends in time to be in before
+    midnight and whose next start leaves NIGHT_OWL_MIN_SLEEP after they leave. Personal, never daily."""
+    if not h.owl or age == "child":
+        return False
+    if h.place is False:
+        h.place = _evening_place(tile, home, h, age)
+    place = h.place
+    if place is None or tile.kind.get(place, "") not in DRINK_KINDS:
+        return False
+    o, c = tile.hours(place)
+    leave = h.owl_leave
+    if o >= 0 and c >= 0 and o != c:
+        if not venues.is_open(o, c, h.owl_arrive) or not venues.is_open(o, c, MINUTES_PER_DAY - 1):
+            return False
+        if c < o:
+            leave = min(leave, c)
+    if work is None:
+        return True
+    # ``work``: (the earliest a day's line starts, the latest its work ends), in the minutes of the
+    # shift's own day (the end past 1440 when the shift crosses midnight: never a regular).
+    next_start, work_end = work
+    if not (OUTING_EARLIEST <= work_end <= NIGHT_OWL_LAST_WORK_END):
+        return False
+    start_clock = next_start % MINUTES_PER_DAY
+    home_clock = leave + tile.walk_minutes(place, home)
+    return start_clock < 18 * 60 and start_clock - home_clock >= NIGHT_OWL_MIN_SLEEP + PREP_MIN
+
+
+def _round(line: _Line, tile: TileMap, home: int, until: int, person: dict[str, Any], seed: int,
+           day: int | None) -> None:
+    """A street trade's working hours: from home to a seeded run of street points near it, and home by ``until``."""
+    r = random.Random(seed_from(seed, _TAG_ROUND, str(person["id"]), "every" if day is None else int(day)))
+    points = tile.round_points(home)
+    words = str(person.get("trade") or "").lower().replace("-", " ").replace("'s", "").split()
+    last = words[-1] if words else ""
+    doing = "selling" if last in STREET_SELL_WORDS else "on watch" if last in STREET_WATCH_WORDS else "working"
+    at = home
+    tries = 0
+    while points and tries < 64:
+        tries += 1
+        p = points[int(r.random() * len(points))]
+        stay = _ri(r, *ROUND_STOP)
+        if p == at:
+            continue
+        w, back = tile.walk_minutes(at, p), tile.walk_minutes(p, home)
+        room = until - back - line.t - w
+        if room < OUTDOOR_MIN:
+            break
+        line.walk(at, p, w, "work")
+        line.out(line.t + min(stay, room), p, doing)
+        at = p
+    if at != home:
+        line.walk(at, home, tile.walk_minutes(at, home), "home")
+    line.stay(until, home, "idle")
+
+
+def _outdoors(line: _Line, tile: TileMap, home: int, h: _Habits, d: _DayRoll, age: str) -> None:
+    """A householder's daylight hours at home, part spent outdoors: spells of h.out_share of every
+    h.out_period minutes on the doorstep or in the street before the house, one in WELL_EVERY at a
+    near well. Rewrites the line's items in place; the times of every other stop are kept."""
+    period = h.out_period
+    on = int(period * h.out_share)
+    if on < OUTDOOR_MIN or home not in tile.front:
+        return
+    phase = h.out_phase + d.out_shift
+    words = OUTDOOR_DOING.get(age) or OUTDOOR_DOING["adult"]
+    well, w = None, 0
+    if tile.wells:
+        near = tile.nearest(home, "well", tile.wells, 1)
+        fa, fb = tile.front.get(home), tile.front.get(near[0]) if near else None
+        # The road is never shorter than the straight-line grid distance: a far well needs no road search.
+        if fa is not None and fb is not None and (abs(fa % tile.side - fb % tile.side) + abs(
+                fa // tile.side - fb // tile.side)) * tile.tile_minutes <= WELL_WALK_MAX:
+            w = tile.walk_minutes(home, near[0])
+            if w <= WELL_WALK_MAX:
+                well = near[0]
+    out: list[list[Any]] = []
+    for item in line.items:
+        start, end, at, plot, doing = item[0], item[1], item[2], item[3], item[4]
+        if at != "plot" or plot != home or doing != "idle":
+            out.append(item)
+            continue
+        t = start
+        day0 = (start // MINUTES_PER_DAY) * MINUTES_PER_DAY
+        pieces: list[list[Any]] = []
+        while day0 < end:
+            lo, hi = max(start, day0 + DAYLIGHT[0]), min(end, day0 + DAYLIGHT[1])
+            k = (lo + phase) // period
+            while lo < hi:
+                a = max(lo, k * period - phase)
+                b = min(hi, k * period - phase + on)
+                k += 1
+                if b - a < OUTDOOR_MIN:
+                    if k * period - phase >= hi:
+                        break
+                    continue
+                if a > t:
+                    pieces.append([t, a, "plot", home, "idle", None, None])
+                if well is not None and (k + h.well_pick) % WELL_EVERY == 0 and b - a - 2 * w >= OUTDOOR_MIN:
+                    if w > 0:
+                        pieces.append([a, a + w, "street", home, "walking", well, "errand"])
+                    pieces.append([a + w, b - w, "plot", well, WELL_DOING.get(age, WELL_DOING["default"]), None, None])
+                    if w > 0:
+                        pieces.append([b - w, b, "street", well, "walking", home, "home"])
+                else:
+                    pieces.append([a, b, "out", home, words[(k + h.out_word) % len(words)], None, None])
+                t = b
+                if k * period - phase >= hi:
+                    break
+            day0 += MINUTES_PER_DAY
+        if t < end:
+            pieces.append([t, end, "plot", home, "idle", None, None])
+        out.extend(pieces)
+    line.items[:] = out
+
+
+def _idle_day(tile: TileMap, home: int, h: _Habits, d: _DayRoll, age: str, owl: bool = False) -> _Line:
+    """No work: up, a market errand (a child to the well), maybe an evening place, to bed at their hour.
+
+    A regular (``owl``) sleeps from their hour after midnight, so wakes later."""
+    if owl:
+        back = tile.walk_minutes(h.place, home)
+        wake = (h.owl_leave + back + h.wind + h.sleep) % MINUTES_PER_DAY
+    else:
+        wake = (h.bedtime + h.sleep) % MINUTES_PER_DAY
     line = _Line(wake)
     line.stay(wake + HOME_MEAL_MINUTES, home, "eating")
     bed = wake + (h.bedtime - wake) % MINUTES_PER_DAY
     errand_at = wake + (h.errand_at - wake) % MINUTES_PER_DAY
-    _errand(line, tile, home, h, d, age, errand_at, bed, ERRAND_CHANCE)
+    evening_at = h.owl_arrive if owl else h.evening_at
+    evening = wake + (evening_at - wake) % MINUTES_PER_DAY
+    _errand(line, tile, home, h, d, age, errand_at, evening if owl else bed, ERRAND_CHANCE)
     if age != "child":
-        evening = wake + (h.evening_at - wake) % MINUTES_PER_DAY
-        if line.t <= evening < bed:
+        if line.t <= evening and (owl or evening < bed):
             line.stay(evening, home, "idle")
-            _outing(line, tile, home, home, h, d, age, bed)
+            _outing(line, tile, home, home, h, d, age, bed, owl)
     line.stay(max(bed, line.t), home, "idle")
     line.stay(line.end, home, "sleeping")
     return line
@@ -791,9 +1169,10 @@ def _stop_at(plan: dict[str, Any], minute: int) -> dict[str, Any] | None:
 def where(person: dict[str, Any], plan: dict[str, Any], minute_of_day: int, day: int | None = None) -> dict[str, Any]:
     """Where the person is at this minute of the plan's day, and what they are doing.
 
-    {"at": "plot", "plot", "doing"} or {"at": "street", "from", "to",
-    "progress" 0..1, "heading", "doing": "walking", "for"}. The dead (died by
-    ``day``) give {"at": "none", "doing": "dead"}.
+    {"at": "plot", "plot", "doing"}, {"at": "out", "plot", "doing"} (outdoors,
+    in the street before that plot's door: a doorstep, a hawker's pitch), or
+    {"at": "street", "from", "to", "progress" 0..1, "heading", "doing":
+    "walking", "for"}. The dead (died by ``day``) give {"at": "none", "doing": "dead"}.
     """
     died = int(person.get("died_day") or 0)
     if died and (day is None or died <= int(day)):
@@ -806,6 +1185,8 @@ def where(person: dict[str, Any], plan: dict[str, Any], minute_of_day: int, day:
         return {"at": "none", "doing": "unknown"}
     if stop["at"] == "plot":
         return {"at": "plot", "plot": stop["plot"], "doing": stop["doing"], "until": stop["end"]}
+    if stop["at"] == "out":
+        return {"at": "out", "plot": stop["plot"], "doing": stop["doing"], "until": stop["end"]}
     span = max(1, stop["leg_end"] - stop["leg_start"])
     progress = max(0.0, min(1.0, (minute - stop["leg_start"]) / span))
     return {"at": "street", "from": stop["from"], "to": stop["to"], "progress": round(progress, 4),
@@ -854,7 +1235,7 @@ def clear_elsewhere(conn, person_id: str) -> None:
 
 
 class _Day:
-    __slots__ = ("people", "plans", "by_plot", "legs", "leg_starts", "skipped")
+    __slots__ = ("people", "plans", "by_plot", "legs", "leg_starts", "outs", "skipped")
 
     def __init__(self) -> None:
         self.people: dict[str, dict[str, Any]] = {}
@@ -862,6 +1243,8 @@ class _Day:
         self.by_plot: dict[int, list[tuple[int, int, str, str]]] = {}
         self.legs: list[tuple] = []
         self.leg_starts: list[int] = []
+        # Outdoors stops by the plot whose door they stand at: (start, end, pid, doing).
+        self.outs: dict[int, list[tuple[int, int, str, str]]] = {}
         self.skipped = 0
 
 
@@ -950,6 +1333,8 @@ def _tile_day(conn, city_id: str, cx: int, cy: int, day: int, world: dict[str, A
         for stop in plan["stops"]:
             if stop["at"] == "plot":
                 out.by_plot.setdefault(stop["plot"], []).append((stop["start"], stop["end"], pid, stop["doing"]))
+            elif stop["at"] == "out":
+                out.outs.setdefault(stop["plot"], []).append((stop["start"], stop["end"], pid, stop["doing"]))
             else:
                 out.legs.append((stop["start"], stop["end"], stop["leg_start"], stop["leg_end"], pid, stop["from"],
                                  stop["to"], stop["for"]))
@@ -1028,10 +1413,13 @@ def _leg_box(tile: TileMap, leg: tuple, margin: int) -> tuple[int, int, int, int
 
 def who_is_on_street(conn, city_id: str, cx: int, cy: int, from_plot_or_point: Any, abs_minute: int,
                      radius: int | None = None, *, world: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    """The living census people walking within ``radius`` road tiles (Chebyshev) of a point now.
+    """The living census people in the street within ``radius`` road tiles (Chebyshev) of a point now.
 
-    The point is a plot n (its door), an (x, y) fine tile, or a town position
-    dict (fx, fy). ``radius`` defaults to STREET_RADIUS_METRES in this cell's tiles.
+    Walking ("at": "street", with where they come from and are heading), and
+    outdoors before a door ("at": "out": a doorstep, a hawker's pitch, the
+    watch). The point is a plot n (its door), an (x, y) fine tile, or a town
+    position dict (fx, fy). ``radius`` defaults to STREET_RADIUS_METRES in this
+    cell's tiles.
     """
     day, minute = _split(abs_minute)
     tile, today = _tile_day(conn, city_id, cx, cy, day, world)
@@ -1041,8 +1429,28 @@ def who_is_on_street(conn, city_id: str, cx: int, cy: int, from_plot_or_point: A
     if centre is None:
         return []
     r = int(radius) if radius is not None else tg.metres_to_tiles(STREET_RADIUS_METRES, tile.side)
-    px, py = centre % tile.side, centre // tile.side
     away = away_ids(conn, abs_minute)
+    out = _walkers(tile, today, centre, r, minute, away) + _outdoors_near(tile, today, centre, r, minute, away)
+    out.sort(key=lambda p: p["id"])
+    return out
+
+
+def _outdoors_near(tile: TileMap, today: _Day, centre: int, r: int, minute: int, away: set[str]) -> list[dict[str, Any]]:
+    out = []
+    for dist, n in tile.doors_near(centre, r):
+        stops = today.outs.get(n)
+        if not stops:
+            continue
+        f = tile.front[n]
+        for start, end, pid, doing in stops:
+            if start <= minute < end and pid not in away:
+                out.append({**_public(today.people[pid]), "at": "out", "doing": doing, "plot": n, "until": end,
+                            "tile": f, "x": f % tile.side, "y": f // tile.side, "dist": dist})
+    return out
+
+
+def _walkers(tile: TileMap, today: _Day, centre: int, r: int, minute: int, away: set[str]) -> list[dict[str, Any]]:
+    px, py = centre % tile.side, centre // tile.side
     out = []
     hi = bisect.bisect_right(today.leg_starts, minute)
     for leg in today.legs[:hi]:
@@ -1058,10 +1466,84 @@ def who_is_on_street(conn, city_id: str, cx: int, cy: int, from_plot_or_point: A
         if max(abs(ax - px), abs(ay - py)) > r:
             continue
         progress = max(0.0, min(1.0, (minute - leg[2]) / max(1, leg[3] - leg[2])))
-        out.append({**_public(today.people[leg[4]]), "doing": "walking", "from": leg[5], "to": leg[6],
-                    "heading": leg[6], "heading_name": tile.label(leg[6]), "for": leg[7],
-                    "progress": round(progress, 4), "tile": at, "x": ax, "y": ay})
-    out.sort(key=lambda p: p["id"])
+        out.append({**_public(today.people[leg[4]]), "at": "street", "doing": "walking", "from": leg[5],
+                    "to": leg[6], "heading": leg[6], "heading_name": tile.label(leg[6]), "for": leg[7],
+                    "progress": round(progress, 4), "tile": at, "x": ax, "y": ay,
+                    "dist": max(abs(ax - px), abs(ay - py))})
+    return out
+
+
+def is_night(minute_of_day: int) -> bool:
+    m = int(minute_of_day) % MINUTES_PER_DAY
+    return m >= NIGHT[0] or m < NIGHT[1]
+
+
+def street_view(conn, city_id: str, cx: int, cy: int, point: Any, abs_minute: int, *,
+                world: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Who the player sees from a street spot now, in the order the narrator is handed them.
+
+    1. The keeper (else one of the staff) of each open venue whose door is
+       within VENUE_VIEW_METRES, working: the one at the door or the stall
+       (``"view": "venue"``, ``doing`` "working at the <kind>"; the kind, not
+       the shop's name, which the player may not have read). Everyone at an
+       open-air plot there (a well, a market hall) is standing.
+    2. People standing or working in the street within STANDING_VIEW_METRES
+       (``"view": "standing"``).
+    3. People walking past within STREET_RADIUS_METRES (``"view": "passing"``).
+    Nearest first within each. At night (NIGHT) only walkers, the watch and
+    open venues count. Everyone is a real census person, where their day puts
+    them; nobody is listed twice.
+    """
+    day, minute = _split(abs_minute)
+    tile, today = _tile_day(conn, city_id, cx, cy, day, world)
+    if today is None:
+        return []
+    centre = _point(tile, point)
+    if centre is None:
+        return []
+    away = away_ids(conn, abs_minute)
+    night = is_night(minute)
+    venue_r = tg.metres_to_tiles(VENUE_VIEW_METRES, tile.side)
+    stand_r = tg.metres_to_tiles(STANDING_VIEW_METRES, tile.side)
+    walk_r = tg.metres_to_tiles(STREET_RADIUS_METRES, tile.side)
+    venue: list[dict[str, Any]] = []
+    standing: list[dict[str, Any]] = []
+    for dist, n in tile.doors_near(centre, venue_r):
+        kind = tile.kind.get(n, "")
+        if not kind or kind not in venues.VENUE_KINDS or not tile.open_at(n, minute):
+            continue
+        open_air = kind in OPEN_AIR_KINDS
+        label = venues.kind_label(kind)
+        front: tuple | None = None
+        for start, end, pid, doing in today.by_plot.get(n, ()):
+            if not (start <= minute < end) or pid in away:
+                continue
+            person = today.people[pid]
+            works = person.get("workplace") is not None and int(person["workplace"]) == n
+            if works and doing in ("working", "eating"):
+                # The one at the door or the stall: the keeper, else the first of the staff.
+                rank = (0 if person.get("role") == "keeper" else 1, pid)
+                if front is None or rank < front[0]:
+                    front = (rank, person, end)
+            elif open_air and not night and not works:
+                standing.append({**_public(person), "at": "plot", "plot": n, "until": end, "dist": dist,
+                                 "doing": doing, "view": "standing"})
+        if front is not None:
+            venue.append({**_public(front[1]), "at": "plot", "plot": n, "until": front[2], "dist": dist,
+                          "doing": f"working at the {label}", "view": "venue"})
+    for p in _outdoors_near(tile, today, centre, stand_r, minute, away):
+        if night and p["doing"] != "on watch":
+            continue
+        standing.append({**p, "view": "standing"})
+    passing = [{**p, "view": "passing"} for p in _walkers(tile, today, centre, walk_r, minute, away)]
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for group in (venue, standing, passing):
+        group.sort(key=lambda p: (p["dist"], p["id"]))
+        for p in group:
+            if p["id"] not in seen:
+                seen.add(p["id"])
+                out.append(p)
     return out
 
 

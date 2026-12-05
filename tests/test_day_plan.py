@@ -226,10 +226,11 @@ class PlanShapeTests(unittest.TestCase):
         for person in self.people:
             before = dp.where(person, dp.plan_for(person, self.tile, _seed(), 6), 1439, 6)
             after = dp.where(person, dp.plan_for(person, self.tile, _seed(), 7), 0, 7)
-            if before["at"] == "plot":
-                self.assertEqual((after["at"], after.get("plot")), ("plot", before["plot"]), person)
+            if before["at"] in ("plot", "out"):
+                self.assertEqual((after["at"], after.get("plot")), (before["at"], before["plot"]), person)
             else:
-                self.assertEqual((after["at"], after["from"], after["to"]), ("street", before["from"], before["to"]))
+                self.assertEqual((after["at"], after.get("from"), after.get("to")),
+                                 ("street", before["from"], before["to"]), person)
 
     def test_the_day_varies_a_little_and_the_ordinary_day_does_not(self):
         from app import day_plan as dp
@@ -242,6 +243,81 @@ class PlanShapeTests(unittest.TestCase):
             self.assertEqual(dp.plan_for(person, self.tile, _seed())["stops"],
                              dp.plan_for(person, self.tile, _seed())["stops"])
         self.assertGreater(differ, 100)
+
+    def test_a_street_trade_is_on_the_street_in_work_hours(self):
+        from app import day_plan as dp, shifts
+
+        checked = 0
+        for person in self.people:
+            if person["role"] != "household" or not dp._street_trade(person["trade"] or ""):
+                continue
+            shift = shifts.shift_for(person["trade"], person["id"], _seed())
+            if not shift or not (6 * 60 <= shift[0] < shift[1] <= 21 * 60):
+                continue
+            plan = self.plans[person["id"]]
+            outside = out = 0
+            for minute in range(shift[0] + 30, shift[1] - 60, 5):
+                at = dp.where(person, plan, minute, 4)
+                outside += at["at"] in ("out", "street")
+                out += at["at"] == "out"
+                if at["at"] == "out":
+                    self.assertNotEqual(at["plot"], person["home"], plan)
+                    self.assertIn(at["doing"], ("selling", "on watch", "working"))
+            total = len(range(shift[0] + 30, shift[1] - 60, 5))
+            self.assertGreater(outside, total * 0.9, (person["trade"], plan))
+            self.assertGreater(out, total * 0.5, (person["trade"], plan))
+            night = dp.where(person, plan, 3 * 60, 4)
+            self.assertEqual((night["at"], night.get("plot")), ("plot", person["home"]), plan)
+            checked += 1
+        self.assertGreater(checked, 20)
+
+    def test_an_idle_householder_is_outdoors_for_part_of_daylight_and_home_at_night(self):
+        from app import day_plan as dp
+
+        checked = 0
+        for person in self.people:
+            plan = self.plans[person["id"]]
+            if person["role"] != "household" or plan["kind"] != "home":
+                continue
+            day = [dp.where(person, plan, m, 4) for m in range(dp.DAYLIGHT[0], dp.DAYLIGHT[1], 5)]
+            outdoors = sum(1 for at in day if at["at"] == "out" or (at["at"] == "plot" and at["plot"] != person["home"]))
+            at_home = sum(1 for at in day if at["at"] == "plot" and at["plot"] == person["home"])
+            self.assertGreater(outdoors, 0, plan)
+            self.assertGreater(at_home, 0, plan)
+            for at in day:
+                if at["at"] == "out":
+                    self.assertEqual(at["plot"], person["home"])
+                    self.assertLessEqual(len(at["doing"].split()), 3)
+            for minute in (3 * 60, 4 * 60):  # the regulars are home by 02:00 and a short walk
+                night = dp.where(person, plan, minute, 4)
+                self.assertEqual((night["at"], night.get("plot"), night["doing"]),
+                                 ("plot", person["home"], "sleeping"), plan)
+            # Nobody sits out in the dark.
+            for stop in plan["stops"]:
+                if stop["at"] == "out":
+                    self.assertGreaterEqual(stop["start"], dp.DAYLIGHT[0])
+                    self.assertLessEqual(stop["end"], dp.DAYLIGHT[1])
+            checked += 1
+        self.assertGreater(checked, 100)
+
+    def test_some_stay_late_and_regulars_stay_past_midnight(self):
+        from app import day_plan as dp
+
+        late = past_midnight = 0
+        for person in self.people:
+            plan = self.plans[person["id"]]
+            at = dp.where(person, plan, 23 * 60 + 10, 4)
+            late += at["at"] == "plot" and at["doing"] == "drinking"
+            after = dp.where(person, plan, 60, 4)
+            if after["at"] == "plot" and after["doing"] == "drinking":
+                past_midnight += 1
+                self.assertIn(self.tile.kind[after["plot"]], dp.DRINK_KINDS)
+                self.assertTrue(self.tile.open_at(after["plot"], 60))
+                # A regular every night: the same place at 01:00 the day after too.
+                again = dp.where(person, dp.plan_for(person, self.tile, _seed(), 5), 60, 5)
+                self.assertEqual((again["at"], again.get("plot")), ("plot", after["plot"]))
+        self.assertGreater(late, 50)
+        self.assertGreater(past_midnight, 10)
 
     def test_nobody_drinks_at_a_closed_venue(self):
         from app import day_plan as dp
@@ -267,7 +343,7 @@ class DeterminismTests(unittest.TestCase):
         "town = tg.generate_cell(world, city, cell, 'preindustrial', culture='common')\n"
         "tile = dp.TileMap(town)\n"
         "out = []\n"
-        "for p in cast.cast_for_cell(world, city, cell, 'preindustrial', town=town)[::7]:\n"
+        "for p in cast.cast_for_cell(world, city, cell, 'preindustrial', town=town)[::3]:\n"
         "    person = dict(p, home=p['home_n'], workplace=p['workplace_n'], born_day=0, died_day=0)\n"
         "    out.append(dp.plan_for(person, tile, 22, 11)['stops'])\n"
         "print(json.dumps(out, sort_keys=True))\n"
@@ -295,11 +371,15 @@ class DeterminismTests(unittest.TestCase):
         town = tg.generate_cell(world, city, cell, "preindustrial", culture="common")
         tile = dp.TileMap(town)
         out = []
-        for p in cast.cast_for_cell(world, city, cell, "preindustrial", town=town)[::7]:
+        for p in cast.cast_for_cell(world, city, cell, "preindustrial", town=town)[::3]:
             person = dict(p, home=p["home_n"], workplace=p["workplace_n"], born_day=0, died_day=0)
             out.append(dp.plan_for(person, tile, 22, 11)["stops"])
         here = hashlib.sha256((json.dumps(out, sort_keys=True) + "\n").encode()).hexdigest()
         self.assertEqual(here, runs[0])
+        # The street life is in what was compared: doorsteps, street rounds, the late drinkers.
+        doings = {s["doing"] for stops in out for s in stops if s["at"] == "out"}
+        self.assertTrue(doings & {"selling", "working", "on watch"}, doings)
+        self.assertTrue(doings - {"selling", "working", "on watch"}, doings)
 
 
 class ReaderTests(unittest.TestCase):
@@ -327,6 +407,111 @@ class ReaderTests(unittest.TestCase):
                     got = {p["id"] for p in dp.who_is_at(conn, "C1", small["x"], small["y"], plot, abs_minute,
                                                          world=world)}
                     self.assertEqual(got, want.get(plot, set()), (minute, plot))
+
+    def test_the_street_readers_agree_with_where_for_everyone_of_a_tile(self):
+        from app import day_plan as dp
+
+        dense, _small = _cells()
+        tile, people = _tile_and_people(dense)
+        world = _CENSUS["world"]
+        day = 3
+        whole = tile.side  # a radius that covers the cell
+        kinds = set()
+        with _conn() as conn:
+            for minute in (3 * 60, 8 * 60 + 5, 12 * 60 + 30, 17 * 60 + 30, 23 * 60 + 20):
+                abs_minute = (day - 1) * 1440 + minute
+                want_street: dict[str, tuple] = {}
+                for person in people:
+                    at = dp.where(person, dp.plan_for(person, tile, _seed(), day), minute, day)
+                    kinds.add(at["at"])
+                    if at["at"] == "out":
+                        want_street[person["id"]] = ("out", at["plot"], at["doing"])
+                    elif at["at"] == "street":
+                        want_street[person["id"]] = ("street", at["from"], at["to"])
+                got = dp.who_is_on_street(conn, "C1", dense["x"], dense["y"], (tile.side // 2, tile.side // 2),
+                                          abs_minute, whole, world=world)
+                got_street = {p["id"]: (p["at"], p["plot"], p["doing"]) if p["at"] == "out"
+                              else (p["at"], p["from"], p["to"]) for p in got}
+                self.assertEqual(got_street, want_street, minute)
+                # Each one is found where where() puts them, at radius 0.
+                for pid, spot in list(want_street.items())[:60]:
+                    if spot[0] != "out":
+                        continue
+                    door = tile.front[spot[1]]
+                    near = dp.who_is_on_street(conn, "C1", dense["x"], dense["y"],
+                                               (door % tile.side, door // tile.side), abs_minute, 0, world=world)
+                    self.assertIn(pid, {p["id"] for p in near})
+        self.assertEqual(kinds, {"plot", "out", "street"})
+
+    def test_a_shop_street_at_midday_hands_its_open_shops_keepers_first(self):
+        from app import day_plan as dp
+
+        dense, _small = _cells()
+        tile, people = _tile_and_people(dense)
+        world = _CENSUS["world"]
+        keepers = {p["workplace"]: p for p in people if p["role"] == "keeper"}
+        abs_minute = 1440 + 12 * 60
+        checked = 0
+        with _conn() as conn:
+            for kind in ("tailor", "general_store", "apothecary", "smithy"):
+                for n in tile.by_kind.get(kind, [])[:3]:
+                    if n not in keepers or not tile.open_at(n, 12 * 60):
+                        continue
+                    door = tile.front[n]
+                    view = dp.street_view(conn, "C1", dense["x"], dense["y"], (door % tile.side, door // tile.side),
+                                          abs_minute, world=world)
+                    keeper = keepers[n]
+                    found = [p for p in view if p["id"] == keeper["id"]]
+                    self.assertEqual(len(found), 1, (kind, view[:3]))
+                    self.assertEqual(found[0]["view"], "venue")
+                    self.assertEqual(found[0]["doing"], f"working at the {dp.venues.kind_label(kind)}")
+                    # Shops first, then the street, then passers-by; nobody twice.
+                    ranks = [dp.VIEW_RANK[p["view"]] for p in view]
+                    self.assertEqual(ranks, sorted(ranks))
+                    self.assertEqual(len({p["id"] for p in view}), len(view))
+                    self.assertEqual(view[0]["view"], "venue")
+                    checked += 1
+        self.assertGreater(checked, 3)
+
+    def test_night_is_quiet(self):
+        from app import day_plan as dp
+
+        dense, _small = _cells()
+        tile, _people = _tile_and_people(dense)
+        world = _CENSUS["world"]
+        points = [tile.front[n] for n in sorted(tile.front)[::25]]
+        busy = {}
+        with _conn() as conn:
+            for minute in (12 * 60, 23 * 60, 3 * 60):
+                total = 0
+                for door in points:
+                    view = dp.street_view(conn, "C1", dense["x"], dense["y"], (door % tile.side, door // tile.side),
+                                          1440 + minute, world=world)
+                    total += len(view)
+                    if dp.is_night(minute):
+                        for p in view:
+                            self.assertTrue(p["view"] in ("venue", "passing") or p["doing"] == "on watch", p)
+                            if p["view"] == "venue":
+                                self.assertTrue(tile.open_at(p["plot"], minute))
+                busy[minute] = total
+        self.assertGreater(busy[12 * 60], 3 * busy[3 * 60], busy)
+        self.assertGreater(busy[12 * 60], busy[23 * 60], busy)
+
+    def test_taverns_still_have_customers_late(self):
+        from app import day_plan as dp
+
+        dense, _small = _cells()
+        world = _CENSUS["world"]
+        tile, _people = _tile_and_people(dense)
+        taverns = tile.by_kind.get("tavern", []) + tile.by_kind.get("inn", [])
+        with _conn() as conn:
+            counts = {}
+            for minute in (23 * 60, 24 * 60 + 30):
+                counts[minute] = sum(
+                    1 for n in taverns for p in dp.who_is_at(conn, "C1", dense["x"], dense["y"], n, 1440 + minute,
+                                                             world=world) if p["doing"] == "drinking")
+        self.assertGreater(counts[23 * 60], 20, counts)
+        self.assertGreater(counts[24 * 60 + 30], 5, counts)
 
     def test_the_dead_and_the_absent_never_appear(self):
         from app import census, day_plan as dp
@@ -501,6 +686,31 @@ class SpeedTests(unittest.TestCase):
         # cell is generated (this test), under 0.2 ms warm. The bound leaves room for a loaded suite.
         self.assertLess(cold, 0.9, cold)
         self.assertLess(warm, 0.01, warm)
+
+    def test_the_street_is_answered_fast(self):
+        from app import cast, day_plan as dp, town_grid as tg
+
+        dense, _small = _cells()
+        world = _CENSUS["world"]
+        tile, _people = _tile_and_people(dense)
+        door = tile.front[tile.markets[0]] if tile.markets else tile.front[sorted(tile.front)[0]]
+        point = (door % tile.side, door // tile.side)
+        cast.clear_caches()
+        tg.clear_caches()
+        dp.clear_caches()
+        with _conn() as conn:
+            t0 = time.perf_counter()
+            dp.who_is_on_street(conn, "C1", dense["x"], dense["y"], point, 3 * 1440 + 720, world=world)
+            cold = time.perf_counter() - t0
+            t0 = time.perf_counter()
+            for minute in range(50):
+                dp.who_is_on_street(conn, "C1", dense["x"], dense["y"], point, 3 * 1440 + 720 + minute, world=world)
+                dp.street_view(conn, "C1", dense["x"], dense["y"], point, 3 * 1440 + 720 + minute, world=world)
+            warm = (time.perf_counter() - t0) / 50
+        # Measured 2026-12-05 on a 3,320-person tile of a forest_march world: about 0.24 s cold with a
+        # stored cell, 0.39 s when the cell is generated (this test), under 1 ms warm for both readers.
+        self.assertLess(cold, 0.9, cold)
+        self.assertLess(warm, 0.02, warm)
 
 
 if __name__ == "__main__":

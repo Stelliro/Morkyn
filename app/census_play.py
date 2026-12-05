@@ -8,8 +8,8 @@ where that reaches a turn. Behind ``AI_RPG_CENSUS`` (app/census.py); off,
 nothing here is called.
 
   * **Seating** (``seat_turn``): at the start of a turn (and after a move) the
-    engine asks app/day_plan.py who is at the player's plot, or passing on the
-    player's street, now. Up to SEAT_MAX of them are seated: each gets an
+    engine asks app/day_plan.py who is at the player's plot, or in view from
+    the player's street (day_plan.street_view), now. Up to SEAT_MAX of them are seated: each gets an
     ``npcs`` row made by the engine from the census record (``npcs.cast_id``
     and ``cast.npc_id`` point at each other), chosen keeper and staff first,
     then people the player has met, then by seed. The rest are a count by
@@ -285,15 +285,56 @@ def _minute(conn) -> int:
 
 
 def people_at(conn, spot: dict[str, Any], minute: int | None = None) -> list[dict[str, Any]]:
-    """The living census people at the spot now: at the plot, or passing on the street (with "heading_name")."""
+    """The living census people at the spot now: at the plot, or in view from the street.
+
+    On a street (day_plan.street_view): the keepers and staff of the open shops
+    here, people standing or working in the street, then people passing (with
+    "heading_name"); each with "view". In heavy rain, storm or snow the
+    householders idling outdoors are indoors (SHELTER_WEATHER): not handed.
+    """
     from app import day_plan
 
     minute = _minute(conn) if minute is None else int(minute)
     if spot.get("plot") is not None:
-        return day_plan.who_is_at(conn, spot["city_id"], spot["cx"], spot["cy"], int(spot["plot"]), minute)
+        return _fresh_npc_ids(conn, day_plan.who_is_at(conn, spot["city_id"], spot["cx"], spot["cy"],
+                                                       int(spot["plot"]), minute))
     if spot.get("point") is not None:
-        return day_plan.who_is_on_street(conn, spot["city_id"], spot["cx"], spot["cy"], tuple(spot["point"]), minute)
+        people = day_plan.street_view(conn, spot["city_id"], spot["cx"], spot["cy"], tuple(spot["point"]), minute)
+        if _sheltering(conn):
+            people = [p for p in people if not (p.get("at") == "out" and p.get("role") == "household"
+                                                and p.get("doing") not in STREET_WORK_DOINGS)]
+        return _fresh_npc_ids(conn, people)
     return []
+
+
+def _fresh_npc_ids(conn, people: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The day plans read a tile's people once a day; who has been met since (cast.npc_id) is read now."""
+    if not people:
+        return people
+    ids = [str(p["id"]) for p in people]
+    linked: dict[str, int] = {}
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        for row in conn.execute(f"SELECT id, npc_id FROM cast WHERE id IN ({', '.join('?' for _ in chunk)})", chunk):
+            linked[str(row[0])] = int(row[1] or 0)
+    for p in people:
+        p["npc_id"] = linked.get(str(p["id"]), int(p.get("npc_id") or 0))
+    return people
+
+
+# Weather that keeps householders in (world.get_weather's kinds); the street trades still work.
+SHELTER_WEATHER = {"storm": 0.0, "rain": 0.34, "snow": 0.34}
+STREET_WORK_DOINGS = frozenset({"selling", "on watch", "working"})
+
+
+def _sheltering(conn) -> bool:
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE key = 'world_weather'").fetchone()
+        weather = json.loads(str(row[0] or "{}")) if row else {}
+        kind = str(weather.get("kind") or "").lower()
+        return kind in SHELTER_WEATHER and float(weather.get("strength") or 0.0) >= SHELTER_WEATHER[kind]
+    except Exception:
+        return False
 
 
 def passing_near(conn, spot: dict[str, Any], minute: int | None = None) -> list[dict[str, Any]]:
@@ -321,9 +362,22 @@ def _seed(conn) -> int:
 
 
 def _order(conn, people: list[dict[str, Any]], spot: dict[str, Any]) -> list[dict[str, Any]]:
-    """Keeper and staff of this plot first, then people the player has met, then by seed."""
+    """Keeper and staff of this plot first, then people the player has met, then by seed.
+
+    On a street: people the player has met who are in view, then the street
+    view's own order (open shops' keepers and staff, people standing in the
+    street, people passing; nearest first).
+    """
+    from app import day_plan
+
     seed = _seed(conn)
     plot = spot.get("plot")
+    if plot is None and spot.get("point") is not None:
+        def street_key(p: dict[str, Any]) -> tuple:
+            return (0 if int(p.get("npc_id") or 0) else 1, day_plan.VIEW_RANK.get(str(p.get("view") or ""), 4),
+                    int(p.get("dist") or 0), seed_from(seed, _TAG_SEAT, str(p["id"])))
+
+        return sorted(people, key=street_key)
 
     def key(p: dict[str, Any]) -> tuple:
         works_here = plot is not None and p.get("workplace") is not None and int(p["workplace"]) == int(plot)

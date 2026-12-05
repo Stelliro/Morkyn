@@ -229,22 +229,6 @@ def _spot() -> dict | None:
         return census_play.spot_of(conn)
 
 
-def _busiest_street_minute() -> int:
-    """The minute of day 1 (06:00-22:00) with the most people passing the player's street spot."""
-    from app import day_plan
-    from app.db import connect
-
-    pos = _position()
-    best, best_n = 8 * 60, -1
-    with connect().closing() as conn:
-        for minute in range(6 * 60, 22 * 60, 5):
-            n = len(day_plan.who_is_on_street(conn, pos["city_id"], int(pos["cx"]), int(pos["cy"]),
-                                              (int(pos["fx"]), int(pos["fy"])), minute))
-            if n > best_n:
-                best, best_n = minute, n
-    return best
-
-
 def _set_clock(minute: int, day: int = 1) -> None:
     from app import world
     from app.db import connect
@@ -284,22 +268,30 @@ class StartWithAMap(unittest.TestCase):
     def test_the_opening_seats_the_people_of_the_start_street_and_the_narrator_reads_them(self):
         from app import prompts
 
-        _set_clock(_busiest_street_minute())
+        # The default start hour: the shops are open and the street is not empty (street_view).
+        _set_clock(8 * 60)
         seen: dict = {}
         with _census_on(), _notes() as notes:
             _opening(seen)
         here = _here()
-        seated = _rows("SELECT name FROM npcs WHERE COALESCE(cast_id, '') != '' AND location_id = ?", here["id"])
-        self.assertTrue(seated, "someone passing the start street is seated for the opening")
+        seated = _rows("SELECT name FROM npcs WHERE COALESCE(cast_id, '') != '' AND location_id = ? ORDER BY id",
+                       here["id"])
+        self.assertTrue(seated, "the people of the start street are seated for the opening")
+        self.assertLessEqual(len(seated), 8)
         view = prompts._place_view(seen["context"]) or {}
         names = [p.get("name") for p in view.get("people") or []]
         for row in seated:
             self.assertIn(row["name"], names)
         people = {p["name"]: p for p in view.get("people") or []}
         first = people[seated[0]["name"]]
-        self.assertEqual(first.get("doing"), "walking")
+        # An open shop's keeper or staff first, then people in the street, then people passing.
+        self.assertTrue(str(first.get("doing") or "").startswith("working at the "), first)
         self.assertIs(first.get("name_known"), False)
-        self.assertTrue(first.get("passing"), first)
+        for row in seated:
+            p = people[row["name"]]
+            self.assertTrue(p.get("doing"), p)
+            if p.get("doing") == "walking":
+                self.assertTrue(p.get("passing"), p)
         start = [n for n in notes if n[:2] == ("census", "census_start")]
         self.assertEqual(len(start), 1, notes)
         detail = start[0][2]
@@ -308,6 +300,42 @@ class StartWithAMap(unittest.TestCase):
         self.assertEqual(detail["start"]["place"], "Thornhallow")
         self.assertGreater(detail["people"], 0)
         self.assertTrue(detail["map"])
+
+    def test_the_street_list_is_in_order_and_capped_and_the_met_come_first(self):
+        from app import census_play, day_plan
+        from app.db import connect
+
+        _set_clock(12 * 60)
+        with _census_on(), connect().closing() as conn:
+            spot = census_play.spot_of(conn)
+            minute = census_play._minute(conn)
+            ordered = census_play._order(conn, census_play.people_at(conn, spot, minute), spot)
+            self.assertGreater(len(ordered), census_play.SEAT_MAX, "a town street at noon has more than the cap in view")
+            ranks = [day_plan.VIEW_RANK[p["view"]] for p in ordered]
+            self.assertEqual(ranks, sorted(ranks))
+            self.assertEqual(ordered[0]["view"], "venue")
+            self.assertTrue(any(p["view"] == "standing" for p in ordered), ordered)
+            census_play.seat_turn(conn)
+            conn.commit()
+            state = census_play.load_state(conn)
+            seated = [r["cast_id"] for r in conn.execute(
+                "SELECT cast_id FROM npcs WHERE COALESCE(cast_id, '') != '' ORDER BY id").fetchall()]
+            self.assertEqual(seated, [p["id"] for p in ordered[:census_play.SEAT_MAX]])
+            self.assertEqual(state["others"], census_play.others_line(ordered[census_play.SEAT_MAX:]))
+            # Twenty minutes on: whoever of them is still in view comes before anyone not yet met.
+            later = census_play._order(conn, census_play.people_at(conn, spot, minute + 20), spot)
+            met = [i for i, p in enumerate(later) if int(p.get("npc_id") or 0)]
+            self.assertTrue(met, later[:10])
+            self.assertEqual(met, list(range(len(met))))
+            # Heavy rain keeps the idle householders in; the street trades still work.
+            conn.execute("INSERT INTO settings (key, value) VALUES ('world_weather', ?) ON CONFLICT(key) "
+                         "DO UPDATE SET value = excluded.value", (json.dumps({"kind": "rain", "strength": 0.8}),))
+            wet = census_play.people_at(conn, spot, minute)
+            self.assertFalse([p for p in wet if p.get("at") == "out" and p.get("role") == "household"
+                              and p["doing"] not in census_play.STREET_WORK_DOINGS])
+            dry_trades = {p["id"] for p in ordered if p["doing"] in census_play.STREET_WORK_DOINGS}
+            self.assertTrue(dry_trades)
+            self.assertEqual({p["id"] for p in wet if p["doing"] in census_play.STREET_WORK_DOINGS}, dry_trades)
 
     def test_walking_into_the_inn_lands_in_a_plotted_venue_kept_by_the_census_keeper(self):
         from app import census

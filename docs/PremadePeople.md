@@ -235,5 +235,29 @@ keeper. Now, all behind `AI_RPG_CENSUS=on` (tests/test_census_start.py):
   the turn's rewind record, and the seating state is recorded on a turn begun off any tile.
 - The harness takes `--world-preset <id>` and `--map-seed <n>` (tools/api_bridge_playtest.py).
 
-The street is often empty: a street spot seats only people walking within 40 m now (day_plan's
-STREET_RADIUS_METRES), and in the probe city that was 0 to 2 people at most hours.
+The street was often empty: a street spot seated only people walking within 40 m (day_plan's
+STREET_RADIUS_METRES), 0 to 2 people at most hours and 0 at the 08:00 start.
+
+### 7.1 Street life (2026-12-05)
+
+The crowd is still only real people, where their day puts them (app/day_plan.py, behind the same switch):
+
+- **In the plan.** A householder's daylight hours at home are partly outdoors: a personal share of each
+  period on the doorstep or before the house ("at the door", "hanging washing", children "playing", the
+  old "sitting out"), one spell in three at a well a few minutes away. A trade with no workplace plot
+  (carter, porter, runner, crier, water carrier, sellers and hawkers, sweeper, the watch) works a seeded
+  round of shop fronts near home through its hours ("selling", "working", "on watch"). A stop outdoors is
+  `"at": "out"` before a plot's door; `who_is_on_street` lists it beside the walkers.
+- **Later evenings.** A share of adults stays out past bedtime on the nights they go (home by a late hour
+  of their own, before midnight); a few regulars are at their drinking place every night until a fixed
+  hour after midnight, up to closing. The calendar has no rest day, so work nights are not told apart.
+- **What a street spot hands the narrator** (`day_plan.street_view`, `census_play.people_at`): people
+  the player has met who are in view, then the keeper (else one of the staff) of each open venue whose
+  door is within 40 m ("working at the bakery": the kind, not a name the player may not have read), then
+  people standing or working in the street within 40 m, then walkers within 40 m. Eight in detail, the
+  rest in `others_here`. At night (21:30-05:30) only walkers, the watch and open venues count; in heavy
+  rain, storm or snow the householders idling outdoors are not handed.
+- Measured on forest_march seed 4242 (people in view, day 1): the start street of Larkby (2,829 people)
+  went from 0 / 1 / 2 / 0 / 0 at 08:00 / 12:00 / 17:30 / 22:00 / 03:00 to 15 / 20 / 12 / 2 / 0; a dense
+  tile of Collmere (3,320) at its market hall from 0 / 1 / 0 / 0 / 0 to 14 / 17 / 9 / 4 / 0. Drinkers in
+  that tile's taverns and inns at 23:00 went from 0 to about 230, at 01:00 from 0 to about 60.
