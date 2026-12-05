@@ -118,6 +118,14 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   ALTER TABLE (a SQLite authorizer on the init connection; db.backup_save keeps the newest three) (TODO g13).
 - user_store._read_secrets asks is_file before reading, so a missing secrets.bin is no longer a swallowed error on
   every settings read (TODO g21).
+- Census in play, fixes from live runs 2 to 4 (2026-12-05, docs/showcase/hermes-census-runs-2026-12-05.md):
+  day_plan street life and `street_view`; name_repair by class (not-a-name words, place words, player's words,
+  `swap_bound`, settings `name_aliases`); census_play.bind_figure rungs memory / name / a-f plus v (venue staff),
+  `TRADE_FAMILIES`, scene words kept three turns (`note_scene`), figure memory in settings `census_figures`,
+  `_keepers_at_hand` / `note_story_venues`; census rows never pronoun-flipped in world._reconcile_prose_with_state
+  (notes pronoun_pin_kept, pronouns_fixed, pronouns_left); census_play._name_start_town (settings
+  `census_town_names`, laid over by tile_world.get_map, town_grid.stored_cell, day_plan._load_town);
+  tests/test_census_bind.py.
 - The census (2026-12-05): app/census.py, everyone written at world creation and daily births and deaths rolled by
   tile, behind AI_RPG_CENSUS (off by default); tests/test_census.py.
 - People made before the game, slice A (2026-12-05): app/cast.py, the seeded cast of a town cell (keepers, staff,
