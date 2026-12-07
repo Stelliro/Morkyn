@@ -501,7 +501,8 @@ belong to, with the date).
 - **Models.** Stell (2026-10-23) chose **Hermes 3 (Llama 3.1 8B, Q4_K_M)** as the model to
   move to: "lets go with llama 3.1 ... expecting less and getting more is our goal anyway".
   It is the recommended entry of the one-click catalog (app/model_catalog.py), installed on the
-  Pop!_OS machine in `~/.local/share/morkyn/data/mle-models/`. Its baseline is the 100-turn
+  Pop!_OS machine in `~/.local/share/morkyn/data/mle-models/` (moved to `~/Morkyn/LLM/` the first
+  time an installed build from 2026-12-07 on runs). Its baseline is the 100-turn
   Saltmarrow run of 2026-10-24 (docs/showcase/hermes-base100-findings-2026-10-24.md): median turn
   11.0 s, no fallbacks, 176 fault rows in 100 turns, led by money read from the model's die rather
   than the prose, people rebound between rows, creatures never filed, and jobs never filed.
