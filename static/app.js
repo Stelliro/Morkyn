@@ -24782,19 +24782,27 @@ function renderModelCatalog(data) {
   if (!models.length) return "";
   const rows = models.map((m) => {
     const p = m.progress || {};
-    const busy = p.state === "downloading" || p.state === "checking";
+    const busy = ["downloading", "checking", "waiting"].includes(p.state);
+    const pct = `${Math.round((100 * (p.bytes || 0)) / (p.total || m.size || 1))}%`;
+    const soFar = `${fmtBytes(p.bytes || m.partial || 0)} of ${fmtBytes(m.size)}`;
     let state = "";
     if (m.in_use) state = "<span class='good'>in use</span>";
     else if (m.installed) state = "<span class='good'>installed</span>";
-    else if (busy) state = `<span class='muted'>${p.state === "checking" ? "checking" : `${Math.round((100 * (p.bytes || 0)) / (p.total || m.size || 1))}%`}</span>`;
-    else if (p.state === "failed") state = `<span class='bad'>${escapeHtml(p.error || "failed")}</span>`;
+    else if (p.state === "checking") state = "<span class='muted'>checking the file…</span>";
+    else if (p.state === "downloading") state = `<span class='muted'>${pct} (${soFar})</span>`;
+    else if (p.state === "waiting") state = `<span class='warn'>Paused at ${pct}. ${escapeHtml(p.error || "The connection was cut.")} Retrying in ${Number(p.retry_in) || 1} s.</span>`;
+    else if (p.state === "cancelled") state = `<span class='muted'>Cancelled at ${soFar}. Resume carries on from there.</span>`;
+    else if (p.state === "failed") state = `<span class='bad'>${escapeHtml(p.error || "The download failed.")}</span>${m.partial ? `<br><span class='muted'>${fmtBytes(m.partial)} kept; Resume carries on.</span>` : ""}`;
     else state = `<span class='muted'>${fmtBytes(m.size)}${m.partial ? `, ${fmtBytes(m.partial)} so far` : ""}</span>`;
     let action = "";
     if (m.installed) {
       action = m.in_use ? "" : `<button type="button" class="secondaryButton" data-model-use="${escapeHtml(m.id)}">Use</button>`;
       action += ` <button type="button" class="secondaryButton" data-model-remove="${escapeHtml(m.id)}">Remove</button>`;
-    } else if (!busy) {
+    } else if (busy) {
+      action = `<button type="button" class="secondaryButton" data-model-cancel="${escapeHtml(m.id)}">Cancel</button>`;
+    } else {
       action = `<button type="button" class="secondaryButton" data-model-install="${escapeHtml(m.id)}">${m.partial ? "Resume" : "Install"}</button>`;
+      if (m.partial) action += ` <button type="button" class="secondaryButton" data-model-remove="${escapeHtml(m.id)}">Remove</button>`;
     }
     const title = `${escapeHtml(m.title)}${m.recommended ? " <span class='good'>recommended</span>" : ""}`;
     return `<tr><td><strong>${title}</strong><br><span class="muted">${escapeHtml(m.summary || "")}</span></td><td>${state}</td><td>${action}</td></tr>`;
@@ -24814,19 +24822,21 @@ async function refreshModelCatalog() {
     box.innerHTML = modelCatalogHtml;
   });
   clearTimeout(modelCatalogTimer);
-  const busy = (data.models || []).some((m) => ["downloading", "checking"].includes(m.progress?.state));
-  if (busy) modelCatalogTimer = setTimeout(() => refreshModelCatalog().catch(() => {}), 1500);
+  const busy = (data.models || []).some((m) => ["downloading", "checking", "waiting"].includes(m.progress?.state));
+  if (busy) modelCatalogTimer = setTimeout(() => refreshModelCatalog().catch(() => {}), 1000);
   return data;
 }
 
 document.addEventListener("click", (event) => {
-  const button = event.target instanceof Element ? event.target.closest("[data-model-install], [data-model-use], [data-model-remove]") : null;
+  const button = event.target instanceof Element ? event.target.closest("[data-model-install], [data-model-use], [data-model-remove], [data-model-cancel]") : null;
   if (!button) return;
   const [action, id] = button.dataset.modelInstall
     ? ["install", button.dataset.modelInstall]
     : button.dataset.modelUse
       ? ["use", button.dataset.modelUse]
-      : ["remove", button.dataset.modelRemove];
+      : button.dataset.modelCancel
+        ? ["cancel", button.dataset.modelCancel]
+        : ["remove", button.dataset.modelRemove];
   // The panel is redrawn after each action, so the message goes to the live one.
   const say = (html) => {
     document.querySelectorAll("[data-model-catalog-log]").forEach((log) => {

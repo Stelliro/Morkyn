@@ -1118,7 +1118,12 @@ def api_models_catalog():
 def api_models_action(action: str, request: CatalogModelRequest):
     from app import model_catalog
 
-    handler = {"install": model_catalog.install, "use": model_catalog.use, "remove": model_catalog.remove}.get(action)
+    handler = {
+        "install": model_catalog.install,
+        "use": model_catalog.use,
+        "remove": model_catalog.remove,
+        "cancel": model_catalog.cancel,
+    }.get(action)
     if handler is None:
         raise HTTPException(status_code=404, detail=f"unknown action {action!r}")
     result = handler(request.id)

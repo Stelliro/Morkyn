@@ -15,10 +15,16 @@ the engine to MLE with that file.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
+import http.client
+import os
 import shutil
+import socket
+import ssl
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -127,51 +133,150 @@ def status() -> dict[str, Any]:
     return {"folder": str(folder), "free": free, "models": models, "any_model": any_model}
 
 
-def _hash_existing(path: Path) -> "hashlib._Hash":
+def _hash_existing(path: Path, stop: threading.Event | None = None) -> "hashlib._Hash":
     digest = hashlib.sha256()
     with path.open("rb") as fh:
         for block in iter(lambda: fh.read(_CHUNK), b""):
+            if stop is not None and stop.is_set():
+                raise Cancelled()
             digest.update(block)
     return digest
 
 
+class Cancelled(Exception):
+    """The player pressed Cancel; the .part file stays so Resume carries on."""
+
+
+class Fatal(Exception):
+    """A failure waiting will not fix (the file is gone, access refused, no room)."""
+
+
+# Seconds to wait before each retry after a cut connection; the last step repeats
+# until the connection is back or the player cancels. Tests shorten it.
+WAIT_STEPS: tuple[float, ...] = (3, 5, 10, 20, 30)
+_CANCEL: dict[str, threading.Event] = {}
+
+
+def plain_error(exc: BaseException) -> str:
+    """One sentence a player can act on, from a download exception."""
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.code in (401, 403):
+            return "Hugging Face refused the download (access denied). The model may now need a login; try another one."
+        if exc.code == 404:
+            return "The model file is no longer on Hugging Face. Try another model, or update Mørkyn."
+        if exc.code == 429:
+            return "Hugging Face asked us to slow down (too many requests)."
+        if exc.code >= 500:
+            return f"Hugging Face is having trouble (error {exc.code})."
+        return f"Hugging Face answered with error {exc.code}."
+    if getattr(exc, "errno", None) in (errno.ENOSPC, errno.EDQUOT):
+        return "The disk is full. Free some space, then press Resume."
+    if getattr(exc, "errno", None) in (errno.EACCES, errno.EROFS):
+        return "Mørkyn may not write to the models folder (permission denied)."
+    text = str(getattr(exc, "reason", "") or exc).lower()
+    if isinstance(exc, (TimeoutError, socket.timeout)) or "timed out" in text:
+        return "The connection went quiet (timed out)."
+    if "name or service not known" in text or "getaddrinfo" in text or "temporary failure in name resolution" in text:
+        return "No internet connection (huggingface.co could not be found)."
+    if "certificate" in text:
+        return "The secure connection could not be checked (certificate problem). A clock that is wrong, or a proxy, can cause this."
+    if "eof" in text or "reset" in text or "broken pipe" in text or "closed" in text or "incomplete" in text:
+        return "The connection was cut."
+    if "refused" in text or "unreachable" in text:
+        return "Hugging Face could not be reached."
+    return f"The download stopped: {exc}"[:200]
+
+
+def _transient(exc: BaseException) -> bool:
+    """True for a failure worth waiting out: a cut or quiet connection, a busy server."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code == 429 or exc.code >= 500
+    if getattr(exc, "errno", None) in (errno.ENOSPC, errno.EACCES, errno.EROFS, errno.EDQUOT):
+        return False  # the disk, not the connection: waiting will not help
+    return isinstance(exc, (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError, ssl.SSLError, OSError))
+
+
+def _pause(model_id: str, seconds: float, why: str, have: int, total: int) -> None:
+    """Wait out a cut connection, telling the page how long; raise Cancelled if the player cancels."""
+    until = time.time() + seconds
+    stop = _CANCEL.setdefault(model_id, threading.Event())
+    while True:
+        left = until - time.time()
+        if left <= 0:
+            return
+        _set(model_id, state="waiting", bytes=have, total=total, error=why, retry_in=int(left + 0.99))
+        if stop.wait(min(1.0, left)):
+            raise Cancelled()
+
+
 def download(item: dict[str, Any], url: str | None = None) -> Path:
-    """Fetch the model into its .part file (resuming), check the SHA-256, and rename it into place."""
+    """Fetch the model into its .part file, waiting out cut connections and resuming each time.
+
+    Only whole bytes are ever appended and hashed, so the .part is always a clean
+    prefix of the file. It is flushed to disk, checked against its SHA-256 and only
+    then renamed to its .gguf name, so a cut, a crash or a bad copy never looks like
+    a model.
+    """
     model_id = item["id"]
+    total = item["size"]
     target, part = _target(item), _part(item)
+    stop = _CANCEL.setdefault(model_id, threading.Event())
     target.parent.mkdir(parents=True, exist_ok=True)
     have = part.stat().st_size if part.is_file() else 0
-    if have > item["size"]:
+    if have > total:
         part.unlink()
         have = 0
-    need = item["size"] - have
+    need = total - have
     free = shutil.disk_usage(target.parent).free
     if free < need + (256 << 20):
-        raise OSError(f"{need / 2**30:.1f} GB more is needed in {target.parent}; {free / 2**30:.1f} GB is free")
-    _set(model_id, state="checking" if have else "downloading", bytes=have, total=item["size"], error="")
-    digest = _hash_existing(part) if have else hashlib.sha256()
-    if have < item["size"]:
+        raise Fatal(f"Not enough disk space: {need / 2**30:.1f} GB more is needed in {target.parent} and {free / 2**30:.1f} GB is free.")
+    _set(model_id, state="checking" if have else "downloading", bytes=have, total=total, error="", retry_in=0)
+    digest = _hash_existing(part, stop) if have else hashlib.sha256()
+    failures = 0
+    while have < total:
+        if stop.is_set():
+            raise Cancelled()
         req = urllib.request.Request(url or url_for(item), headers={"User-Agent": "Morkyn-Models"})
         if have:
             req.add_header("Range", f"bytes={have}-")
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            if have and getattr(resp, "status", 200) != 206:
-                # The server ignored the range: start over rather than append the file again.
-                have, digest = 0, hashlib.sha256()
-                part.unlink(missing_ok=True)
-            with part.open("ab") as fh:
-                while True:
-                    chunk = resp.read(_CHUNK)
-                    if not chunk:
-                        break
-                    fh.write(chunk)
-                    digest.update(chunk)
-                    have += len(chunk)
-                    _set(model_id, state="downloading", bytes=have, total=item["size"])
-    _set(model_id, state="checking", bytes=have, total=item["size"])
-    if have != item["size"] or digest.hexdigest() != item["sha256"]:
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                if have and getattr(resp, "status", 200) != 206:
+                    # The server ignored the range: start over rather than append the file again.
+                    have, digest = 0, hashlib.sha256()
+                    part.unlink(missing_ok=True)
+                with part.open("ab") as fh:
+                    while have < total:
+                        if stop.is_set():
+                            raise Cancelled()
+                        chunk = resp.read(min(_CHUNK, total - have))
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        digest.update(chunk)
+                        have += len(chunk)
+                        failures = 0
+                        _set(model_id, state="downloading", bytes=have, total=total, error="", retry_in=0)
+            if have < total:
+                raise http.client.IncompleteRead(b"", total - have)
+        except Cancelled:
+            raise
+        except Exception as exc:
+            if not _transient(exc):
+                raise Fatal(plain_error(exc)) from exc
+            # The bytes already written are whole and hashed; carry on from the file's real end.
+            have = part.stat().st_size if part.is_file() else 0
+            if have == 0:
+                digest = hashlib.sha256()
+            wait = WAIT_STEPS[min(failures, len(WAIT_STEPS) - 1)]
+            failures += 1
+            _pause(model_id, wait, f"{plain_error(exc)} Waiting to try again; the download carries on from {have / 2**30:.2f} GB.", have, total)
+    _set(model_id, state="checking", bytes=have, total=total, error="", retry_in=0)
+    with part.open("rb+") as fh:
+        os.fsync(fh.fileno())
+    if have != total or digest.hexdigest() != item["sha256"]:
         part.unlink(missing_ok=True)
-        raise ValueError("the download did not match its checksum and was removed; try again")
+        raise Fatal("The downloaded file was damaged (its checksum did not match) and was removed. Press Install to download it again.")
     part.replace(target)
     return target
 
@@ -181,28 +286,44 @@ def install(model_id: str, *, wait: bool = False, url: str | None = None) -> dic
     item = entry(model_id)
     if item is None:
         return {"ok": False, "error": f"unknown model {model_id!r}"}
-    if (_PROGRESS.get(model_id) or {}).get("state") in {"downloading", "checking"}:
+    if (_PROGRESS.get(model_id) or {}).get("state") in {"downloading", "checking", "waiting"}:
         return {"ok": True, "already": True}
     if _target(item).is_file() and _target(item).stat().st_size == item["size"]:
         return {"ok": True, "installed": True}
+    _CANCEL[model_id] = threading.Event()
 
     def work() -> None:
         try:
             download(item, url)
-            _set(model_id, state="installed")
+            _set(model_id, state="installed", error="", retry_in=0)
             # The first model on disk becomes the one used, so a new player
             # does not also have to find the Use button.
             if [p.name for p in models_dir().glob("*.gguf")] == [item["file"]]:
                 use(model_id)
+        except Cancelled:
+            have = _part(item).stat().st_size if _part(item).is_file() else 0
+            _set(model_id, state="cancelled", bytes=have, error="", retry_in=0)
+        except Fatal as exc:
+            _set(model_id, state="failed", error=str(exc)[:300], retry_in=0)
         except Exception as exc:
-            _set(model_id, state="failed", error=f"{exc.__class__.__name__}: {exc}"[:300])
+            _set(model_id, state="failed", error=plain_error(exc), retry_in=0)
 
-    _set(model_id, state="downloading", bytes=0, total=item["size"], error="")
+    _set(model_id, state="downloading", bytes=0, total=item["size"], error="", retry_in=0)
     if wait:
         work()
         return {"ok": _PROGRESS[model_id].get("state") == "installed", **_PROGRESS[model_id]}
     threading.Thread(target=work, daemon=True, name=f"model-{model_id}").start()
     return {"ok": True, "started": True}
+
+
+def cancel(model_id: str) -> dict[str, Any]:
+    """Stop a download; what was fetched stays so Resume carries on from there."""
+    if entry(model_id) is None:
+        return {"ok": False, "error": f"unknown model {model_id!r}"}
+    event = _CANCEL.get(model_id)
+    if event is not None:
+        event.set()
+    return {"ok": True, "note": "Download cancelled. What was downloaded is kept; press Resume to carry on, or Remove to delete it."}
 
 
 def use(model_id: str) -> dict[str, Any]:
@@ -224,6 +345,13 @@ def remove(model_id: str) -> dict[str, Any]:
     item = entry(model_id)
     if item is None:
         return {"ok": False, "error": f"unknown model {model_id!r}"}
+    if (_PROGRESS.get(model_id) or {}).get("state") in {"downloading", "checking", "waiting"}:
+        # Stop the download first, so it does not write a new .part after the delete.
+        cancel(model_id)
+        for _ in range(50):
+            if (_PROGRESS.get(model_id) or {}).get("state") not in {"downloading", "checking", "waiting"}:
+                break
+            time.sleep(0.1)
     for path in (_target(item), _part(item)):
         path.unlink(missing_ok=True)
     _PROGRESS.pop(model_id, None)
