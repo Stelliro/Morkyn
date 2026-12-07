@@ -152,6 +152,12 @@ belong to, with the date).
 
 ## Design decisions
 
+- **Models sit in an `LLM` folder the player can find** (2026-12-07): "default install location for
+  models is in the root folder as LLM or somewhere else easily accessable". `LLM` beside the exe or in
+  the checkout; `~/Morkyn/LLM` for a Linux install (its home is hidden). Settings can point elsewhere
+  and browse; the download list has Open folder. Downloads wait out a cut connection, never leave a
+  broken model, say errors plainly and can be cancelled.
+
 - **Relationship changes are rolled, remembered per act, and wear with repeats** (2026-12-05). The
   kind-act numbers (+3 kind words, +6 help, +5 gift, -3 rude) "should use those as a base and roll with
   charisma, the outcome should be remembered, if the action is the same or very similar as previously

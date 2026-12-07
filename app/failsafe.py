@@ -110,7 +110,7 @@ _COPY: dict[str, dict[str, Any]] = {
         "summary": "The engine is set to a GGUF it cannot find.",
         "tips": [
             "Press Download a model: LLM settings lists models that are known to work. Hermes 3 (8B, about 5 GB) is the recommended one.",
-            "Or drop a .gguf file into data/mle-models/ and set MLE model to its name.",
+            "Or drop a .gguf file into the LLM folder (Open folder, beside the download list) and set MLE model to its name.",
             "Check the spelling and the drive letter; a moved download is the usual cause.",
         ],
     },

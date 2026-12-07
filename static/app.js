@@ -24809,7 +24809,7 @@ function renderModelCatalog(data) {
   });
   return `
     <h3 class="settingsSubhead">Download a model</h3>
-    <p class="empty">Models known to work with Mørkyn. Install downloads one into <code>${escapeHtml(data.folder || "data/mle-models")}</code> (${fmtBytes(data.free)} free); the first one you install is used straight away, and Use switches between them.</p>
+    <p class="empty">Models known to work with Mørkyn. Install downloads one into <code>${escapeHtml(data.folder || "LLM")}</code> (${fmtBytes(data.free)} free); the first one you install is used straight away, and Use switches between them. Your own .gguf files go in the same folder. <button type="button" class="secondaryButton" data-model-open-folder="1">Open folder</button></p>
     <table class="versionsTable">${rows.join("")}</table>
     <p class="empty" data-model-catalog-log></p>`;
 }
@@ -24828,9 +24828,11 @@ async function refreshModelCatalog() {
 }
 
 document.addEventListener("click", (event) => {
-  const button = event.target instanceof Element ? event.target.closest("[data-model-install], [data-model-use], [data-model-remove], [data-model-cancel]") : null;
+  const button = event.target instanceof Element ? event.target.closest("[data-model-install], [data-model-use], [data-model-remove], [data-model-cancel], [data-model-open-folder]") : null;
   if (!button) return;
-  const [action, id] = button.dataset.modelInstall
+  const [action, id] = button.dataset.modelOpenFolder
+    ? ["open-folder", ""]
+    : button.dataset.modelInstall
     ? ["install", button.dataset.modelInstall]
     : button.dataset.modelUse
       ? ["use", button.dataset.modelUse]
@@ -30971,6 +30973,14 @@ async function loadAppSettingsForm() {
     const data = await fetchLauncherPrefs();
     const prefs = data.prefs || {};
     fillAppSettingsForm(form, prefs);
+    fetch("/api/models/catalog", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((cat) => {
+        if (cat?.default_folder && form.elements.mle_models_dir) {
+          form.elements.mle_models_dir.placeholder = `${cat.default_folder} (default)`;
+        }
+      })
+      .catch(() => {});
     try {
       const keyRes = await fetch("/api/model-config");
       const cfg = keyRes.ok ? await keyRes.json() : {};

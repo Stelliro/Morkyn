@@ -23,8 +23,9 @@ class ModelsFolderSetting(unittest.TestCase):
     def test_empty_means_the_default_folder(self):
         env = launcher_prefs.prefs_to_env({**launcher_prefs.default_prefs(), "mle_models_dir": "  "})
         self.assertIsNone(env["MORKYN_MODELS_DIR"])
-        with mock.patch.dict(os.environ, {"MORKYN_MODELS_DIR": ""}):
-            self.assertEqual(mle.models_dir().parts[-2:], ("data", "mle-models"))
+        root = Path(tempfile.mkdtemp(prefix="morkyn-root-"))
+        with mock.patch.dict(os.environ, {"MORKYN_MODELS_DIR": ""}), mock.patch("app.paths.ROOT", root):
+            self.assertEqual(mle.models_dir(), root / "LLM")
 
     def test_a_chosen_folder_is_where_models_are_found_and_downloaded(self):
         folder = tempfile.mkdtemp(prefix="morkyn-models-folder-")
@@ -35,6 +36,66 @@ class ModelsFolderSetting(unittest.TestCase):
 
             self.assertEqual(mle.models_dir(), Path(folder))
             self.assertEqual(model_catalog.status()["folder"], folder)
+
+
+class DefaultLlmFolder(unittest.TestCase):
+    """Stell (2026-12-07): "default install location for models is in the root folder as LLM
+    or somewhere else easily accessable"."""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp(prefix="morkyn-home-"))
+        self.env = mock.patch.dict(os.environ, {"MORKYN_MODELS_DIR": "", "XDG_DATA_HOME": str(self.home / ".local" / "share")})
+        self.env.start()
+        self.homepatch = mock.patch("pathlib.Path.home", return_value=self.home)
+        self.homepatch.start()
+
+    def tearDown(self):
+        self.homepatch.stop()
+        self.env.stop()
+
+    def test_beside_the_game_it_is_the_llm_folder_in_the_root(self):
+        root = self.home / "Games" / "Morkyn"
+        with mock.patch("app.paths.ROOT", root):
+            self.assertEqual(mle.default_models_dir(), root / "LLM")
+
+    def test_a_linux_install_with_a_hidden_home_gets_a_visible_folder(self):
+        root = self.home / ".local" / "share" / "morkyn"
+        root.mkdir(parents=True)
+        with mock.patch("app.paths.ROOT", root):
+            self.assertEqual(mle.default_models_dir(), self.home / "Morkyn" / "LLM")
+
+    def test_models_in_the_old_folder_are_moved_once_and_still_found(self):
+        root = self.home / "game"
+        old = root / "data" / "mle-models"
+        old.mkdir(parents=True)
+        (old / "hermes.gguf").write_bytes(b"model")
+        (old / "qwen.gguf.part").write_bytes(b"half")
+        (old / "notes.txt").write_text("mine")
+        with mock.patch("app.paths.ROOT", root):
+            folder = mle.models_dir()
+            self.assertEqual(folder, root / "LLM")
+            self.assertEqual((folder / "hermes.gguf").read_bytes(), b"model")
+            self.assertEqual((folder / "qwen.gguf.part").read_bytes(), b"half")
+            self.assertFalse((old / "hermes.gguf").exists())
+            self.assertTrue((old / "notes.txt").exists())  # only models move
+            self.assertIn(str(folder), (old / "MOVED_TO_LLM_FOLDER.txt").read_text(encoding="utf-8"))
+            self.assertEqual(mle._named_model_file("hermes"), folder / "hermes.gguf")
+
+    def test_a_name_already_taken_in_the_new_folder_is_left_and_still_found(self):
+        root = self.home / "game2"
+        old = root / "data" / "mle-models"
+        old.mkdir(parents=True)
+        (old / "a.gguf").write_bytes(b"old")
+        (old / "b.gguf").write_bytes(b"b")
+        (root / "LLM").mkdir()
+        (root / "LLM" / "a.gguf").write_bytes(b"new")
+        with mock.patch("app.paths.ROOT", root):
+            mle.models_dir()
+            self.assertEqual((root / "LLM" / "a.gguf").read_bytes(), b"new")
+            self.assertEqual((old / "a.gguf").read_bytes(), b"old")
+            (root / "LLM" / "b.gguf").unlink()  # as if b had stayed behind on another drive
+            os.replace(old / "a.gguf", old / "b.gguf")
+            self.assertEqual(mle._named_model_file("b"), old / "b.gguf")
 
 
 class SettingsWindow(unittest.TestCase):

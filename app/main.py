@@ -1123,6 +1123,7 @@ def api_models_action(action: str, request: CatalogModelRequest):
         "use": model_catalog.use,
         "remove": model_catalog.remove,
         "cancel": model_catalog.cancel,
+        "open-folder": model_catalog.open_folder,
     }.get(action)
     if handler is None:
         raise HTTPException(status_code=404, detail=f"unknown action {action!r}")

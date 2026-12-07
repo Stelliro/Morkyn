@@ -490,8 +490,10 @@ def _mle_start_line(name: str) -> str:
     label = _mle_model_label(name)
     if not label:
         shown = str(name or "").strip() or "qwen3:8b"
+        from app.mle import models_dir
+
         return (
-            f"MLE has no model: no GGUF in data/mle-models matches {shown}. "
+            f"MLE has no model: no GGUF in {models_dir()} matches {shown}. "
             "Open LLM Settings and press Install on a model in the download list, or every turn falls back."
         )
     return f"MLE loads {label} in-process on the first model call."

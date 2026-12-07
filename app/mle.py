@@ -62,14 +62,80 @@ class MleEngineMissing(MleNotReady):
     """llama_cpp itself would not import or load its library: no context size can help."""
 
 
-def models_dir() -> Path:
-    """Directory of local GGUF weights: the player's Models folder setting, else data/mle-models (gitignored)."""
+def default_models_dir() -> Path:
+    """Where models go when the player has not chosen a folder: an ``LLM`` folder they can find.
+
+    Stell (2026-12-07): "default install location for models is in the root folder as
+    LLM or somewhere else easily accessable". That is ``LLM`` beside the exe (Windows),
+    in the checkout (source), and ``~/Morkyn/LLM`` for a Linux install, whose home is the
+    hidden ``~/.local/share/morkyn``.
+    """
     from app.paths import ROOT
 
+    data_home = Path(os.getenv("XDG_DATA_HOME") or (Path.home() / ".local" / "share")).expanduser()
+    try:
+        ROOT.resolve().relative_to(data_home.resolve())
+        return Path.home() / "Morkyn" / "LLM"
+    except (ValueError, OSError):
+        return ROOT / "LLM"
+
+
+def legacy_models_dir() -> Path:
+    """The folder models went to before 2026-12-07."""
+    from app.paths import ROOT
+
+    return ROOT / "data" / "mle-models"
+
+
+_MIGRATED: set[str] = set()
+
+
+def move_legacy_models(old: Path, new: Path) -> list[str]:
+    """Move models (and half-downloaded .part files) from the old folder into the new one, once.
+
+    A rename only: on the same drive it is instant and nothing is copied. A file whose
+    name is already taken in the new folder, or that sits on another drive, stays where
+    it is and is still found there (``_file_if_exists``). Returns the names moved.
+    """
+    key = f"{old}|{new}"
+    if key in _MIGRATED:
+        return []
+    _MIGRATED.add(key)
+    moved: list[str] = []
+    try:
+        if old.resolve() == new.resolve() or not old.is_dir():
+            return moved
+        files = [p for p in old.iterdir() if p.is_file() and (p.suffix.lower() == ".gguf" or p.name.lower().endswith(".gguf.part"))]
+    except OSError:
+        return moved
+    for path in files:
+        target = new / path.name
+        if target.exists():
+            continue
+        try:
+            new.mkdir(parents=True, exist_ok=True)
+            os.replace(path, target)
+            moved.append(path.name)
+        except OSError:
+            continue  # another drive or no permission: it stays and is still found
+    if moved:
+        try:
+            (old / "MOVED_TO_LLM_FOLDER.txt").write_text(
+                f"Mørkyn's models now live in {new}\nMoved: {', '.join(moved)}\n", encoding="utf-8"
+            )
+        except OSError:
+            pass
+    return moved
+
+
+def models_dir() -> Path:
+    """Directory of local GGUF weights: the player's Models folder setting, else the LLM folder."""
     chosen = str(os.getenv("MORKYN_MODELS_DIR") or "").strip()
     if chosen:
         return Path(chosen).expanduser()
-    return ROOT / "data" / "mle-models"
+    folder = default_models_dir()
+    move_legacy_models(legacy_models_dir(), folder)
+    return folder
 
 
 def piece_should_hide(
@@ -448,7 +514,11 @@ def _named_model_file(name: str) -> Path | None:
     if not bare:
         return None
     filename = bare if bare.lower().endswith(".gguf") else f"{bare}.gguf"
-    return _file_if_exists(str(models_dir() / filename))
+    found = _file_if_exists(str(models_dir() / filename))
+    if found is None and not str(os.getenv("MORKYN_MODELS_DIR") or "").strip():
+        # A model that could not be moved out of the old folder (another drive) is still found.
+        found = _file_if_exists(str(legacy_models_dir() / filename))
+    return found
 
 
 def _gguf_files(directory: Path) -> list[Path]:

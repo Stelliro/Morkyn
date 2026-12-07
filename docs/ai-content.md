@@ -113,6 +113,8 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   cannot fix, plain_error for the player's sentence; cancel() keeps the .part; fsync and SHA-256 before the rename.
 - mle.models_dir() reads MORKYN_MODELS_DIR (pref mle_models_dir, Settings "Models folder" + Browse); the Settings
   "LLM details…" button is now "LLM Configuration" beside Hard response tokens.
+- Default models folder is `<root>/LLM` (Linux install: ~/Morkyn/LLM), mle.default_models_dir; old data/mle-models
+  models are moved once (move_legacy_models) and still found by name if left; catalog "Open folder" (open_folder).
 - The Linux window also starts Chromium with --disable-gpu-compositing
   (morkyn_app.linux_chromium_flags): with Vulkan off the GPU compositor's frames came back null and the window was
   black (#167). A second native window still balloons, so Pop out still floats on Linux.

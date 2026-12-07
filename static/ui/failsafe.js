@@ -64,7 +64,7 @@
     model_missing: {
       title: "No model file at that path",
       summary: "The engine is set to a GGUF it cannot find.",
-      tips: ["Press Download a model: LLM settings lists models that are known to work. Hermes 3 (8B, about 5 GB) is the recommended one.", "Or drop a .gguf file into data/mle-models/ and set MLE model to its name.", "Check the spelling and the drive letter; a moved download is the usual cause."],
+      tips: ["Press Download a model: LLM settings lists models that are known to work. Hermes 3 (8B, about 5 GB) is the recommended one.", "Or drop a .gguf file into the LLM folder (Open folder, beside the download list) and set MLE model to its name.", "Check the spelling and the drive letter; a moved download is the usual cause."],
     },
     server_unreachable: {
       title: "The LLM server is not answering",
@@ -276,7 +276,7 @@
         code: "no_model_yet",
         stage: "runtime",
         title: "No story model is installed yet",
-        summary: `Mørkyn needs a local model to write the story. None is in ${cat.folder || "data/mle-models"} yet.`,
+        summary: `Mørkyn needs a local model to write the story. None is in ${cat.folder || "the LLM folder"} yet.`,
         tips: [
           "Press Download a model and Install one. Hermes 3 (8B, about 5 GB) is the recommended one; the first one you install is used straight away.",
           "Already have a .gguf file? Put it in that folder, or point Model Path at it in LLM settings.",

@@ -130,7 +130,35 @@ def status() -> dict[str, Any]:
         any_model = any(folder.glob("*.gguf"))
     except OSError:
         any_model = False
-    return {"folder": str(folder), "free": free, "models": models, "any_model": any_model}
+    from app.mle import default_models_dir
+
+    return {
+        "folder": str(folder),
+        "default_folder": str(default_models_dir()),
+        "free": free,
+        "models": models,
+        "any_model": any_model,
+    }
+
+
+def open_folder(_model_id: str = "") -> dict[str, Any]:
+    """Show the models folder in the system's file manager (made first if it is not there yet)."""
+    import os
+    import subprocess
+    import sys
+
+    folder = models_dir()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        if sys.platform.startswith("win"):
+            os.startfile(str(folder))  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(folder)])
+        else:
+            subprocess.Popen(["xdg-open", str(folder)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as exc:
+        return {"ok": False, "error": f"Could not open {folder}: {exc}"}
+    return {"ok": True, "note": f"Opened {folder}", "folder": str(folder)}
 
 
 def _hash_existing(path: Path, stop: threading.Event | None = None) -> "hashlib._Hash":

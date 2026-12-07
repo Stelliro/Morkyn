@@ -105,3 +105,6 @@ _worktree_patches/
 
 # Promo video work: tools, models and media stay local for now
 /video/
+
+# Local GGUF models (app/mle.py default_models_dir)
+/LLM/
