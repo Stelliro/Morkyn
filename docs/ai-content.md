@@ -107,6 +107,8 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 Newest first. One line per release; the full record is CHANGELOG.md.
 
 **Unreleased (next: 0.11.7)**
+- No model on disk: the model_missing popup and a start-up notice (failsafe.js checkForModel, catalog `any_model`)
+  offer "Download a model", which opens LLM settings at the model_catalog list; the first model installed is used.
 - The Linux window also starts Chromium with --disable-gpu-compositing
   (morkyn_app.linux_chromium_flags): with Vulkan off the GPU compositor's frames came back null and the window was
   black (#167). A second native window still balloons, so Pop out still floats on Linux.

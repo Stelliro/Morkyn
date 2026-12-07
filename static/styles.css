@@ -16040,3 +16040,6 @@ body.setup-searching .setupTabStepper {
 /* The custom coin's name shows only when "A coin of my own" is the Money pick. */
 .setup-coin-fields { display: none; }
 label:has(option[value="custom"]:checked) + .setup-coin-fields { display: contents; }
+
+/* "Download a model" lands on the model list: a thread of light around it for a moment. */
+.modelCatalogFlash { outline: 1px solid var(--warn); outline-offset: 4px; transition: outline-color 0.4s; }

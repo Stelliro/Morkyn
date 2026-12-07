@@ -306,7 +306,8 @@ def missing_model_detail(model: str = "") -> str:
         )
     return (
         f"MLE has no model loaded ({label}). "
-        f"Set mle_model or MLE_MODEL to a GGUF file path ({where})."
+        f"Download one from the list in LLM Settings (it goes into {directory}), "
+        f"or set mle_model to a GGUF file path ({where})."
     )
 
 

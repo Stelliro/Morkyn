@@ -37,6 +37,8 @@ OFFLINE_NARRATOR = {
 
 RETRY_ACTION = {"id": "retry", "label": "Retry"}
 SETTINGS_ACTION = {"id": "settings", "label": "Open LLM settings"}
+# Opens LLM settings at the one-click model list (app/model_catalog.py).
+MODELS_ACTION = {"id": "models", "label": "Download a model"}
 
 
 class FailsafeBlocked(RuntimeError):
@@ -107,8 +109,8 @@ _COPY: dict[str, dict[str, Any]] = {
         "title": "No model file at that path",
         "summary": "The engine is set to a GGUF it cannot find.",
         "tips": [
-            "Open LLM settings and point Model Path at an existing .gguf file.",
-            "Or drop the file into data/mle-models/ and set MLE model to its name.",
+            "Press Download a model: LLM settings lists models that are known to work. Hermes 3 (8B, about 5 GB) is the recommended one.",
+            "Or drop a .gguf file into data/mle-models/ and set MLE model to its name.",
             "Check the spelling and the drive letter; a moved download is the usual cause.",
         ],
     },
@@ -211,7 +213,7 @@ def classify_failure(message: Any, *, stage: str = "turn", provider: str = "") -
         "summary": copy["summary"],
         "tips": tips,
         "detail": raw[:600],
-        "actions": [RETRY_ACTION, SETTINGS_ACTION],
+        "actions": [MODELS_ACTION, RETRY_ACTION, SETTINGS_ACTION] if code == "model_missing" else [RETRY_ACTION, SETTINGS_ACTION],
         "fallback": dict(OFFLINE_NARRATOR) if stage == "turn" else None,
     }
     return problem

@@ -33,6 +33,16 @@ class ClassifyTests(unittest.TestCase):
         text = mle.missing_model_detail("qwen3:8b")
         self.assertEqual(failsafe.classify_failure(text, stage="load")["code"], "model_missing")
 
+    def test_missing_model_points_to_the_download_list(self):
+        # The message named a config key and a path, never the one-click list (2026-12-07).
+        text = mle.missing_model_detail("qwen3:8b")
+        self.assertIn("Download one from the list in LLM Settings", text)
+        problem = failsafe.classify_failure(text, stage="turn")
+        self.assertEqual(problem["actions"][0]["id"], "models")
+        self.assertIn("Download a model", problem["tips"][0])
+        other = failsafe.classify_failure("Connection refused", stage="turn")
+        self.assertNotIn("models", [a["id"] for a in other["actions"]])
+
     def test_unknown_still_has_tips_and_detail(self):
         problem = failsafe.classify_failure("weird failure 0xDEAD")
         self.assertEqual(problem["code"], "unknown")

@@ -24800,7 +24800,8 @@ function renderModelCatalog(data) {
     return `<tr><td><strong>${title}</strong><br><span class="muted">${escapeHtml(m.summary || "")}</span></td><td>${state}</td><td>${action}</td></tr>`;
   });
   return `
-    <p class="empty">Local models for MLE, downloaded into <code>${escapeHtml(data.folder || "data/mle-models")}</code> (${fmtBytes(data.free)} free). Use one and the engine switches to it.</p>
+    <h3 class="settingsSubhead">Download a model</h3>
+    <p class="empty">Models known to work with Mørkyn. Install downloads one into <code>${escapeHtml(data.folder || "data/mle-models")}</code> (${fmtBytes(data.free)} free); the first one you install is used straight away, and Use switches between them.</p>
     <table class="versionsTable">${rows.join("")}</table>
     <p class="empty" data-model-catalog-log></p>`;
 }

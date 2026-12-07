@@ -89,6 +89,28 @@ class ModelCatalogDownload(unittest.TestCase):
             model_catalog.download(bad, self.url)
         self.assertEqual(list(self.folder.iterdir()), [])
 
+    def _install(self):
+        with mock.patch.object(model_catalog, "entry", lambda _id: dict(self.item)), \
+                mock.patch.object(model_catalog, "use") as use:
+            model_catalog._PROGRESS.pop("test", None)
+            result = model_catalog.install("test", wait=True, url=self.url)
+        self.assertTrue(result["ok"], result)
+        return use
+
+    def test_the_first_model_installed_is_used_straight_away(self):
+        # "morkyn requests a model, but doesnt say where it expects it or how to download it" (2026-12-07)
+        self._install().assert_called_once_with("test")
+
+    def test_a_later_install_does_not_switch_the_model_in_use(self):
+        (self.folder / "mine.gguf").write_bytes(b"x")
+        self._install().assert_not_called()
+
+    def test_status_says_whether_any_model_is_on_disk(self):
+        with mock.patch("app.launcher_prefs.load_prefs", return_value={}):
+            self.assertFalse(model_catalog.status()["any_model"])
+            (self.folder / "mine.gguf").write_bytes(b"x")
+            self.assertTrue(model_catalog.status()["any_model"])
+
     def test_every_catalog_entry_is_complete(self):
         for item in model_catalog.CATALOG:
             self.assertTrue(item["file"].endswith(".gguf"), item["id"])

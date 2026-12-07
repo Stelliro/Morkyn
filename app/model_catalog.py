@@ -120,7 +120,11 @@ def status() -> dict[str, Any]:
             "in_use": installed and current in {item["file"], item["file"].removesuffix(".gguf"), str(target)},
             "progress": dict(_PROGRESS.get(item["id"]) or {}),
         })
-    return {"folder": str(folder), "free": free, "models": models}
+    try:
+        any_model = any(folder.glob("*.gguf"))
+    except OSError:
+        any_model = False
+    return {"folder": str(folder), "free": free, "models": models, "any_model": any_model}
 
 
 def _hash_existing(path: Path) -> "hashlib._Hash":
@@ -186,6 +190,10 @@ def install(model_id: str, *, wait: bool = False, url: str | None = None) -> dic
         try:
             download(item, url)
             _set(model_id, state="installed")
+            # The first model on disk becomes the one used, so a new player
+            # does not also have to find the Use button.
+            if [p.name for p in models_dir().glob("*.gguf")] == [item["file"]]:
+                use(model_id)
         except Exception as exc:
             _set(model_id, state="failed", error=f"{exc.__class__.__name__}: {exc}"[:300])
 

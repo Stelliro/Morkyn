@@ -64,7 +64,7 @@
     model_missing: {
       title: "No model file at that path",
       summary: "The engine is set to a GGUF it cannot find.",
-      tips: ["Open LLM settings and point Model Path at an existing .gguf file.", "Or drop the file into data/mle-models/ and set MLE model to its name.", "Check the spelling and the drive letter; a moved download is the usual cause."],
+      tips: ["Press Download a model: LLM settings lists models that are known to work. Hermes 3 (8B, about 5 GB) is the recommended one.", "Or drop a .gguf file into data/mle-models/ and set MLE model to its name.", "Check the spelling and the drive letter; a moved download is the usual cause."],
     },
     server_unreachable: {
       title: "The LLM server is not answering",
@@ -127,7 +127,11 @@
       summary: copy.summary,
       tips: copy.tips.slice(),
       detail: raw.slice(0, 600),
-      actions: [{ id: "retry", label: "Retry" }, { id: "settings", label: "Open LLM settings" }],
+      actions: [
+        ...(code === "model_missing" ? [{ id: "models", label: "Download a model" }] : []),
+        { id: "retry", label: "Retry" },
+        { id: "settings", label: "Open LLM settings" },
+      ],
       fallback: stage === "turn" ? { ...OFFLINE_NARRATOR } : null,
     };
   }
@@ -212,6 +216,7 @@
     const buttons = [];
     if (fallback) buttons.push(`<button type="button" class="primaryButton failsafePrimary" data-choice="fallback">${esc(fallback.label || "Continue anyway")}</button>`);
     const ids = new Set((p.actions || []).map((a) => a.id));
+    if (ids.has("models")) buttons.push(`<button type="button" class="${fallback ? "" : "primaryButton failsafePrimary"}" data-choice="models">Download a model</button>`);
     if (ids.has("retry") || !p.actions?.length) buttons.push(`<button type="button" data-choice="retry">Retry</button>`);
     if (ids.has("settings") || !p.actions?.length) buttons.push(`<button type="button" data-choice="settings">Open LLM settings</button>`);
     buttons.push(`<button type="button" class="failsafeQuiet" data-choice="dismiss">${fallback ? "Stop here" : "Dismiss"}</button>`);
@@ -238,8 +243,51 @@
     resolver = null;
     hide();
     if (choice === "settings") openSettings();
+    if (choice === "models") openModels();
     done?.(choice);
   }
+
+  /** LLM settings, scrolled to the one-click model list once the form is drawn. */
+  function openModels() {
+    openSettings();
+    let tries = 0;
+    const find = () => {
+      const box = document.querySelector("[data-model-catalog]");
+      if (box && box.offsetParent !== null && box.innerHTML.trim()) {
+        box.scrollIntoView({ behavior: "smooth", block: "center" });
+        box.classList.add("modelCatalogFlash");
+        setTimeout(() => box.classList.remove("modelCatalogFlash"), 2000);
+      } else if (++tries < 30) {
+        setTimeout(find, 150);
+      }
+    };
+    setTimeout(find, 200);
+  }
+
+  /** On start: with the local engine chosen and no .gguf on disk, say where to get one, once. */
+  async function checkForModel() {
+    try {
+      const [cfg, cat] = await Promise.all([
+        fetch("/api/model-config", { cache: "no-store" }).then((r) => r.json()),
+        fetch("/api/models/catalog", { cache: "no-store" }).then((r) => r.json()),
+      ]);
+      if (String(cfg?.provider || "") !== "mle" || cat?.any_model !== false) return;
+      notice({
+        code: "no_model_yet",
+        stage: "runtime",
+        title: "No story model is installed yet",
+        summary: `Mørkyn needs a local model to write the story. None is in ${cat.folder || "data/mle-models"} yet.`,
+        tips: [
+          "Press Download a model and Install one. Hermes 3 (8B, about 5 GB) is the recommended one; the first one you install is used straight away.",
+          "Already have a .gguf file? Put it in that folder, or point Model Path at it in LLM settings.",
+        ],
+        actions: [{ id: "models", label: "Download a model" }],
+      });
+    } catch (_) {
+      /* the server is still starting: the turn's own error will say it */
+    }
+  }
+  setTimeout(checkForModel, 1500);
 
   function openSettings() {
     const btn =
