@@ -4440,6 +4440,16 @@ a.mainMenuGhost:hover {
   grid-column: 1 / -1;
 }
 
+/* "LLM Configuration" sits in the free cell beside Hard response tokens, lined up with the inputs. */
+.appSettingsLlmCell {
+  display: grid;
+  gap: 4px;
+  font-size: 0.85rem;
+  align-content: start;
+}
+
+.appSettingsLlmCell[hidden] { display: none; }
+
 .appSettingsActions {
   display: flex;
   flex-wrap: wrap;

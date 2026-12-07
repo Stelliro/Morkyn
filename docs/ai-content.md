@@ -111,6 +111,8 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   offer "Download a model", which opens LLM settings at the model_catalog list; the first model installed is used.
 - model_catalog.download waits out cut connections (state "waiting", WAIT_STEPS) and resumes; Fatal for what waiting
   cannot fix, plain_error for the player's sentence; cancel() keeps the .part; fsync and SHA-256 before the rename.
+- mle.models_dir() reads MORKYN_MODELS_DIR (pref mle_models_dir, Settings "Models folder" + Browse); the Settings
+  "LLM details…" button is now "LLM Configuration" beside Hard response tokens.
 - The Linux window also starts Chromium with --disable-gpu-compositing
   (morkyn_app.linux_chromium_flags): with Vulkan off the GPU compositor's frames came back null and the window was
   black (#167). A second native window still balloons, so Pop out still floats on Linux.

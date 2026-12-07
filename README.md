@@ -68,7 +68,7 @@ The current build is **[`v0.11.1`](https://github.com/Stelliro/Morkyn/releases/t
 | **Linux** | `morkyn_0.11.1_amd64.deb`, `morkyn-0.11.1-1.x86_64.rpm`, `Morkyn-0.11.1-x86_64.AppImage` or the `.tar.gz` | install the package (Mørkyn appears in the menu and opens in a terminal; close it to quit) or run the AppImage |
 | **macOS** | `Morkyn-0.11.1-macos.zip` | unzip, open `Morkyn.app` (Gatekeeper asks to allow it the first time) |
 
-The build is about 60 MB. On first start, **Settings → Updates → Local engine** installs the model runtime for your graphics card (CUDA, Metal or CPU) as a separate pack, and **LLM details → Local models** downloads a model with one click (Hermes 3, Llama 3.1 8B Instruct or Qwen3 8B). Later versions are a picker: the game lists the releases and you choose which to run; saves and packs are shared by every version (docs/Packaging.md). The builds are not code-signed yet.
+The build is about 60 MB. On first start, **Settings → Updates → Local engine** installs the model runtime for your graphics card (CUDA, Metal or CPU) as a separate pack, and **Settings → LLM Configuration → Download a model** downloads a model with one click (Hermes 3, Llama 3.1 8B Instruct or Qwen3 8B). Later versions are a picker: the game lists the releases and you choose which to run; saves and packs are shared by every version (docs/Packaging.md). The builds are not code-signed yet.
 
 The `start.bat` / `start.sh` launcher of the `0.9.x` and `0.10.0-dev` drops still works and installs the current source build instead ([**Mørkyn 0.9.12**](https://github.com/Stelliro/Morkyn/releases/tag/v0.9.12)):
 

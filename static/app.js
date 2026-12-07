@@ -31083,6 +31083,34 @@ document.addEventListener("keydown", (event) => {
   if (modal.id === "saveBrowserModal") closeSaveBrowser({ restoreFocus: true });
   else closeAppSettings({ restoreFocus: true });
 }, true);
+// Browse for a model file or the models folder (native dialogs from app/main.py). The
+// path lands in the box; Save & apply keeps it.
+async function settingsBrowse(button, url, body, field) {
+  const form = button.closest("form");
+  const st = document.querySelector("#appSettingsStatus");
+  button.disabled = true;
+  try {
+    const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || res.statusText);
+    if (data.path && form?.elements[field]) {
+      form.elements[field].value = data.path;
+      if (st) st.textContent = "Press Save & apply to keep it.";
+    }
+  } catch (error) {
+    if (st) st.textContent = `Could not open the file browser (${error.message || error}). Type the path in the box instead.`;
+  } finally {
+    button.disabled = false;
+  }
+}
+document.querySelector("#settingsBrowseModelFile")?.addEventListener("click", (event) => {
+  settingsBrowse(event.currentTarget, "/api/select-model-file", {}, "mle_model");
+});
+document.querySelector("#settingsBrowseModelsDir")?.addEventListener("click", (event) => {
+  const form = event.currentTarget.closest("form");
+  const initial = String(form?.elements.mle_models_dir?.value || "");
+  settingsBrowse(event.currentTarget, "/api/select-folder", { kind: "models", title: "Select the models folder", initial_dir: initial }, "mle_models_dir");
+});
 document.querySelector("#settingsOpenLlm")?.addEventListener("click", () => {
   closeAppSettings();
   openModelModalFromUi().catch((error) => {

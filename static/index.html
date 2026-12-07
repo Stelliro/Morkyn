@@ -329,7 +329,17 @@
             </label>
             <label>
               <span>MLE model</span>
-              <input name="mle_model" value="qwen3:8b" maxlength="200" />
+              <div class="pathPickerRow">
+                <input name="mle_model" value="qwen3:8b" maxlength="1000" title="A file name in the Models folder, or the full path of any .gguf file." />
+                <button type="button" class="secondaryButton" id="settingsBrowseModelFile">Browse…</button>
+              </div>
+            </label>
+            <label>
+              <span>Models folder</span>
+              <div class="pathPickerRow">
+                <input name="mle_models_dir" value="" maxlength="1000" placeholder="data/mle-models (default)" title="Where models are looked for and downloaded. Leave empty for the default." />
+                <button type="button" class="secondaryButton" id="settingsBrowseModelsDir">Browse…</button>
+              </div>
             </label>
             <label>
               <span>GGUF path</span>
@@ -359,6 +369,10 @@
               <span>Hard response tokens</span>
               <input name="hard_response_tokens" type="number" min="0" step="1" value="0" title="0 = auto, sized from the model's parameter count." />
             </label>
+            <div class="appSettingsLlmCell">
+              <span aria-hidden="true">&nbsp;</span>
+              <button type="button" class="secondaryButton" id="settingsOpenLlm">LLM Configuration</button>
+            </div>
 
             <h3 class="appSettingsGroup appSettingsLlamaOnly">llama.cpp server</h3>
             <label>
@@ -423,7 +437,6 @@
             </fieldset>
             <div class="appSettingsActions">
               <button type="submit">Save &amp; apply</button>
-              <button type="button" class="secondaryButton" id="settingsOpenLlm">LLM details…</button>
               <button type="button" class="secondaryButton" id="settingsReloadUi">Reload UI</button>
               <button type="button" class="secondaryButton" id="settingsRestoreDefaults">Restore defaults</button>
             </div>

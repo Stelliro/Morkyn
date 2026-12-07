@@ -63,9 +63,12 @@ class MleEngineMissing(MleNotReady):
 
 
 def models_dir() -> Path:
-    """Directory of local GGUF weights. data/ is gitignored."""
+    """Directory of local GGUF weights: the player's Models folder setting, else data/mle-models (gitignored)."""
     from app.paths import ROOT
 
+    chosen = str(os.getenv("MORKYN_MODELS_DIR") or "").strip()
+    if chosen:
+        return Path(chosen).expanduser()
     return ROOT / "data" / "mle-models"
 
 

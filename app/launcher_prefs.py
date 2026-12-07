@@ -40,6 +40,8 @@ def default_prefs() -> dict[str, Any]:
         "app_port": 8000,
         "model_provider": "mle",  # mle | llama_cpp | openai
         "mle_model": "qwen3:8b",
+        # Where MLE looks for and downloads GGUF files; empty = data/mle-models.
+        "mle_models_dir": "",
         "gguf_model_path": "",
         "api_base_url": "https://api.x.ai/v1",
         "api_model": "grok-4.5",
@@ -176,7 +178,7 @@ def normalize_prefs(prefs: dict[str, Any]) -> dict[str, Any]:
     pack = str(out.get("engine_pack") or "auto").strip().lower()
     out["engine_pack"] = pack if pack in ENGINE_PACK_CHOICES else "auto"
     out["engine_pack_custom"] = str(out.get("engine_pack_custom") or "").strip()
-    for key in ("mle_model", "gguf_model_path", "api_base_url", "api_model", "api_preset", "ui_theme"):
+    for key in ("mle_model", "mle_models_dir", "gguf_model_path", "api_base_url", "api_model", "api_preset", "ui_theme"):
         out[key] = str(out.get(key) or "").strip()
     if not out["mle_model"]:
         out["mle_model"] = base["mle_model"]
@@ -257,6 +259,7 @@ def prefs_to_env(prefs: dict[str, Any] | None = None) -> dict[str, str | None]:
         "AI_RPG_APP_PORT": str(p["app_port"]),
         "AI_RPG_MODEL_PROVIDER": p["model_provider"],
         "MLE_MODEL": p["mle_model"],
+        "MORKYN_MODELS_DIR": p["mle_models_dir"] or None,
         "AI_RPG_LLAMA_CPP_GPU_LAYERS": str(p["llama_cpp_gpu_layers"]),
         "AI_RPG_LLAMA_CPP_FLASH_ATTN": "True" if p["llama_cpp_flash_attn"] else "False",
         "AI_RPG_LLM_LOG_MODE": p["llm_log_mode"],
