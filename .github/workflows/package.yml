@@ -27,7 +27,9 @@ jobs:
             name: windows
           - os: ubuntu-22.04
             name: linux
-          - os: macos-14
+          # macos-14 was retired by GitHub: the 0.11.7 job was cancelled with
+          # "The configuration 'macos-14-arm64-us-default' is not supported".
+          - os: macos-15
             name: macos
     runs-on: ${{ matrix.os }}
     steps:
@@ -102,7 +104,7 @@ jobs:
             acc: cuda
           - os: ubuntu-22.04
             acc: cpu
-          - os: macos-14
+          - os: macos-15
             acc: metal
           - os: macos-15-intel
             acc: cpu
