@@ -107,7 +107,9 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 Newest first. One line per release; the full record is CHANGELOG.md.
 
 **Unreleased (next: 0.11.8)**
-- Nothing yet.
+- The Vulkan engine pack is built by .github/workflows/vulkan-pack.yml (by hand; attach=true uploads) and checked
+  by packaging/check_pack.py. model_limits.gpu_memory asks the engine (engine_devices, _query_engine) when
+  nvidia-smi has no answer, so layers are split on AMD and Intel cards too.
 
 **0.11.7 (2026-12-13, work in progress)**
 - runtime_packs.auto_install_if_needed installs FALLBACK_PACK (the CPU engine) when the hardware's pack is not on

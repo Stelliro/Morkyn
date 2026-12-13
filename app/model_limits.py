@@ -307,10 +307,70 @@ def gpu_memory(refresh: bool = False) -> dict[str, int] | None:
         return dict(_gpu_cache["value"])
     if not refresh and _gpu_cache["value"] is None and _gpu_cache["at"] and now - float(_gpu_cache["at"]) < GPU_CACHE_SECONDS:
         return None
-    value = _query_nvidia_smi()
+    value = _query_nvidia_smi() or _query_engine()
     _gpu_cache["at"] = now
     _gpu_cache["value"] = value
     return dict(value) if value else None
+
+
+# ggml's device types (ggml-backend.h): a card with its own memory, and one that shares the system's.
+_ENGINE_GPU, _ENGINE_IGPU = 1, 2
+
+
+def engine_devices() -> list[dict[str, Any]]:
+    """Every device the installed llama.cpp engine can use, asked of the engine itself:
+    [{name, description, type, total_bytes, free_bytes}]. [] when no engine loads."""
+    try:
+        import ctypes
+        import importlib.util
+
+        if importlib.util.find_spec("llama_cpp") is None:
+            return []
+        from llama_cpp._ggml import libggml as lib
+
+        lib.ggml_backend_dev_count.restype = ctypes.c_size_t
+        lib.ggml_backend_dev_get.restype = ctypes.c_void_p
+        lib.ggml_backend_dev_get.argtypes = [ctypes.c_size_t]
+        lib.ggml_backend_dev_type.restype = ctypes.c_int
+        lib.ggml_backend_dev_type.argtypes = [ctypes.c_void_p]
+        lib.ggml_backend_dev_memory.restype = None
+        lib.ggml_backend_dev_memory.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t)]
+        for getter in (lib.ggml_backend_dev_name, lib.ggml_backend_dev_description):
+            getter.restype = ctypes.c_char_p
+            getter.argtypes = [ctypes.c_void_p]
+        found: list[dict[str, Any]] = []
+        for index in range(int(lib.ggml_backend_dev_count())):
+            device = lib.ggml_backend_dev_get(index)
+            if not device:
+                continue
+            free, total = ctypes.c_size_t(0), ctypes.c_size_t(0)
+            lib.ggml_backend_dev_memory(device, ctypes.byref(free), ctypes.byref(total))
+            found.append({
+                "name": (lib.ggml_backend_dev_name(device) or b"").decode("utf-8", "replace"),
+                "description": (lib.ggml_backend_dev_description(device) or b"").decode("utf-8", "replace"),
+                "type": int(lib.ggml_backend_dev_type(device)),
+                "total_bytes": int(total.value),
+                "free_bytes": int(free.value),
+            })
+        return found
+    except Exception:
+        return []
+
+
+def _query_engine() -> dict[str, int] | None:
+    """The GPU the engine would load onto, when nvidia-smi has no answer.
+
+    nvidia-smi only knows NVIDIA cards. With the Vulkan or Metal engine an AMD,
+    Intel or Apple GPU had no reading at all, so every layer was sent to a card
+    of any size and a model bigger than the card failed to load (2026-12-13).
+    A card with its own memory comes before one that shares the system's.
+    """
+    devices = [d for d in engine_devices() if d["total_bytes"] > 0]
+    for kind in (_ENGINE_GPU, _ENGINE_IGPU):
+        for device in devices:
+            if device["type"] == kind:
+                return {"total_bytes": device["total_bytes"], "free_bytes": device["free_bytes"]}
+    return None
 
 
 def _query_nvidia_smi() -> dict[str, int] | None:
