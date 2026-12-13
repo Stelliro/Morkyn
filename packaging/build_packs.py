@@ -94,6 +94,12 @@ def build(acc: str, out_dir: Path) -> Path:
         stem = entry.name.split("-")[0] if entry.name.endswith(".dist-info") else entry.name
         if stem in SHIPPED or entry.name in SHIPPED:
             shutil.rmtree(entry, ignore_errors=True) if entry.is_dir() else entry.unlink()
+    if acc in INDEX and not INDEX[acc]:
+        # A source build also installs the libraries and headers at the top of the
+        # site folder; llama_cpp loads its own copies in llama_cpp/lib. On Linux
+        # that second copy was 180 MB of the Vulkan pack (2026-12-13).
+        for extra in ("lib", "include"):
+            shutil.rmtree(site / extra, ignore_errors=True)
     meta = {
         "id": pack_id,
         "version": requirement.split("==")[-1],
