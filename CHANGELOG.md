@@ -21,7 +21,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
-> New entries go here. The next push is `0.11.7`.
+> New entries go here. The next push is `0.11.8`.
+
+## [0.11.7] - 2026-12-13
+
+> A work-in-progress build. Running your own model is easier: the game says where to get a model and offers a one-click download that survives a cut connection; models live in an `LLM` folder you can find, and the folder and file can be typed or browsed. A PC with an AMD or Intel GPU gets the CPU engine instead of none (there is no Vulkan pack yet), and a server you run yourself (KoboldCpp, LM Studio) connects without an API key. The Linux window no longer opens black. A played save is copied before an update changes it. A typed shop code goes straight in. Many fixes from the staged 8B runs. Behind `AI_RPG_CENSUS` (off): everyone in the world made by the engine at world creation, with names from large registries and a day plan.
 
 ### Added
 - [CLAUDE] The game now says where to get a model (app/failsafe.py, static/ui/failsafe.js, app/mle.py, app/launcher.py, app/model_catalog.py; Stell 2026-12-07: "morkyn requests a model, but doesnt say where it expects it or how to download it"). The one-click list (Hermes 3 8B recommended, Llama 3.1 8B, Qwen3 8B, Qwen3 30B-A3B) already existed in LLM settings, but every "no model" message named a config key or a path instead. Now: the "No model file" popup has a **Download a model** button that opens LLM settings at the list; on start, with the local engine chosen and no `.gguf` on disk, a notice says so and offers the same button; the messages name the list and the folder; the list has a "Download a model" heading; and the first model installed is used straight away (no second Use click). tests/test_model_catalog.py, tests/test_failsafe.py.

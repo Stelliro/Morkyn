@@ -106,7 +106,10 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 
 Newest first. One line per release; the full record is CHANGELOG.md.
 
-**Unreleased (next: 0.11.7)**
+**Unreleased (next: 0.11.8)**
+- Nothing yet.
+
+**0.11.7 (2026-12-13, work in progress)**
 - runtime_packs.auto_install_if_needed installs FALLBACK_PACK (the CPU engine) when the hardware's pack is not on
   the release (Vulkan has none yet). llm.api_address_is_local / api_can_connect: the API provider needs no key for
   an address on this machine or a private network (KoboldCpp, LM Studio); docs/ConnectAPIs.md has the steps.
