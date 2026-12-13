@@ -565,6 +565,11 @@ belong to, with the date).
   `.closing()` block. tests/test_db_connections_close.py keeps bare blocks out of app/.
 - **Never touch the live `data/`** from tests, probes or servers. There is no single data-dir
   setting; use `tools/playtest_setup_presets.isolated_data_env(dir)` with absolute paths.
+  **`MORKYN_HOME` alone does not isolate a build** (2026-12-13): the model settings and the saved API
+  key live in the per-user folder (`~/.config/morkyn`, app/user_store.py). A smoke test of the 0.11.7
+  build with only a throwaway `MORKYN_HOME` overwrote Stell's real model settings and sent the saved
+  key to a stand-in server on 127.0.0.1. Set `MORKYN_USER_DIR` to a throwaway folder as well, every
+  time a build or server is started by hand.
 - **Line endings are mixed.** As of 2026-10-25: docs/TODO_NEXT.md, app/skill_checks.py,
   app/turn_dsl.py, app/prompts.py, app/player_resources.py and static/styles.css are CRLF;
   README.md, CHANGELOG.md, CLAUDE.md, docs/PLAYTEST_ISSUES.md, app/world.py, app/llm.py,
