@@ -21,7 +21,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
-> New entries go here. The next push is `0.11.8`.
+> New entries go here. The next push is `0.11.9`.
+
+## [0.11.8] - 2026-12-13
+
+> A work-in-progress build. The Vulkan engine pack exists for Windows and Linux, so a PC with an AMD or Intel GPU runs the model on its card (the Windows pack has not run on a real card yet). A card that is not NVIDIA has its memory read, so a model bigger than the card is split between the card and the processor instead of failing to load.
 
 ### Added
 - [CLAUDE] The Vulkan engine pack exists (new `.github/workflows/vulkan-pack.yml`, `packaging/check_pack.py`; packaging/build_packs.py; a player's report, 2026-12-13: "just any vulkan llama version?"). It was in the engine list and Automatic picked it for every AMD or Intel GPU, but none had ever been built. The workflow, run by hand, builds llama-cpp-python 0.3.22 from source with the Vulkan SDK on Windows and ubuntu-22.04 (glibc 2.34 and up), with `GGML_NATIVE=off` so the pack is not tuned to the build machine's CPU, and without the second copy of its libraries a source build leaves at the top of `site/` (180 MB on Linux). `check_pack.py` checks a pack zip before it is published: its shape, its accelerator library, import and backend start, and with `--model` a real load and a few tokens. Both packs are on the runtime-packs release, so every build that has the engine list installs them. Checked on Linux with Hermes 3 8B: all 33 layers on an RTX 4070 Ti through Vulkan (about 25 tokens a second) and 8 layers on a Ryzen's integrated graphics. The Windows pack was built and loaded on the build machine, which has no GPU; it has not run a model. No GPL in either (MIT, BSD, Apache).
