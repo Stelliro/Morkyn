@@ -85,7 +85,9 @@ def build(acc: str, out_dir: Path) -> Path:
         cmd += ["--extra-index-url", INDEX[acc]]
     else:
         cmd += ["--no-binary", "llama-cpp-python"]
-        env["CMAKE_ARGS"] = env.get("CMAKE_ARGS") or "-DGGML_VULKAN=on"
+        # GGML_NATIVE=off: a source build otherwise tunes itself to the CPU of the
+        # machine that builds it, and the pack then crashes on a player's older one.
+        env["CMAKE_ARGS"] = env.get("CMAKE_ARGS") or "-DGGML_VULKAN=on -DGGML_NATIVE=off"
     print("+", " ".join(cmd))
     subprocess.run(cmd, check=True, env=env)
     for entry in list(site.iterdir()):

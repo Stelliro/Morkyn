@@ -1,0 +1,70 @@
+name: Vulkan pack
+
+# Builds the Vulkan llama.cpp engine pack (packaging/build_packs.py vulkan) for
+# Windows and Linux, from source with the Vulkan SDK. Run by hand. The zips are
+# kept as artifacts; "attach" also uploads them to the runtime-packs release.
+# It is its own workflow because the Package workflow's packs job rebuilds every
+# pack and would overwrite the Linux CUDA and window packs uploaded by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      attach:
+        description: "Attach the packs to the runtime-packs release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  VULKAN_VERSION: "1.4.309.0"
+
+jobs:
+  vulkan:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Vulkan SDK (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          curl -sSL --fail -o "$RUNNER_TEMP/vulkan-sdk.tar.xz" "https://sdk.lunarg.com/sdk/download/${VULKAN_VERSION}/linux/vulkansdk-linux-x86_64-${VULKAN_VERSION}.tar.xz"
+          mkdir -p "$RUNNER_TEMP/vulkan-sdk"
+          tar -xJf "$RUNNER_TEMP/vulkan-sdk.tar.xz" -C "$RUNNER_TEMP/vulkan-sdk"
+          sdk="$RUNNER_TEMP/vulkan-sdk/${VULKAN_VERSION}/x86_64"
+          echo "VULKAN_SDK=$sdk" >> "$GITHUB_ENV"
+          echo "CMAKE_PREFIX_PATH=$sdk" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$sdk/lib" >> "$GITHUB_ENV"
+          echo "$sdk/bin" >> "$GITHUB_PATH"
+      - name: Vulkan SDK (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          curl.exe -sSL --fail -o "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/VulkanSDK-$env:VULKAN_VERSION-Installer.exe"
+          Start-Process -Wait -FilePath "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" -ArgumentList "--accept-licenses", "--default-answer", "--confirm-command", "install"
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\$env:VULKAN_VERSION\Bin"
+      - name: Build the pack
+        run: python packaging/build_packs.py vulkan --out dist/packs
+      - name: Check the pack loads
+        shell: bash
+        run: |
+          python -m pip install numpy typing_extensions
+          python packaging/check_pack.py dist/packs/*.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pack-vulkan-${{ matrix.os }}
+          path: dist/packs/*.zip
+          if-no-files-found: error
+      - name: Attach to the runtime-packs release
+        if: inputs.attach
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh release upload runtime-packs dist/packs/*.zip --clobber
