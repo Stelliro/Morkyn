@@ -697,12 +697,12 @@ def cloud_templates_allowed() -> bool:
     if flag in {"0", "false", "off", "no", "fallback"}:
         return False
     try:
-        from app.llm import _normalize_provider, get_model_config, resolve_api_key
+        from app.llm import _normalize_provider, api_can_connect, get_model_config
 
         config = get_model_config()
         if _normalize_provider(str(config.get("provider") or "")) != "openai":
             return False
-        return bool(resolve_api_key(config))
+        return api_can_connect(config)
     except Exception:
         return False
 

@@ -107,6 +107,9 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 Newest first. One line per release; the full record is CHANGELOG.md.
 
 **Unreleased (next: 0.11.7)**
+- runtime_packs.auto_install_if_needed installs FALLBACK_PACK (the CPU engine) when the hardware's pack is not on
+  the release (Vulkan has none yet). llm.api_address_is_local / api_can_connect: the API provider needs no key for
+  an address on this machine or a private network (KoboldCpp, LM Studio); docs/ConnectAPIs.md has the steps.
 - No model on disk: the model_missing popup and a start-up notice (failsafe.js checkForModel, catalog `any_model`)
   offer "Download a model", which opens LLM settings at the model_catalog list; the first model installed is used.
 - model_catalog.download waits out cut connections (state "waiting", WAIT_STEPS) and resumes; Fatal for what waiting

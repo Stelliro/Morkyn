@@ -35,7 +35,23 @@ Aliases accepted for provider: `openai`, `xai`, `grok`, `spacexai`, `api`, `open
 | OpenAI | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
 | OpenRouter | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` or `AI_RPG_API_KEY` |
 | LiteLLM / custom proxy | `http://127.0.0.1:4000/v1` | `AI_RPG_API_KEY` |
+| KoboldCpp | `http://localhost:5001/v1` | none |
+| LM Studio | `http://localhost:1234/v1` | none |
 | Local agent gateway | your `/v1` URL | optional |
+
+### A server you run yourself (KoboldCpp, LM Studio)
+
+An address on this machine or the home network needs no key.
+
+1. Start the server with your model loaded. Give it a context of 16384 or more: below 12288 the full story
+   contract does not fit.
+2. In Mørkyn: **LLM Settings**, Provider = *Cloud / agent API (OpenAI-compatible)*, API preset = *Custom
+   OpenAI-compatible*.
+3. API address: `http://localhost:5001/v1` for KoboldCpp (its default port). Leave the API key empty.
+4. API model: any name; a server with one model loaded ignores it.
+5. **Test Connection**.
+
+Builds up to 0.11.6 refuse an empty key: type any word in the key box there.
 
 Mørkyn calls chat completions on the `/v1` root. The xAI preset base is already `https://api.x.ai/v1`, so the request is `POST https://api.x.ai/v1/chat/completions`. A base that does not end in `/v1` gets exactly one `/v1` inserted. Appending `/v1` again 404s.
 

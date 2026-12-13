@@ -35,6 +35,8 @@ from typing import Any
 from app.paths import ROOT
 
 PACK_RELEASE_TAG = "runtime-packs"
+# The engine every machine can run, used when the fitting pack is not on the release.
+FALLBACK_PACK = "llama-cpp-cpu"
 GITHUB_REPO = "Stelliro/Morkyn"
 
 CATALOG: list[dict[str, Any]] = [
@@ -548,4 +550,12 @@ def auto_install_if_needed() -> dict[str, Any]:
     pack_id = picked["pack"]
     if any(p["id"] == pack_id and p.get("fits") for p in installed()):
         return {"ok": True, "skipped": "installed"}
+    # The pack that fits the hardware may not be on the release (Vulkan had none,
+    # 2026-12-13: an AMD or Intel GPU got no engine at all). The CPU build runs
+    # everywhere, so it serves until the fitting one exists.
+    assets = available_assets(force=True)
+    if assets and asset_name(pack_id) not in assets and asset_name(FALLBACK_PACK) in assets:
+        if any(p["id"] == FALLBACK_PACK and p.get("fits") for p in installed()):
+            return {"ok": True, "skipped": "installed", "fallback_for": pack_id}
+        return {**install(FALLBACK_PACK, str(assets[asset_name(FALLBACK_PACK)].get("url") or "")), "fallback_for": pack_id}
     return install(pack_id)

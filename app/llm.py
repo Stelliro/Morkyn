@@ -1817,6 +1817,30 @@ def resolve_api_key(config: dict[str, Any] | None = None) -> str:
     return ""
 
 
+def api_address_is_local(base_url: str) -> bool:
+    """An address on this machine or the home network: a server the player runs
+    themselves (KoboldCpp, LM Studio, a gateway), which takes no key."""
+    import ipaddress
+
+    text = str(base_url or "").strip()
+    if not text:
+        return False
+    host = (urllib.parse.urlparse(text if "://" in text else f"http://{text}").hostname or "").lower()
+    if host == "localhost" or host.endswith((".localhost", ".local")):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_loopback or ip.is_private or ip.is_link_local
+
+
+def api_can_connect(config: dict[str, Any] | None = None) -> bool:
+    """The API provider has what it needs to call out: a key, or a local address that takes none."""
+    cfg = config or get_model_config()
+    return bool(resolve_api_key(cfg)) or api_address_is_local(str(cfg.get("api_base_url") or ""))
+
+
 # Known session_theme.adapter_hint values from setup_composer. Empty map values = use base model.
 THEME_ADAPTER_HINTS: tuple[str, ...] = (
     "isekai_rpg",
@@ -2886,7 +2910,7 @@ def test_model_connection() -> dict[str, Any]:
             base_url = str(config.get("api_base_url") or "https://api.x.ai/v1").rstrip("/")
             url = _join_openai_v1(base_url, "/models")
             api_key = resolve_api_key(config)
-            if not api_key:
+            if not api_key and not api_address_is_local(base_url):
                 return {
                     "ok": False,
                     "provider": provider,
@@ -11163,7 +11187,7 @@ def _chat_content_openai_compatible(
             raise LlmError("llama.cpp compatible server returned an empty response.")
         return content
 
-    if provider == "openai" and not api_key:
+    if provider == "openai" and not api_key and not api_address_is_local(base_url):
         raise LlmError(
             "OpenAI-compatible provider needs an API key. Set XAI_API_KEY / OPENAI_API_KEY / AI_RPG_API_KEY "
             "or paste a key in LLM Settings (stored locally)."

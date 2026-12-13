@@ -1304,7 +1304,7 @@ def post_start_model_allowed() -> bool:
     if flag in {"0", "false", "off", "no", "skip"}:
         return False
     try:
-        from app.llm import _normalize_provider, get_model_config, resolve_api_key
+        from app.llm import _normalize_provider, api_can_connect, get_model_config
 
         config = get_model_config()
         provider = _normalize_provider(str(config.get("provider") or ""))
@@ -1313,7 +1313,7 @@ def post_start_model_allowed() -> bool:
 
             return resolve_model_path(str(config.get("mle_model") or "")) is not None
         if provider == "openai":
-            return bool(resolve_api_key(config))
+            return api_can_connect(config)
         return True
     except Exception:
         return False

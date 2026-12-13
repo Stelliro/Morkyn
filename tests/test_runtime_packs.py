@@ -106,6 +106,39 @@ class APackFromAZip(unittest.TestCase):
 
         self.assertEqual(rp.auto_install_if_needed().get("skipped"), "not packaged")
 
+    def _auto_install(self, assets: dict, pack: str = "llama-cpp-vulkan") -> list:
+        """What a packaged start with no engine installs when the hardware asks for ``pack``."""
+        from app import runtime_packs as rp
+
+        asked: list = []
+        picked = {"mode": "auto", "pack": pack, "custom": "", "why": "test"}
+        with mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(rp, "choice", lambda: picked), \
+                mock.patch.object(rp, "provides", lambda module: False), \
+                mock.patch.object(rp, "installed", lambda: []), \
+                mock.patch.object(rp, "available_assets", lambda force=False: assets), \
+                mock.patch.object(rp, "install", lambda pack_id, url=None, **kw: asked.append((pack_id, url)) or {"ok": True}):
+            rp.auto_install_if_needed()
+        return asked
+
+    def test_a_fitting_pack_that_is_not_published_falls_back_to_the_cpu_engine(self):
+        # An AMD or Intel GPU asks for the Vulkan pack; the release had none
+        # (2026-12-13), so the game started with no engine at all.
+        from app import runtime_packs as rp
+
+        cpu = {rp.asset_name("llama-cpp-cpu"): {"url": "https://example.invalid/cpu.zip", "size": 1}}
+        self.assertEqual(self._auto_install(cpu), [("llama-cpp-cpu", "https://example.invalid/cpu.zip")])
+
+    def test_a_published_fitting_pack_is_the_one_installed(self):
+        from app import runtime_packs as rp
+
+        both = {rp.asset_name(p): {"url": f"https://example.invalid/{p}.zip", "size": 1}
+                for p in ("llama-cpp-cpu", "llama-cpp-vulkan")}
+        self.assertEqual(self._auto_install(both), [("llama-cpp-vulkan", None)])
+
+    def test_offline_the_fitting_pack_is_still_the_one_asked_for(self):
+        self.assertEqual(self._auto_install({}), [("llama-cpp-vulkan", None)])
+
 
 class TheSpeechAddOn(unittest.TestCase):
     """Stell, 2026-10-22: "install local speech engine" in the exe opened a second Mørkyn."""
