@@ -23,6 +23,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 > New entries go here. The next push is `0.11.9`.
 
+### Fixed
+- [CLAUDE] The Linux build no longer hides AMD and Intel cards from the Vulkan engine (packaging/morkyn.spec `SYSTEM_ONLY_LIBS`, .github/workflows/package.yml, tests/test_linux_build_system_libs.py; #169). A packaged Linux build runs with `LD_LIBRARY_PATH` on its own `_internal`, which carried the build machine's `libstdc++.so.6` (Ubuntu 22.04, GLIBCXX 3.4.30). On a newer system Mesa's Vulkan drivers need a newer one ("version `GLIBCXX_3.4.32' not found (required by libLLVM.so.20.1)"), so they failed to load and the Vulkan pack listed no AMD or Intel card; the model then ran on the processor. NVIDIA's own driver was not affected, which is why the 0.11.7 and 0.11.8 checks on an RTX card passed. The build now leaves `libstdc++` and `libgcc_s` to the system, and the build workflow fails a Linux build that carries either. Found by running the downloaded 0.11.8 build with the Vulkan pack and asking it for its devices: one (the NVIDIA card) before, two (the Ryzen's integrated graphics as well) with the two files taken out, and the same from a local build of the changed recipe. Not run: a model on the integrated graphics inside a packaged build; a build from GitHub with the change.
+
 ## [0.11.8] - 2026-12-13
 
 > A work-in-progress build. The Vulkan engine pack exists for Windows and Linux, so a PC with an AMD or Intel GPU runs the model on its card (the Windows pack has not run on a real card yet). A card that is not NVIDIA has its memory read, so a model bigger than the card is split between the card and the processor instead of failing to load.

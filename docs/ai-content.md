@@ -107,7 +107,9 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 Newest first. One line per release; the full record is CHANGELOG.md.
 
 **Unreleased (next: 0.11.9)**
-- Nothing yet.
+- packaging/morkyn.spec drops libstdc++ and libgcc_s from a Linux build (SYSTEM_ONLY_LIBS): the bundled, older
+  copy stopped Mesa's Vulkan drivers loading, so the Vulkan pack saw no AMD or Intel card. package.yml fails a
+  Linux build that carries either.
 
 **0.11.8 (2026-12-13, work in progress)**
 - The Vulkan engine pack is built by .github/workflows/vulkan-pack.yml (by hand; attach=true uploads) and checked

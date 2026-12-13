@@ -53,6 +53,15 @@ jobs:
       - name: Build (Linux/macOS)
         if: matrix.name != 'windows'
         run: bash packaging/build.sh --python python
+      - name: The Linux build carries no libstdc++ or libgcc_s of its own
+        if: matrix.name == 'linux'
+        run: |
+          # With its own (older) copy the system's Mesa Vulkan drivers fail to load and the Vulkan
+          # engine pack sees no AMD or Intel card (packaging/morkyn.spec, SYSTEM_ONLY_LIBS).
+          if ls dist/Morkyn/_internal | grep -E '^(libstdc\+\+|libgcc_s)\.so'; then
+            echo "::error::the Linux build carries its own libstdc++ or libgcc_s"
+            exit 1
+          fi
       - name: Linux packages (.deb, .rpm, AppImage, AUR PKGBUILD)
         if: matrix.name == 'linux'
         run: |

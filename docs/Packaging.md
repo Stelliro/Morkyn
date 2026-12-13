@@ -56,7 +56,9 @@ Morkyn/                     the home (app.paths.ROOT)
   zip (`pack.json` + `site/`) per accelerator, OS, architecture and Python tag, built by
   `packaging/build_packs.py` and attached to the standing `runtime-packs` release. The Vulkan
   pack has its own workflow (`vulkan-pack.yml`, run by hand: it builds from source with the
-  Vulkan SDK); `packaging/check_pack.py <zip> [--model file.gguf]` checks any pack before upload. `activate()`
+  Vulkan SDK); `packaging/check_pack.py <zip> [--model file.gguf]` checks any pack before upload. A Linux
+  build carries no `libstdc++` or `libgcc_s` of its own (`SYSTEM_ONLY_LIBS` in the spec): an older bundled
+  copy stops the system's Mesa Vulkan drivers loading, and the pack then sees no AMD or Intel card. `activate()`
   runs in every process of the app and puts the chosen engine on `sys.path`. The choice is the
   launcher pref `engine_pack`: `auto` (the pack that fits the hardware, `app/hardware.py`:
   CUDA for NVIDIA, Metal on Apple Silicon, Vulkan for AMD and Intel, else CPU; installed on

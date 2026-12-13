@@ -136,6 +136,14 @@ a = Analysis(  # noqa: F821
     excludes=["tests", "tools", "pytest", "tkinter", "matplotlib", "IPython", "notebook", *excludes_extra],
     noarchive=False,
 )
+# A Linux build runs with LD_LIBRARY_PATH on _internal, so a libstdc++ carried there is the one every
+# library loaded later gets, the system's graphics drivers included. The build machine's copy (Ubuntu
+# 22.04, GLIBCXX 3.4.30) is older than what Mesa's Vulkan drivers on a newer system need, so they failed
+# to load and the Vulkan engine pack saw no AMD or Intel card (0.11.8, found 2026-12-13). The system's own
+# copy is never older than the build machine's on anything this build runs on; libgcc_s goes with it.
+SYSTEM_ONLY_LIBS = ("libstdc++.so", "libgcc_s.so")
+if sys.platform.startswith("linux"):
+    a.binaries = [entry for entry in a.binaries if not os.path.basename(entry[0]).startswith(SYSTEM_ONLY_LIBS)]
 pyz = PYZ(a.pure)  # noqa: F821
 
 exe = EXE(  # noqa: F821
