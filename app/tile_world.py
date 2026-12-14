@@ -1703,7 +1703,8 @@ def grant_map_knowledge(
                     "label": label,
                     "kind": str(raw.get("kind") or bucket),
                     "source": str(raw.get("source") or source)[:40],
-                    "summary": str(raw.get("summary") or "")[:240],
+                    "summary": str(raw.get("summary") or "")[:240],  # who told it, when a person did (local_intel):
+                    **({"teller": str(raw.get("teller"))[:12]} if raw.get("teller") else {}),
                 }
             )
         knowledge[bucket] = existing

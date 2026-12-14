@@ -1835,18 +1835,23 @@ def apply_event_help_reputation(
     helper_npc_code: str = "",
     helped_player: bool = True,
     reason: str = "helped_player_in_event",
+    trust_delta: int = 8,
+    area_delta: int = 3,
 ) -> dict[str, Any]:
-    """Helping the player during an event, or telling them the way, can repair area rep and helper trust."""
+    """Helping the player during an event, or telling them the way, can repair area rep and helper trust.
+
+    ``trust_delta`` / ``area_delta``: the helper's trust and the area's standing (a direction bought with a bribe
+    moves them by its check, app/local_intel._count_bribed_direction)."""
     out: dict[str, Any] = {"area": None, "npc": None, "association_repair": []}
     if not helped_player:
         return out
-    if location_id:
+    if location_id and area_delta:
         # Someone else's help: the area's goodwill moves, the player's karma does not (row 183).
         out["area"] = adjust_area_reputation(
-            conn, location_id=location_id, delta=3, reason=reason, player_act=False
+            conn, location_id=location_id, delta=int(area_delta), reason=reason, player_act=False
         )
     if helper_npc_code:
-        out["npc"] = adjust_npc_trust(conn, helper_npc_code, 8, reason=reason)
+        out["npc"] = adjust_npc_trust(conn, helper_npc_code, int(trust_delta), reason=reason)
         # Soften association: small trust to other locals
         others = conn.execute(
             "SELECT code FROM npcs WHERE location_id = ? AND code != ? LIMIT 6",
@@ -16280,7 +16285,14 @@ def regenerate_last_turn(allow_fallback: bool = True) -> dict[str, Any]:
             player_input = str(target.get("content") or "").strip()
             if not player_input:
                 raise ValueError("The latest player input is empty and cannot be regenerated.")
-            payload = play_turn(player_input, allow_fallback=allow_fallback)
+            # The journal shows a bare place code by the place's name (move_offer.shown_line): the rewrite replays
+            # the code, so the move binds with no ask as it did the first time.
+            from app import move_offer as _move_offer
+
+            with connect().closing() as conn:
+                player_input = _move_offer.replay_line(conn, player_input)
+            # The line was played once already: a name in it is not checked again (app/unmet_names.py).
+            payload = play_turn(player_input, allow_fallback=allow_fallback, check_unmet_names=False)
     except FailsafeBlocked as exc:
         replay = {
             "turn": int(target.get("turn") or 0),
@@ -32455,7 +32467,12 @@ def apply_turn(
         whereabouts.file_shown_people(
             conn, turn, result.pop("_shown_with_player", None) or [], _narration_text(result), here_at_start=here_at_start
         )
-        _write_turn_summary(conn, turn, result, player_input)
+        # What the player later reads of their own line: a bare place code (the move prompt's Yes) is shown by the
+        # place's name (app/move_offer.shown_line); every reader above has had the line as typed.
+        from app import move_offer as _move_offer
+
+        shown_input = _move_offer.shown_line(conn, player_input) if input_kind == "player" else player_input
+        _write_turn_summary(conn, turn, result, shown_input)
         _write_model_usage(conn, turn, result)
         _write_verification_memory(conn, turn, result, prompt_context, used_fallback)
         _maybe_spawn_offscreen_gm_event(conn, turn)
@@ -32536,7 +32553,7 @@ def apply_turn(
         except Exception as exc:
             turn_ledger.note("name_repair", "bound_swap_crashed", error=f"{type(exc).__name__}: {exc}"[:200])
 
-        conn.execute("INSERT INTO journal (turn, kind, content) VALUES (?, ?, ?)", (turn, input_kind[:40] or "player", player_input[:2000]))
+        conn.execute("INSERT INTO journal (turn, kind, content) VALUES (?, ?, ?)", (turn, input_kind[:40] or "player", shown_input[:2000]))
         conn.execute(
             "INSERT INTO journal (turn, kind, content) VALUES (?, ?, ?)",
             (turn, "narration", narration[:3600]),
@@ -36752,6 +36769,7 @@ def play_turn(
     input_kind: str = "player",
     journal_input: str | None = None,
     allow_fallback: bool = True,
+    check_unmet_names: bool = True,
 ) -> dict[str, Any]:
     # Out-of-character text never enters the fiction (playtest #79): T9's "i
     # cant leave the city due to a game bug" was narrated in-world and walked
@@ -36781,6 +36799,18 @@ def play_turn(
             "answer": "The story has ended. Start a new game or load a save.",
             "input_kind": input_kind,
         }
+    # Naming someone the player has not met plays no turn (Stell, 2026-12-15; app/unmet_names.py): nothing is
+    # played, no time passes, the engine's own reply goes back on the out-of-character channel. Census on only.
+    if input_kind == "player" and check_unmet_names:
+        from app import census as _census_names
+
+        if _census_names.enabled():
+            from app import unmet_names
+
+            with connect().closing() as c_names:
+                refused = unmet_names.check_line(c_names, player_input)
+            if refused is not None:
+                return refused
     # A faded person the player names by the code they were shown (or their full
     # name) is back before anything reads the line: "punch Mattias Heddle @H"
     # opened a fight with no foe once H had faded (staged full run 2026-11-22).
@@ -39429,17 +39459,14 @@ def _maybe_apply_event_help_reputation(
         turn_ledger.note("reputation", "event_meeting_not_help", kind=kind, helper=helper or "",
                          why="meeting someone is not help; a told direction is")
         return None
-    # Civilian base / quests: help is plausible
-    friendly_kinds = {
-        "travel_hidden_base",
-        "quest_portal",
-        "quest_force",
-        "quest_stage",
-        "discovery",
-        "rumor_spike",
-    }
+    if kind in DISCOVERY_EVENT_KINDS and not payload.get("wary_not_evil"):
+        # A place or thing found is help only when someone had told the player of it (Stell, 2026-12-15: "on
+        # discovery, a search should be done to see if another npc had mentioned a location or such and if so, it
+        # should then be awarded"). The help is that person's; nobody on record: nothing is awarded.
+        return _discovery_help(kind, payload)
     helped = False
-    if kind in friendly_kinds or payload.get("wary_not_evil"):
+    if payload.get("wary_not_evil"):
+        # Someone wary but not hostile took part: a person acting, kept as it was.
         helped = True
     elif kind in {"travel_ambush", "travel_wild"}:
         # 30% chance a shell sided with the player (seeded)
@@ -39478,6 +39505,173 @@ def _maybe_apply_event_help_reputation(
                     "reputation",
                     f"Event help rep: helper={helper or 'none'} area={rep.get('area')}"[:900],
                 ),
+            )
+        except Exception:
+            pass
+        return rep
+
+
+# World events that are a place or thing found (a hidden camp, a discovery, a quest's place revealed, a rumour):
+# help only when someone had told the player of it (_discovery_help).
+DISCOVERY_EVENT_KINDS = frozenset({
+    "travel_hidden_base",
+    "quest_portal",
+    "quest_force",
+    "quest_stage",
+    "discovery",
+    "rumor_spike",
+})
+
+_DISCOVERY_NAME_KEYS = ("place", "place_name", "location_name", "location", "name", "target", "thing")
+_DISCOVERY_CODE_KEYS = ("location_code", "code", "target_code", "place_code")
+
+
+def _discovery_keys(conn, payload: dict[str, Any], location_id: int | None) -> dict[str, Any]:
+    """What the event found, as the records can be searched by: place ids and codes, names, the player's map cell."""
+    ids: set[int] = set()
+    codes: set[str] = set()
+    names: set[str] = set()
+    for key in _DISCOVERY_NAME_KEYS:
+        value = payload.get(key)
+        if isinstance(value, str) and len(value.strip()) >= 3 and not TURN_REFERENCE_PATTERN.fullmatch(value.strip()):
+            names.add(" ".join(value.split()))
+    for key in _DISCOVERY_CODE_KEYS:
+        value = str(payload.get(key) or "").strip().lstrip("#").strip("[]").upper()
+        if re.fullmatch(r"L\d+", value):
+            codes.add(value)
+    for key in ("location_id", "target_location_id"):
+        try:
+            if int(payload.get(key) or 0):
+                ids.add(int(payload[key]))
+        except (TypeError, ValueError):
+            pass
+    payload_places = set(ids)
+    for code in codes:
+        row = conn.execute("SELECT id, name FROM locations WHERE UPPER(code) = ?", (code,)).fetchone()
+        if row is not None:
+            payload_places.add(int(row["id"]))
+            names.add(str(row["name"] or ""))
+    for pid in ids:
+        row = conn.execute("SELECT code, name FROM locations WHERE id = ?", (pid,)).fetchone()
+        if row is not None:
+            codes.add(str(row["code"] or "").upper())
+            names.add(str(row["name"] or ""))
+    here = int(location_id or 0)
+    if here:
+        ids.add(here)
+        row = conn.execute("SELECT code, name FROM locations WHERE id = ?", (here,)).fetchone()
+        if row is not None:
+            codes.add(str(row["code"] or "").upper())
+    cell = None
+    try:
+        from app.tile_world import get_map
+
+        chart = get_map(None, conn=conn)
+        player = (chart or {}).get("player") or {}
+        if chart and player.get("x") is not None:
+            cell = (int(player["x"]), int(player["y"]))
+    except Exception:
+        chart = None
+    return {"ids": ids, "codes": {c for c in codes if c}, "names": {n for n in names if n.strip()},
+            "cell": cell, "chart": chart}
+
+
+def _discovery_named_in(text: str, name: str) -> bool:
+    return bool(name) and re.search(r"(?<![\w'])" + re.escape(name) + r"(?![\w'])", str(text or ""), re.I) is not None
+
+
+def _discovery_teller(conn, payload: dict[str, Any], location_id: int | None, kind: str = "") -> dict[str, Any] | None:
+    """The person on record who had told the player of what this event found, as {code, record}; else None.
+
+    Only records the engine holds with their source: a map mark a person's direction made (its ``teller``) naming
+    the place, or, for a find on the map (a hidden camp, a discovery), at the player's cell or one beside it; a job
+    whose giver sent the player to this place (its target place, or a step's place, name or map cell); a
+    conversation with a person whose summary names the place.
+    """
+    keys = _discovery_keys(conn, payload, location_id)
+    by_cell = kind in ("travel_hidden_base", "discovery")
+    turn = _turn_value(conn)
+
+    def alive(code: str) -> bool:
+        row = conn.execute("SELECT * FROM npcs WHERE UPPER(code) = ?", (str(code or "").upper(),)).fetchone()
+        return row is not None and not _dead_row(row)
+
+    cell = keys["cell"]
+    chart = keys["chart"] or {}
+    for note in ((chart.get("knowledge") or {}).get("notes") or []):
+        if not isinstance(note, dict) or not str(note.get("teller") or "").strip():
+            continue
+        try:
+            nx, ny = int(note.get("x")), int(note.get("y"))
+        except (TypeError, ValueError):
+            continue
+        near = by_cell and cell is not None and max(abs(nx - cell[0]), abs(ny - cell[1])) <= 1
+        named = any(str(note.get("label") or "").strip().lower() == n.lower() for n in keys["names"])
+        if (near or named) and alive(str(note["teller"])):
+            return {"code": str(note["teller"]).upper(),
+                    "record": f"map mark '{note.get('label') or ''}' at ({nx},{ny}), told by {note['teller']}"}
+    try:
+        quests = conn.execute(
+            "SELECT q.id, q.code, q.title, q.target_location_id, n.code AS giver FROM quests q "
+            "JOIN npcs n ON n.id = q.giver_npc_id WHERE COALESCE(q.created_turn, 0) <= ? ORDER BY q.id DESC",
+            (turn,)).fetchall()
+    except sqlite3.Error:
+        quests = []
+    coords = f"{cell[0]},{cell[1]}" if cell is not None else ""
+    for q in quests:
+        found = ""
+        if int(q["target_location_id"] or 0) and int(q["target_location_id"]) in keys["ids"]:
+            found = "its target place"
+        else:
+            for s in conn.execute("SELECT location_code, location_name, location_coords FROM quest_steps "
+                                  "WHERE quest_id = ?", (int(q["id"]),)).fetchall():
+                if str(s["location_code"] or "").upper() in keys["codes"] and str(s["location_code"] or "").strip():
+                    found = f"a step at {s['location_code']}"
+                elif any(str(s["location_name"] or "").strip().lower() == n.lower() for n in keys["names"]):
+                    found = f"a step at {s['location_name']}"
+                elif coords and str(s["location_coords"] or "").replace(" ", "") == coords:
+                    found = f"a step at ({coords})"
+                if found:
+                    break
+        if found and alive(str(q["giver"] or "")):
+            return {"code": str(q["giver"]).upper(),
+                    "record": f"job {q['code'] or q['id']} '{q['title']}' ({found}), given by {q['giver']}"}
+    if keys["names"]:
+        try:
+            talks = conn.execute(
+                "SELECT c.turn, c.topic, c.summary, n.code FROM conversations c JOIN npcs n ON n.id = c.npc_id "
+                "WHERE c.turn < ? ORDER BY c.id DESC LIMIT 400", (turn + 1,)).fetchall()
+        except sqlite3.Error:
+            talks = []
+        for t in talks:
+            text = f"{t['topic'] or ''} {t['summary'] or ''}"
+            name = next((n for n in keys["names"] if _discovery_named_in(text, n)), "")
+            if name and alive(str(t["code"] or "")):
+                return {"code": str(t["code"]).upper(),
+                        "record": f"conversation of turn {t['turn']} naming {name}, with {t['code']}"}
+    return None
+
+
+def _discovery_help(kind: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    """A discovery credited to the person who had told the player of it (their trust, the area's standing; karma
+    does not move), with the record that matched; nobody on record: nothing is awarded, and noted."""
+    with connect().closing() as conn:
+        prow = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+        loc_id = int(prow["current_location_id"]) if prow and prow["current_location_id"] else None
+        found = _discovery_teller(conn, payload, loc_id, kind)
+        if found is None:
+            turn_ledger.note("reputation", "discovery_not_help", kind=kind,
+                             why="nobody on record had told the player of this place or thing")
+            return None
+        rep = apply_event_help_reputation(conn, location_id=loc_id, helper_npc_code=found["code"],
+                                          helped_player=True, reason="told_of_discovery")
+        turn_ledger.note("reputation", "discovery_help_counted", kind=kind, teller=found["code"],
+                         record=found["record"][:200])
+        try:
+            conn.execute(
+                "INSERT INTO journal (turn, kind, content) VALUES (?, ?, ?)",
+                (_turn_value(conn), "reputation",
+                 f"Event help rep: helper={found['code']} area={rep.get('area')}"[:900]),
             )
         except Exception:
             pass

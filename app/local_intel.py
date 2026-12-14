@@ -551,11 +551,34 @@ def will_tell(
     return False, "refused"
 
 
-def stand_in_check(npc_id: int, day: int, question: str, trust: int) -> bool:
-    """A local d20, so the prompt and the saved reveal use the same success."""
+STAND_IN_DC = 12
+
+
+def stand_in_roll(npc_id: int, day: int, question: str, trust: int) -> tuple[int, int]:
+    """The local d20 of an ask for the way and its bonus from the person's trust: (roll, bonus)."""
     roll = mix_hash(int(day), int(npc_id), _text_salt(question), 3) % 20 + 1
     bonus = max(-2, min(6, int(trust) // 10))
-    return roll + bonus >= 12
+    return roll, bonus
+
+
+def stand_in_check(npc_id: int, day: int, question: str, trust: int) -> bool:
+    """A local d20, so the prompt and the saved reveal use the same success."""
+    roll, bonus = stand_in_roll(npc_id, day, question, trust)
+    return roll + bonus >= STAND_IN_DC
+
+
+def check_step(margin: int) -> str:
+    """The four-step outcome of a d20 check by its margin over the target (docs/TODO_NEXT.md g22's scale; the
+    bands are the skill checks' own for a d20, app/skill_checks.py: a clear success at +5 or more, a plain failure
+    down to -6, "bad, nothing" below that)."""
+    margin = int(margin)
+    if margin >= 5:
+        return "hard_success"
+    if margin >= 0:
+        return "soft_success"
+    if margin >= -6:
+        return "soft_failure"
+    return "hard_failure"
 
 
 def direction_roll(day: int, npc_id: int, question: str) -> int:
@@ -589,8 +612,14 @@ def resolve_direction(
         npc_id = _text_salt(str(npc.get("name") or "someone"))
     question_key = spec["text"]
     used_roll = direction_roll(day, npc_id, question_key) if roll is None else int(roll) % 100
+    check: dict[str, Any] | None = None
     if check_success is None:
-        check_success = stand_in_check(npc_id, day, question_key, int((npc or {}).get("trust") or 0))
+        d20, bonus = stand_in_roll(npc_id, day, question_key, int((npc or {}).get("trust") or 0))
+        margin = d20 + bonus - STAND_IN_DC
+        check_success = margin >= 0
+        # The ask's own check, kept on the hint: a direction bought with a bribe is a connection made or soured by
+        # it (Stell, 2026-12-15), counted in _count_direction_help.
+        check = {"roll": d20, "bonus": bonus, "dc": STAND_IN_DC, "margin": margin, "step": check_step(margin)}
     bribe = bool(spec["bribe"]) and int(gold) >= BRIBE_GOLD
     told, reason = will_tell(
         npc, forbidden=forbidden, roll=used_roll, check_success=bool(check_success), bribe=bribe,
@@ -645,6 +674,7 @@ def resolve_direction(
         "place": chosen,
         # Who answered: a told direction is that person's help (Stell, 2026-12-15: "directions should count").
         "teller": str((npc or {}).get("code") or "").strip(),
+        "check": check,
     }
     if not hint["told"]:
         hint["wording"] = ""
@@ -733,24 +763,31 @@ def place_marker(
     *,
     source: str = "player",
     save: bool = False,
+    teller: str = "",
 ) -> dict[str, Any]:
-    """A mark may sit on a walked or heard-about cell, never on a blank one."""
+    """A mark may sit on a walked or heard-about cell, never on a blank one.
+
+    ``teller``: the code of the person who told the player of it (a direction), kept on the mark so a later
+    discovery there can be credited to them (world._discovery_teller)."""
     if not _known(map_data, x, y):
         return {"ok": False, "error": "That grid is still blank."}
     from app.tile_world import grant_map_knowledge
 
     text = str(label or "mark").strip()[:80] or "mark"
+    note = {
+        "id": f"m{int(x)}_{int(y)}_{_text_salt(text) % 10000}",
+        "x": int(x),
+        "y": int(y),
+        "label": text,
+        "kind": "marker",
+        "source": source,
+        "summary": text,
+    }
+    if str(teller or "").strip():
+        note["teller"] = str(teller).strip().upper()
     grant_map_knowledge(
         map_data,
-        notes=[{
-            "id": f"m{int(x)}_{int(y)}_{_text_salt(text) % 10000}",
-            "x": int(x),
-            "y": int(y),
-            "label": text,
-            "kind": "marker",
-            "source": source,
-            "summary": text,
-        }],
+        notes=[note],
         source=source,
         save=save,
     )
@@ -768,6 +805,7 @@ def apply_hint_to_map(map_data: dict[str, Any], hint: dict[str, Any] | None, *, 
         str(hint.get("label") or hint.get("name") or "heard"),
         source="direction",
         save=False,
+        teller=str(hint.get("teller") or ""),
     )
     if save:
         from app.tile_world import _save_map_payload
@@ -1823,6 +1861,8 @@ def _count_direction_help(conn, hint: dict[str, Any]) -> dict[str, Any] | None:
         return None
     from app import turn_ledger
 
+    if hint.get("reason") == "bribe":
+        return _count_bribed_direction(conn, hint, teller)
     try:
         from app.world import apply_event_help_reputation
 
@@ -1834,6 +1874,50 @@ def _count_direction_help(conn, hint: dict[str, Any]) -> dict[str, Any] | None:
         turn_ledger.note("reputation", "direction_help_failed", teller=teller, error=f"{type(exc).__name__}: {exc}"[:200])
         return None
     turn_ledger.note("reputation", "direction_help_counted", teller=teller, label=str(hint.get("label") or "")[:80])
+    return rep
+
+
+# A direction bought with a bribe, by its check's step: (the teller's trust, the area's standing). Stell
+# (2026-12-15): "irl connections made through bribery are still connections and can be seen as good or bad, so it
+# actually depends on your skill check more than anything". A good result is a connection made (the full help of a
+# told direction, or a little less); a poor one sours it: the teller's trust falls and the area gains nothing.
+BRIBE_STEP_EFFECT: dict[str, tuple[int, int]] = {
+    "hard_success": (8, 3),
+    "soft_success": (4, 1),
+    "soft_failure": (-2, 0),
+    "hard_failure": (-5, 0),
+}
+
+
+def _count_bribed_direction(conn, hint: dict[str, Any], teller: str) -> dict[str, Any] | None:
+    """The bribed direction's effect on the teller and the area, by the ask's own check (resolve_direction's
+    stand-in d20, kept on the hint). No check on the hint (a caller passed its own success): counted as any told
+    direction, and noted."""
+    from app import turn_ledger
+    from app.world import adjust_npc_trust, apply_event_help_reputation
+
+    check = hint.get("check") if isinstance(hint.get("check"), dict) else None
+    step = str((check or {}).get("step") or "")
+    trust_delta, area_delta = BRIBE_STEP_EFFECT.get(step, (8, 3))
+    if not step:
+        turn_ledger.note("reputation", "bribe_direction_no_check", teller=teller,
+                         why="no check on the hint; counted as a told direction")
+    try:
+        row = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+        loc_id = int(row["current_location_id"]) if row and row["current_location_id"] else None
+        if trust_delta > 0:
+            rep = apply_event_help_reputation(conn, location_id=loc_id, helper_npc_code=teller, helped_player=True,
+                                              reason="bribed_directions", trust_delta=trust_delta,
+                                              area_delta=area_delta)
+        else:
+            rep = {"area": None, "npc": adjust_npc_trust(conn, teller, trust_delta, reason="bribed_directions_soured"),
+                   "association_repair": []}
+    except Exception as exc:
+        turn_ledger.note("reputation", "direction_help_failed", teller=teller, error=f"{type(exc).__name__}: {exc}"[:200])
+        return None
+    turn_ledger.note("reputation", "bribed_direction_counted", teller=teller, step=step or "none",
+                     margin=(check or {}).get("margin"), trust=trust_delta, area_standing=area_delta,
+                     label=str(hint.get("label") or "")[:80])
     return rep
 
 

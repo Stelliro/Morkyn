@@ -3655,7 +3655,11 @@ def stamp_met_outsiders(conn, npcs: list[dict[str, Any]], *, location_id: int) -
 
 
 def note_met_names_told(conn, player_input: str = "", narration: str = "") -> list[str]:
-    """Engine-made outsiders at the player's place whose name the prose told, or the player wrote, are known now."""
+    """Engine-made outsiders at the player's place whose name the prose told are known now.
+
+    A name the player writes is not learned by being written (Stell, 2026-12-15): with the census on, a line naming
+    someone not yet met plays no turn (app/unmet_names.py). ``player_input`` is kept for the callers.
+    """
     try:
         here_row = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
         here = int((here_row[0] if here_row else 0) or 0)
@@ -3664,7 +3668,6 @@ def note_met_names_told(conn, player_input: str = "", narration: str = "") -> li
             return []
         state = load_state(conn)
         known = _known_outsiders(state)
-        line = str(player_input or "")
         told: list[str] = []
         for row in rows:
             rid, name = str(row["id"]), str(row["name"] or "")
@@ -3672,7 +3675,7 @@ def note_met_names_told(conn, player_input: str = "", narration: str = "") -> li
                 continue
             # A code tag (@J) is a reference, not the name: the page shows an unknown person under a label and
             # tags them by code (app/shown_as.py, Stell 2026-12-15), so a tag tells the player nothing.
-            if name_told(narration, name) or re.search(r"(?<![\w'])" + re.escape(name) + r"(?![\w'])", line, re.I):
+            if name_told(narration, name, str(player_input or "")):
                 known.add(rid)
                 told.append(name)
         if told:
@@ -4009,8 +4012,13 @@ _TOLD_RE = (
 )
 
 
-def name_told(text: str, person_name: str) -> bool:
-    """The prose tells the player this person's name: said as their own, or told outright."""
+def name_told(text: str, person_name: str, asked_line: str = "") -> bool:
+    """The prose tells the player this person's name: said as their own, or told outright.
+
+    ``asked_line``: the player's line. When it asks a name, a quoted reply that opens with the name is the answer
+    ('"Amabilia," she says.'). A name the player writes is no longer learned by being written (Stell, 2026-12-15),
+    so the answer to an asked name has to be read from the prose itself.
+    """
     from app import unnamed
 
     name = str(person_name or "").strip()
@@ -4023,6 +4031,14 @@ def name_told(text: str, person_name: str) -> bool:
             return True
         if re.search(_TOLD_RE.format(name=re.escape(form)), plain, re.I):
             return True
+    if asked_line:
+        from app.name_repair import _ASKS_NAME_RE
+
+        if _ASKS_NAME_RE.search(str(asked_line)):
+            for quote in re.findall(r"[\"“]([^\"”]{1,400})[\"”]", plain):
+                head = quote.strip()
+                if any(re.match(re.escape(form) + r"(?:[\s.,!?;:…-]|$)", head, re.I) for form in forms):
+                    return True
     return False
 
 
@@ -4075,7 +4091,6 @@ def after_turn(conn, *, player_input: str = "", narration: str = "", result: dic
         held: dict[str, int] = {}
         known = set(str(c) for c in state.get("known") or [])
         text = str(narration or "")
-        line = str(player_input or "")
         # Where the player stands now, and whether this turn walked them off the spot the turn
         # began at: a person spoken with on the way is not held at the new spot (census run 5, F4).
         spot_now = spot_of(conn, here) if here else None
@@ -4111,9 +4126,9 @@ def after_turn(conn, *, player_input: str = "", narration: str = "", result: dic
                 if rid in with_ids and int(row["location_id"] or 0) == here and (not walked_off or here != place) \
                         and not carried:
                     held[str(rid)] = here
-                # The name told, or written by the player; a code tag (@B) is only a reference (app/shown_as.py).
-                if cid not in known and (name_told(text, name) or re.search(
-                        r"(?<![\w'])" + re.escape(name) + r"(?![\w'])", line, re.I)):
+                # The name told by the story. Written by the player it is not learned (Stell, 2026-12-15: a name
+                # not yet learned plays no turn, app/unmet_names.py); a code tag (@B) is only a reference.
+                if cid not in known and name_told(text, name, str(player_input or "")):
                     known.add(cid)
                     _report()["named"].append(name)
                 # The story took them from the place they were seated at (not the player's walk):

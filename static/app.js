@@ -13771,6 +13771,7 @@ function renderMovePrompt() {
 }
 
 // The move the engine held (app/move_offer.py, #46/#76): "Walk to the Ruined Tower?" Yes / No.
+// The line above it says nothing about a story (Stell, 2026-12-15: "it needs to be more ominous").
 // Drawn from state.move_offer in the same strip. Yes sends the offer's line as an ordinary
 // turn (the engine resolves the move as if typed); No asks the server to drop the offer.
 function renderHeldMoveOffer() {
@@ -13778,7 +13779,7 @@ function renderHeldMoveOffer() {
   if (!offer || !offer.label || !offer.line) return "";
   return `
         <article class="pendingChoiceCard" data-held-move-card="1">
-          <p class="pendingChoiceKicker">The story points there</p>
+          <p class="pendingChoiceKicker">There seems to be something of great importance there.</p>
           <p class="pendingChoiceTitle">${escapeHtml(offer.label)}</p>
           <div class="pendingChoiceActions">
             <button type="button" class="chipBtn" data-held-move="yes">Yes</button>

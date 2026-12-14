@@ -332,11 +332,13 @@ class Row183EventKarma(unittest.TestCase):
     def test_an_events_help_moves_the_area_not_karma(self):
         """T2, world event travel_traveler with no player line: 'UPDATE player SET karma = 3', reason
         'area:L3:helped_player_in_event'. Since Stell's answer of 2026-12-15 a traveller event is no help at all
-        (tests/test_play1_answers.py); an event kind still counted as help (a hidden base) keeps karma still."""
+        (tests/test_play1_answers.py), and a discovery is help only when someone had told the player of it
+        (tests/test_play1_answers2.py); an event still counted as help (someone wary but not hostile taking part)
+        keeps karma still."""
         from app import world
 
         with S._notes() as notes:
-            rep = world._maybe_apply_event_help_reputation(kind="travel_hidden_base", payload={})
+            rep = world._maybe_apply_event_help_reputation(kind="travel_hidden_base", payload={"wary_not_evil": True})
         self.assertIsNotNone(rep)
         self.assertEqual(rep["area"]["delta"], 3)
         self.assertEqual(self._karma(), 0)

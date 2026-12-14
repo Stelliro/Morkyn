@@ -922,6 +922,23 @@ def _seat_here(*names: str) -> dict[str, dict]:
     return out
 
 
+def _learn(*names: str) -> None:
+    """The player has learned these census people's names (in the recorded run, from prose before the line).
+
+    Since Stell's answer of 2026-12-15 a name the player writes is not learned by being written, and a line naming
+    someone not yet met plays no turn (app/unmet_names.py); the run lines that name people say so here."""
+    from app import census_play
+    from app.db import connect
+
+    with connect().closing() as conn:
+        state = census_play.load_state(conn)
+        ids = {str(r[0]) for name in names for r in conn.execute("SELECT id FROM cast WHERE name = ?", (name,))}
+        assert ids, names
+        state["known"] = sorted(set(str(c) for c in state.get("known") or []) | ids)
+        census_play.save_state(conn, state)
+        conn.commit()
+
+
 # Census run 4 (Hermes 8B, the same game), the recorded prose and lines.
 RUN4_T7_LINE = "Thank you, Amabilia. Tell me, what do you think of Efa Knight, the smith at Hazelrigg's Forge?"
 RUN4_T7 = ("Amabilia pauses, considering your question. She wipes her hands on her apron before answering.\n\n"
@@ -950,6 +967,7 @@ class LockedPronounsInSpeech(unittest.TestCase):
         with _census_on():
             seated = _seat_here("Amabilia Draper", "Efa Knight")
             self.assertEqual(seated["Efa Knight"]["pronouns"], "she")
+            _learn("Amabilia Draper", "Efa Knight")
             with _notes() as notes:
                 _play(RUN4_T7_LINE, RUN4_T7)
             told = _scalar("SELECT content FROM journal WHERE kind = 'narration' ORDER BY id DESC LIMIT 1")
@@ -1024,6 +1042,7 @@ class LeavingAVenue(unittest.TestCase):
                 with mock.patch.dict(os.environ, env):
                     if on:
                         _seat_here("Amabilia Draper")
+                        _learn("Amabilia Draper", "Efa Knight")
                     _play(RUN4_T8_LINE, RUN4_T8)
                 self.assertEqual(_here(), parent, "out of the bakery, onto its street")
 

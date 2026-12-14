@@ -246,6 +246,23 @@ def _settlement_id() -> int:
                        "AND COALESCE(parent_id, 0) = 0 ORDER BY id LIMIT 1") or 0)
 
 
+def _learn(*names: str) -> None:
+    """The player has learned these census people's names (in the recorded run, from prose before the line).
+
+    Since Stell's answer of 2026-12-15 a name the player writes is not learned by being written, and a line naming
+    someone not yet met plays no turn (app/unmet_names.py); the run lines that name people say so here."""
+    from app import census_play
+    from app.db import connect
+
+    with connect().closing() as conn:
+        state = census_play.load_state(conn)
+        ids = {str(r[0]) for name in names for r in conn.execute("SELECT id FROM cast WHERE name = ?", (name,))}
+        assert ids, names
+        state["known"] = sorted(set(str(c) for c in state.get("known") or []) | ids)
+        census_play.save_state(conn, state)
+        conn.commit()
+
+
 class StartWithAMap(unittest.TestCase):
     def setUp(self):
         _base_game()
@@ -671,6 +688,7 @@ class CensusRun6Walks(unittest.TestCase):
             _opening()
             self._walk("I walk to Hazelrigg's Forge.", "You walk to the forge.", 8 * 60 + 2)
             self.assertEqual(_position()["plot"], FORGE)
+            _learn("Efa Knight")
             self._walk("Thank you, Efa. I walk to the Red Thimble.", "You walk down to the tavern's door.", 8 * 60 + 10)
             self.assertEqual(_position()["plot"], RED_THIMBLE)
             self.assertFalse(_position()["inside"], "a walk alone stops at the door")
@@ -687,6 +705,7 @@ class CensusRun6Walks(unittest.TestCase):
             self._walk("I walk to the jeweller's and ask the keeper's name.", "You step inside.", 10 * 60)
             self.assertEqual(_here()["plot_id"], JEWELLER)
             self._walk("I leave and wait on the street until evening.", "You step out and wait.", 10 * 60 + 5)
+            _learn("Marjorie Stafford")
             self._walk("I go back into the jeweller's shop and ask for the keeper, Marjorie Stafford, by name.",
                        "The shop is dark.", 18 * 60 + 30)
         self.assertNotEqual(_here()["plot_id"], JEWELLER)
@@ -815,6 +834,7 @@ class CensusRun7Hands(unittest.TestCase):
             self.assertFalse(away & set(talk.get("addressed") or []), talk)
             seen10: dict = {}
             _set_clock(9 * 60 + 15)
+            _learn("Efa Knight")
             _play("I leave the shop and walk back to the forge to greet Efa Knight.",
                   "You walk back to the forge.", seen10)
             names = [p["name"] for p in _handed(seen10)]

@@ -90,16 +90,18 @@ class Residents(unittest.TestCase):
 
             self.assertEqual(_base(shown["shown_as"]), looks_label(sex, band))
 
-    def test_the_label_becomes_the_name_once_the_player_writes_it(self):
+    def test_a_name_the_player_writes_is_not_learned_by_writing_it(self):
+        """Stell, 2026-12-15: naming someone not yet met plays no turn (app/unmet_names.py), so writing the name
+        no longer teaches it (this test pinned the old rule: the label became the name once the player wrote it)."""
         seated = _street_game()
         first = seated[0]
         with S._census_on():
-            S._play(f"I wave to {first['name']}.")
+            out = S._play(f"I wave to {first['name']}.")
             view, raw = _page()
+        self.assertIs(out.get("advanced_turn"), False)
         shown = _people_by_code(view)[first["code"].upper()]
-        self.assertEqual(shown["shown_as"], first["name"])
-        self.assertEqual(shown["name"], first["name"])
-        self.assertNotIn("name_known", shown)
+        self.assertIs(shown.get("name_known"), False)
+        self.assertNotIn(first["name"], raw)
 
     def test_a_code_tag_is_a_reference_not_the_name(self):
         """The page tags an unknown person by code (@B); that tells the player nothing (census_play)."""
