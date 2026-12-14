@@ -109,7 +109,10 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 Newest first. One line per release; the full record is CHANGELOG.md.
 
 **Unreleased (next: 0.11.10)**
-- Nothing yet.
+- app/shown_as.py: HIDDEN_FIELDS emptied for a person whose name is not known (role, trade, summary, rank,
+  workplace and the like; known_facts kept only "To the player:"; trade words out of others_here);
+  described_span / link_descriptions send `[[B|woman at the counter]]` when the sentence already describes
+  the person, static/app.js linkifyText renders it as the link; tests/test_play1_shown_as2.py.
 
 **0.11.9 (2026-12-15, work in progress)**
 - packaging/morkyn.spec drops libstdc++ and libgcc_s from a Linux build (SYSTEM_ONLY_LIBS): the bundled, older
