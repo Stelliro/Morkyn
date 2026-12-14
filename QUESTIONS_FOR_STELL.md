@@ -43,5 +43,9 @@ tell me where you would have chosen differently and I will change it.
 | 36 | **Met, or name known?** A stranger's trade and summary are hidden until their *name* is known, because that is the only thing the engine records. So someone you have talked with who never gave a name stays hidden, even when the story called them "the baker". Should talking with someone be enough to show their trade? | Hidden until the name is known. | (no, talking is enough to roll a low level perception check in which you may get some simple information like a job.)
 | 37 | **What a stranger is doing.** The line "at the door of the bakery" still shows for a stranger, as something you can see; it can hint at their trade. Keep it, or hide it too? | Kept. | (keep it.)
 | 38 | **Question 32 again, asked more plainly.** "Walk to the Ruined Tower?" is on screen and you press Continue or wait instead of answering. Should the prompt stay up, or go away? | It stays. | (go away.)
+| 39 | **A failed notice roll.** When you talk with a stranger and the perception roll fails, nothing shows. Showing the failed roll would tell you there was something to notice. Show it anyway, as other checks are shown? | Nothing shows. | |
+| 40 | **The label after you notice a job.** She stays "a woman" with "baker" beside it. Would "a baker" as the label read better? | "a woman", job beside it. | |
+| 41 | **How often the notice roll comes.** One roll per person per in-game day (a failure can be tried again the next day; a success is kept for good). Right length? | Once a day. | |
+| 42 | **Gestures.** "Wave", "nod" and "point" count as talk, so waving at a stranger across the street rolls the notice check. Should a gesture alone count? | It counts. | |
 
 More are added below as they come up.
