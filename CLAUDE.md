@@ -164,6 +164,27 @@ belong to, with the date).
 
 ## Design decisions
 
+- **Answers on the move prompt, strangers and help** (2026-12-15; QUESTIONS_FOR_STELL.md 30-35):
+  - The move prompt must not tell the player a story: "it needs to be more ominous, we dont want to build a
+    story for the player, so saying 'the story points there' isnt good phrasing, maybe something like 'there
+    seems to be something of great importance there'".
+  - The journal shows a place by its name, not its code (left to Claude: "im sure you ... already know what
+    the answer should be").
+  - Naming someone not yet met plays no turn: "the llm should aknowladge that the player is attempting to do
+    something as such and inform the player that they need to meet the individual to be able to reference the
+    idividual by name and the llm should not aknowladge the npc and or create a name for them, so nothing
+    passes, just a reply from the debug agent, meaning no time passes". Because a bug could cause it, the
+    reply sends the player to the Discord (https://discord.gg/Nqkmc6Etfk) "to create a ticket". Pointing at a
+    stranger by code (`@B`) is allowed and teaches no name.
+  - A discovery counts as help only when someone had told the player: "on discovery, a search should be done
+    to see if another npc had mentioned a location or such and if so, it should then be awarded".
+  - Directions bought with a bribe count: "irl connections made through bribery are still connections and can
+    be seen as good or bad, so it actually depends on your skill check more than anything".
+  - Later feature: the player is not an NPC's first priority. "the player could be talking to someone and
+    they would have to stand there missing work ... if it is a trade the npc should be able to get impatient
+    and tell the player leave if they are being unreasonable or possibly go and get a guard or a
+    friend/allies to help them". This revises "a person talking with you stays put while you stay".
+
 - **Answers after Stell's census playtest** (2026-12-15; QUESTIONS_FOR_STELL.md 25-29 and a note on 19):
   - A plain ask rated "free" still rolls as built: "leave it as is" (PLAYTEST_ISSUES row 181 is not a fault).
   - "yes an alias should take priority in introductions": an active alias, then the public name, then the name.
