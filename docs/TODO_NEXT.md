@@ -361,10 +361,10 @@ Go top-down after c1. Each row is one job; the order is the recommended one.
 | q4 | Leaving a fight takes a roll | Agility, or a strategic act such as a smoke bomb plus stealth (question 12). |
 | q5 | What the narrator is handed follows the scene | A fighting crowd as one force unless one stands out; in a busy room only the people being dealt with, the rest without detail (question 13). |
 | q6 | People and towns by id (`@C1192`, `@T1`) | One id per person and town; names on record behind the blinders; family members get a first name only. Confirmed by Stell 2026-12-14: the narrator writes the id, the engine or UI shows the name (questions 14, 15). |
-| q7 | People on the map within a radius; maps inside buildings | Residents outdoors are seen on the map and not all handed to the narrator; interiors get their own maps (question 17). Play-screen UI: Stell guides it. |
+| q7 | People on the map within a radius; maps inside buildings | Residents outdoors are seen on the map and not all handed to the narrator; interiors get their own maps (question 17). Play-screen UI: Stell guides it. Stell 2026-12-15: a person's name or title shows on the map only while hovered (question 29). |
 | q8 | Ageing when referenced, met or passing near | No yearly sweep; a person's age is brought up to date when they come up (question 7). |
 | q9 | Each save keeps its own names | Without growing the save much (question 18; the name-list version stamp). |
-| q10 | Purchase ask, hidden true values, barter math, shop UI | One small ask per turn for a purchase (item, amount); add-to-cart writes `@Iclothx15` (question 19). |
+| q10 | Purchase ask, hidden true values, barter math, shop UI | One small ask per turn for a purchase (item, amount); add-to-cart writes `@BIclothx15`, BI for "buy item" (Stell 2026-12-15; question 19). |
 | q11 | Benchmark items set the price scale | Hidden reference goods, scale set with the model's help at world start, engine moves prices around the base (question 23; p6). |
 | q12 | Travel between settlements | Villages 2-3 days apart, a capital a week; horse and other transport; direct travel with resources, stopped by an attack; road tiles and traders (question 20). |
 | q13 | Contested job endings, soon | Same as p7 (question 21). |

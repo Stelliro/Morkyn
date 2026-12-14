@@ -157,6 +157,21 @@ belong to, with the date).
 
 ## Design decisions
 
+- **Answers after Stell's census playtest** (2026-12-15; QUESTIONS_FOR_STELL.md 25-29 and a note on 19):
+  - A plain ask rated "free" still rolls as built: "leave it as is" (PLAYTEST_ISSUES row 181 is not a fault).
+  - "yes an alias should take priority in introductions": an active alias, then the public name, then the name.
+  - An event is handed to one paragraph, not all: "yes, and the same for combat, except one paragraph per
+    event, attempt and reaction". (Claude's reading: in a fight the event, the player's attempt and the
+    reaction each get one paragraph and each is handed only its own part.)
+  - Meeting a traveller is not help: "no, it should not, however directions should count". Help is counted
+    when someone gives the player directions.
+  - People whose name is not known: "we need to keep in mind what is visible so instead of saying a name or
+    role state as 'person' or something more fitting, when the player learns their name, that title should
+    change. also when the player is not hovering over the individual on the map, the name or title should not
+    appear." The screen shows what can be seen; the label becomes the name when it is learned; on the map a
+    label shows only on hover.
+  - The cart code is `@BIclothx15`, not `@Iclothx15`: "BI meaning 'buy item'".
+
 - **Answers to the census questions** (2026-12-14; Stell's own words are the fourth column of
   QUESTIONS_FOR_STELL.md, the work items are q1-q17 in docs/TODO_NEXT.md):
   - The census gets a switch in the settings UI: "we need to integrate it directly into the settings ui".
