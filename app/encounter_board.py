@@ -488,6 +488,41 @@ def save_encounter(conn, board: dict[str, Any]) -> None:
     )
 
 
+def open_encounter(conn, *, turn: int, foes: list[dict[str, Any]]) -> dict[str, Any]:
+    """Open the fight on the engine's own word, before any prose: ``foes`` are npcs rows at the player's place.
+
+    An ambush the engine rolled (a travel event's bandits) is a fight from its first line (Stell's playtest
+    2026-12-14, T6-T7: the bandits were left for the prose to file, and the punch the next turn was asked
+    about two travellers only). Foes already on the board are kept; the player is the first ally.
+    """
+    board = load_encounter(conn)
+    current = empty_board()
+    if isinstance(board, dict) and board.get("active"):
+        current.update({key: board.get(key) for key in current})
+        current["allies"] = [dict(p) for p in board.get("allies") or [] if isinstance(p, dict)]
+        current["foes"] = [dict(p) for p in board.get("foes") or [] if isinstance(p, dict)]
+    player_row = conn.execute("SELECT name, health, max_health FROM player WHERE id = 1").fetchone()
+    player = dict(player_row) if player_row is not None else {}
+    if player.get("name") and _find(current["allies"], "player", str(player.get("name") or "")) is None:
+        current["allies"].insert(0, _person({**player, "code": "player"}, side="ours"))
+    for row in foes or []:
+        if not isinstance(row, dict) or not (row.get("code") or row.get("name")):
+            continue
+        foe = _find(current["foes"], str(row.get("code") or ""), str(row.get("name") or ""))
+        if foe is None:
+            foe = _person(row, side="theirs")
+            current["foes"].append(foe)
+        _apply_profile(foe, row)
+    if current["foes"]:
+        current["active"] = True
+        current["closed_turn"] = 0
+        current["outcome"] = ""
+        current["quiet_turns"] = 0
+        current["updated_turn"] = int(turn or 0)
+        save_encounter(conn, current)
+    return current
+
+
 def record_encounter_turn(
     conn,
     *,

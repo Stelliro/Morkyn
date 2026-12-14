@@ -936,6 +936,10 @@ def _place_view(context: dict[str, Any]) -> dict[str, Any] | None:
     if doors:
         place["venues_here"] = doors[:8]
     here_id = int(current.get("id") or source.get("id") or 0)
+    # The open fight's foes are someone here whatever their presence (Stell's playtest 2026-12-14, T8).
+    mechanics = context.get("mechanics_context") if isinstance(context.get("mechanics_context"), dict) else {}
+    fight = mechanics.get("fight_open") if isinstance(mechanics.get("fight_open"), dict) else {}
+    foe_codes = {str(f.get("code") or "").upper() for f in fight.get("foes") or [] if isinstance(f, dict)}
     people = []
     for npc in (source.get("npcs") or [])[:12]:
         if not isinstance(npc, dict):
@@ -944,7 +948,8 @@ def _place_view(context: dict[str, Any]) -> dict[str, Any] | None:
         if not person:
             continue
         # A nameless shell is a passing face, not someone here (Saltmarrow #73).
-        if str(npc.get("presence") or "") == "nameless" and int(npc.get("shell") or 0):
+        if str(npc.get("presence") or "") == "nameless" and int(npc.get("shell") or 0) \
+                and str(npc.get("code") or "").upper() not in foe_codes:
             continue
         # The role is the job; on or off duty is the clock's (playtest #83).
         entry = {"name": person, "code": npc.get("code") or "", "role": job_of(npc.get("role"))}
@@ -1331,6 +1336,12 @@ def _mechanics_view(context: dict[str, Any]) -> dict[str, Any] | None:
     combat = _combat_view(mechanics)
     if combat:
         view["combat"] = combat
+    # The fight on the engine's board, on a turn whose line is no blow (Stell's playtest 2026-12-14, T8).
+    fight = mechanics.get("fight_open") if isinstance(mechanics.get("fight_open"), dict) else None
+    if fight and fight.get("foes"):
+        view["fight_open"] = {"on": True, "foes": [
+            {"name": str(f.get("name") or ""), "code": str(f.get("code") or "")}
+            for f in fight.get("foes") or [] if isinstance(f, dict)][:8]}
     ability = mechanics.get("ability_use") if isinstance(mechanics.get("ability_use"), dict) else None
     if ability:
         # "ability" is the name string, not a record (Saltmarrow #101: every

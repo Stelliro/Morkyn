@@ -3451,19 +3451,20 @@ def outsider_name(conn, spot: dict[str, Any] | None, sex: str, *parts: Any) -> s
 
 def make_outsider(conn, location_id: int, *, spot: dict[str, Any] | None = None, sex: str = "",
                   trade: str = "", model_name: str = "", attitude: str = "", summary: str = "",
-                  source: str = "") -> dict[str, Any] | None:
+                  source: str = "", key: str = "") -> dict[str, Any] | None:
     """One outsider the engine makes at ``location_id``: a name from the registries (``outsider_name``), the sex
     the prose shows (else seeded), the trade the prose's words give (else "traveller"), flagged ``outsider``.
 
     ``model_name``, the name the model wrote for them, is swapped for theirs in the prose like any bound figure's
     (the turn's report, name_repair.swap_bound). Deterministic by the census seed, the place, the turn and the
-    model's name. None when no name can be drawn.
+    model's name (or ``key``, for several the engine makes at once with no name from the model). None when no
+    name can be drawn.
     """
     from app import world as W
 
     spot = spot if spot is not None else spot_of(conn, location_id)
     turn = _turn_now(conn)
-    key = str(model_name or "").strip().lower()
+    key = str(model_name or "").strip().lower() or str(key or "").strip().lower()
     if sex not in ("female", "male"):
         sex = ("female", "male")[seed_from(_seed(conn), _TAG_OUTSIDER, "sex", int(location_id), turn, key) % 2]
     name = outsider_name(conn, spot, sex, int(location_id), turn, key)
@@ -3485,6 +3486,126 @@ def make_outsider(conn, location_id: int, *, spot: dict[str, Any] | None = None,
     turn_ledger.note("census", "outsider_named", name=name, figure=str(model_name or "")[:60], trade=role, sex=sex,
                      place=int(location_id), source=source)
     return row
+
+
+# ---------------------------------------------------------------------------
+# Outsiders met where the census has no spot (the road): the engine's, by handle (Stell's playtest 2026-12-14)
+# ---------------------------------------------------------------------------
+#
+# A traveller or a bandit a travel event brings is made and named by the engine before the scene
+# (world._travel_met_person), its numbered label ("Traveler 1", "Bandit 2") kept as the row's kind and kind_number:
+# the handle, not the name. On the road there is no census spot to bind the story's figures to, so a name the story
+# invents for one of them was left in the prose (figure_left_in_prose, model_person_refused). Here the figure the
+# story names is matched to the one engine-made outsider here it can be, and its name is swapped for theirs.
+
+KNOWN_OUTSIDERS_KEY = "known_outsiders"
+
+
+def _met_outsiders_here(conn, location_id: int) -> list[Any]:
+    try:
+        return conn.execute(
+            "SELECT * FROM npcs WHERE location_id = ? AND COALESCE(outsider, 0) = 1 AND COALESCE(kind_number, 0) > 0 "
+            "AND COALESCE(dead, 0) = 0 AND COALESCE(died_turn, 0) = 0 ORDER BY kind_number, id",
+            (int(location_id),)).fetchall()
+    except Exception:
+        return []
+
+
+def met_outsider_for(conn, location_id: int, *, role: str = "", name: str = "", sex: str = "") -> Any:
+    """The one engine-made outsider at ``location_id`` a figure the story proposes can be, or None.
+
+    Their own name first; else those whose kind or trade the figure's role words name (a figure with no role words
+    may be any of them); never one of the other sex; never a guess between two.
+    """
+    rows = _met_outsiders_here(conn, location_id)
+    if not rows:
+        return None
+    wanted = str(name or "").strip().lower()
+    if wanted:
+        same = [r for r in rows if str(r["name"] or "").strip().lower() == wanted]
+        if len(same) == 1:
+            return same[0]
+    from app import unnamed
+
+    words = {unnamed.singular(w) for w in _words(role)} - GENERIC_WORDS
+    shown = {"female": "she", "male": "he"}.get(str(sex or ""), "")
+    fit = []
+    for row in rows:
+        pron = str(row["pronouns"] or "").strip().lower()
+        if shown and pron and not pron.startswith(shown):
+            continue
+        theirs = {unnamed.kind_head(row["kind"])} | {unnamed.singular(w) for w in _words(str(row["role"] or ""))}
+        if words and not (words & theirs) and not ({"traveller", "traveler"} & words and {"traveller", "traveler"} & theirs):
+            continue
+        fit.append(row)
+    return fit[0] if len(fit) == 1 else None
+
+
+def bind_met_outsider(conn, location_id: int, *, role: str = "", name: str = "", sex: str = "",
+                      source: str = "") -> int | None:
+    """Bind a figure the story names on the road to the engine's outsider here; the story's name is swapped for theirs.
+
+    The pair goes in the turn's report (name_repair.swap_bound reads it). None when there is no one it can be.
+    """
+    row = met_outsider_for(conn, location_id, role=role, name=name, sex=sex)
+    if row is None:
+        return None
+    if name and str(name).strip().lower() != str(row["name"] or "").lower():
+        _report()["bound"].append(f"{str(name).strip()} -> {row['name']} ({source or 'met'})")
+    from app import unnamed
+
+    turn_ledger.note("census", "figure_bound", rule="met_outsider", figure=str(name or role)[:60],
+                     person=str(row["name"] or ""), handle=unnamed.numbered(str(row["kind"] or ""), int(row["kind_number"] or 0)),
+                     outsider=True, source=source)
+    return int(row["id"])
+
+
+def _known_outsiders(state: dict[str, Any]) -> set[str]:
+    return {str(i) for i in state.get(KNOWN_OUTSIDERS_KEY) or []}
+
+
+def stamp_met_outsiders(conn, npcs: list[dict[str, Any]], *, location_id: int) -> None:
+    """The engine-made outsiders here whose name the player has not heard carry ``name_known: False``."""
+    here = int(location_id or 0)
+    if not here:
+        return
+    known = _known_outsiders(load_state(conn))
+    for npc in npcs:
+        if int(npc.get("location_id") or 0) != here or not int(npc.get("outsider") or 0) \
+                or not int(npc.get("kind_number") or 0):
+            continue
+        if str(npc.get("id")) not in known:
+            npc["name_known"] = False
+
+
+def note_met_names_told(conn, player_input: str = "", narration: str = "") -> list[str]:
+    """Engine-made outsiders at the player's place whose name the prose told, or the player wrote, are known now."""
+    try:
+        here_row = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+        here = int((here_row[0] if here_row else 0) or 0)
+        rows = _met_outsiders_here(conn, here) if here else []
+        if not rows:
+            return []
+        state = load_state(conn)
+        known = _known_outsiders(state)
+        line = str(player_input or "")
+        told: list[str] = []
+        for row in rows:
+            rid, name = str(row["id"]), str(row["name"] or "")
+            if rid in known or not name:
+                continue
+            if name_told(narration, name) or re.search(r"(?<![\w'])" + re.escape(name) + r"(?![\w'])", line, re.I) \
+                    or f"@{row['code']}" in line:
+                known.add(rid)
+                told.append(name)
+        if told:
+            state[KNOWN_OUTSIDERS_KEY] = sorted(known)
+            save_state(conn, state)
+            _report()["named"].extend(told)
+        return told
+    except Exception as exc:
+        turn_ledger.note("census", "met_names_told_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+        return []
 
 
 # ---------------------------------------------------------------------------
@@ -3852,6 +3973,7 @@ def after_turn(conn, *, player_input: str = "", narration: str = "", result: dic
 
     try:
         refusals_to_ledger(conn)
+        note_met_names_told(conn, player_input, narration)
         state = load_state(conn)
         here_row = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
         here = int(here_row[0] or 0) if here_row else 0

@@ -2362,6 +2362,13 @@ def create_shell_npc(
                     kind, name = census_play.outsider_kind(str(answer["outsider"])), ""
                 else:
                     return {}
+            elif census_play.census_world(conn) and str(name or "").strip() and (met := census_play.bind_met_outsider(
+                    conn, int(location_id), role="" if str(role or "").strip().lower() in generic_roles else str(role),
+                    name=str(name), sex=sex, source="shell")):
+                # The story names the engine's own outsider here (the road's traveller): them, under their own name
+                # (Stell's playtest 2026-12-14, T3: "I'm Embla" for the row the engine had made).
+                met_row = conn.execute("SELECT * FROM npcs WHERE id = ?", (int(met),)).fetchone()
+                return row_to_dict(met_row) if met_row else {}
             elif census_play.census_world(conn) and not str(name or "").strip() and not str(kind or "").strip():
                 # No census spot at this place (the road, an unplotted room): an engine shell is numbered by its
                 # role ("Bandit 1", "Passerby 1"), never a drawn name the census did not make (census run 9, U1).
@@ -3385,6 +3392,43 @@ def _combat_target_summary(npc: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _open_fight_view(state: dict[str, Any]) -> dict[str, Any] | None:
+    """The open fight's living foes at the player's place, as a fact for the narrator's packet, or None.
+
+    Stell's playtest 2026-12-14, T8 (Continue the turn after "i punch the bandit"): the board held the fight with
+    Bandit 1, yet the packet's combat said "not_combat" (the line was no blow) and the board itself is not in the
+    packet, so the story had two travellers ride by and the bandits were gone. While the fight is on, the packet
+    says so and names who it is with (prompts._mechanics_view, _place_view); no prompt text.
+    """
+    board = state.get("active_encounter") if isinstance(state.get("active_encounter"), dict) else {}
+    if not board.get("active") or not _setup_flag_enabled(_playthrough_options(state), "fighting_enabled", True):
+        return None
+    codes = [str((f or {}).get("code") or "").strip().upper() for f in board.get("foes") or [] if isinstance(f, dict)]
+    codes = [c for c in codes if c and c != "PLAYER"]
+    if not codes:
+        return None
+    try:
+        with connect().closing() as conn:
+            here_row = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+            here = int((here_row[0] if here_row else 0) or 0)
+            marks = ",".join("?" for _ in codes)
+            rows = conn.execute(
+                f"SELECT code, name, health, max_health FROM npcs WHERE UPPER(code) IN ({marks}) AND location_id = ? "
+                "AND COALESCE(dead, 0) = 0 AND COALESCE(died_turn, 0) = 0 ORDER BY kind_number, id",
+                (*codes, here)).fetchall()
+    except Exception as exc:
+        turn_ledger.note("encounter", "fight_view_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+        return None
+    foes = []
+    for row in rows:
+        if int(row["max_health"] or 0) > 0 and int(row["health"] or 0) <= 0:
+            continue  # down: the board closes the fight when all are
+        foes.append({"name": str(row["name"] or ""), "code": str(row["code"] or "").upper()})
+    if not foes:
+        return None
+    return {"on": True, "foes": foes}
+
+
 def _build_mechanics_context(state: dict[str, Any], player_input: str) -> dict[str, Any]:
     player_input = _own_line(player_input)
     intent, _secondary = _turn_intent(player_input)
@@ -3408,6 +3452,9 @@ def _build_mechanics_context(state: dict[str, Any], player_input: str) -> dict[s
             "fatigue_stamina_mult": resources.get("fatigue_stamina_mult"),
             "mana_enabled": resources.get("mana_enabled"),
         }
+    fight_open = _open_fight_view(state)
+    if fight_open:
+        mechanics["fight_open"] = fight_open
     if intent != "combat" or not _setup_flag_enabled(_playthrough_options(state), "fighting_enabled", True):
         mechanics["combat"] = {"status": "not_combat"}
         return mechanics
@@ -5400,6 +5447,9 @@ def get_state(include_hidden: bool = False) -> dict[str, Any]:
                     from app import census_play
 
                     census_play.stamp_context(conn, census_extras, npcs, location_id=int(current_location["id"]))
+                    # The outsiders a travel event brought (the road's traveller, the bandits): named by the
+                    # engine, not yet told to the player (Stell's playtest 2026-12-14).
+                    census_play.stamp_met_outsiders(conn, npcs, location_id=int(current_location["id"]))
                 except Exception as exc:
                     turn_ledger.note("census", "context_stamp_failed", error=f"{type(exc).__name__}: {exc}"[:200])
             # What can be walked into from right here, and whether it is open at this
@@ -12869,8 +12919,13 @@ def resolve_movement(
     *,
     intent: str,
     narration: str,
+    input_kind: str = "",
 ) -> dict[str, Any]:
-    """Fill in a MOVE the model forgot (see _resolve_movement), with this turn's result in reach of the place readers."""
+    """Fill in a MOVE the model forgot (see _resolve_movement), with this turn's result in reach of the place readers.
+
+    ``input_kind``: the turn's kind (apply_turn's); an event, wait, Continue or opening turn is one the player did
+    not write, whatever journal text stands in for its line (_hold_silent_turn_move).
+    """
     token = _MOVEMENT_TURN.set(result if isinstance(result, dict) else None)
     try:
         report = _resolve_movement(conn, result, player_input, intent=intent, narration=narration)
@@ -12879,7 +12934,8 @@ def resolve_movement(
         from app import where_ended
 
         report = where_ended.hold_declared_move(conn, result, report, player_input, narration)
-        return _hold_unasked_move(conn, result, report, player_input, narration, intent=intent)
+        return _hold_unasked_move(conn, result, report, player_input, narration, intent=intent,
+                                  silent=str(input_kind or "") in _SILENT_TURN_KINDS)
     finally:
         _MOVEMENT_TURN.reset(token)
 
@@ -12899,7 +12955,7 @@ _PROSE_ONLY_RULES = frozenset({"venue_shown", "town_shown"})
 
 
 def _hold_unasked_move(conn, result: dict[str, Any], report: dict[str, Any], player_input: str,
-                       narration: str, *, intent: str = "") -> dict[str, Any]:
+                       narration: str, *, intent: str = "", silent: bool = False) -> dict[str, Any]:
     """Offer, not make, a place change the player's own line did not ask for (Stell, 2026-10-24, #46/#76).
 
     One test for every path that changes the place from the draft or the prose
@@ -12936,10 +12992,12 @@ def _hold_unasked_move(conn, result: dict[str, Any], report: dict[str, Any], pla
     if town_walk and str((town_plan or {}).get("asked_by") or "") == "knock":
         return report
     patch = patch if patch is not None else {}
-    if str(player_input or "").lstrip().startswith("__") or _turn_kind(player_input) != "player_action":
-        return report
     from app import where_ended
 
+    if silent or str(player_input or "").lstrip().startswith(_SILENT_TURN_PREFIXES):
+        return _hold_silent_turn_move(conn, result, report, patch, narration, town_turn if town_walk else None)
+    if str(player_input or "").lstrip().startswith("__") or _turn_kind(player_input) != "player_action":
+        return report
     if where_ended.forced_move_shown(narration):
         return report
     dest = where_ended._destination_row(conn, patch) if patch else None
@@ -12999,6 +13057,46 @@ def _hold_unasked_move(conn, result: dict[str, Any], report: dict[str, Any], pla
     return {"status": "dropped_unshown", "from": report.get("from"), "destination": untied,
             "rule": "destination_untied", "dropped_rule": rule or status,
             "held_offer": untied if dest is not None else ""}
+
+
+# The turns the player did not write: a world event, a wait, Continue, the opening.
+_SILENT_TURN_PREFIXES = (
+    "__event_request__", "__wait_request__", "__continue_scene_request__", "__opening_scene_request__",
+)
+_SILENT_TURN_KINDS = frozenset({"event", "wait", "continue", "opening"})
+
+
+def _hold_silent_turn_move(conn, result: dict[str, Any], report: dict[str, Any], patch: dict[str, Any],
+                           narration: str, town_turn: dict[str, Any] | None) -> dict[str, Any]:
+    """On a turn the player did not write, the draft's place move is offered, not made (Stell, 2026-10-24, #46/#76).
+
+    Stell's playtest 2026-12-14, T6 (world event travel_ambush, no player line): the draft wrote
+    ``player.move_to_location: ruined tower``; the engine minted "Ruined Tower" and stood the player there,
+    away from the bandits the event had just put on the road, while the same draft's map walk was refused
+    (map_walk_unasked, not_player). A place move on an event, wait, Continue or opening turn is held the same
+    way; a move the prose shows by force (pushed, thrown, blown out) stands.
+    """
+    from app import where_ended
+
+    if where_ended.forced_move_shown(narration):
+        return report
+    dest = where_ended._destination_row(conn, patch) if patch else None
+    here = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+    if dest is not None and here is not None and int(dest["id"]) == int(here[0] or 0):
+        return report
+    held = str(dest["name"] or "") if dest is not None else str(
+        patch.get("move_to_location") or patch.get("move_to_location_code") or report.get("destination") or "").strip()
+    turn_ledger.note("movement", "move_held_not_players_turn", destination=held,
+                     rule=str(report.get("rule") or report.get("status") or ""),
+                     why="the player wrote no line this turn; a move the story proposes is offered, not made")
+    patch["move_to_location"] = None
+    patch["move_to_location_code"] = None
+    result["map_walk"] = None
+    if isinstance(town_turn, dict):
+        town_turn["plan"] = None
+    return {"status": "dropped_unshown", "from": report.get("from"), "destination": held,
+            "rule": "silent_turn_move", "dropped_rule": str(report.get("rule") or report.get("status") or ""),
+            "held_offer": held}
 
 
 # Moves whose own rule already ties them to the line or to someone leading: the
@@ -18767,7 +18865,12 @@ def _census_bind_proposal(
 
         person_named = any(w.lower() in given_words() for w in name.split()[:1])
         creature = census_play._is_creature(conn, asked_role or name) and not person_named
-        if creature or attitude.strip().lower() == "hostile" or set(words) & census_play.HOSTILE_WORDS:
+        # The engine's own outsider here (the road's traveller, a bandit a travel event brought): the figure the
+        # story names is them, and its name is swapped for theirs (Stell's playtest 2026-12-14, T2 and T5).
+        met = census_play.bind_met_outsider(conn, bind_at, role=asked_role, name=name, sex=sex, source="npc_op")
+        if met:
+            answer = {"bound": int(met)}
+        elif creature or attitude.strip().lower() == "hostile" or set(words) & census_play.HOSTILE_WORDS:
             answer = {"outsider": asked_role or "stranger", "named": False}
         else:
             turn_ledger.note("census", "figure_left_in_prose", name=name, role=asked_role, place=bind_at,
@@ -31109,6 +31212,7 @@ def apply_turn(
                 player_input,
                 intent=_movement_intent(conn, player_input),
                 narration=_narration_text(result),
+                input_kind=input_kind,
             )
         except Exception as exc:
             movement_report = {"status": "error", "error": f"{type(exc).__name__}: {exc}"[:200]}
@@ -31913,7 +32017,9 @@ def apply_turn(
         except Exception:
             pass
         movement_report = _reconcile_movement_report(movement_report, result.get("player"))
-        if input_kind == "player" and not (isinstance(movement_report, dict) and movement_report.get("landed")):
+        silent_held = isinstance(movement_report, dict) and movement_report.get("rule") == "silent_turn_move"
+        if (input_kind == "player" or silent_held) and not (
+                isinstance(movement_report, dict) and movement_report.get("landed")):
             try:
                 _unstore_dropped_move_places(conn, max_place_at_start, model_move)
             except Exception:
@@ -35722,6 +35828,60 @@ def _clerk_applied_summary(pack: dict[str, Any]) -> dict[str, Any]:
                         if isinstance(r, dict) and not r.get("ok")]}
 
 
+def _bring_named_foes_here(player_input: str, pre_rows: dict[str, list[dict[str, Any]]]) -> list[str]:
+    """A foe of the open fight the player's line names, filed elsewhere, is at the player's place before the line is read.
+
+    Stell's playtest 2026-12-14, T7 "i punch the bandit": Bandit 1 was on the fight's board but filed on the road
+    the player had been moved off, so the attack ask was put to the two travellers there, said no, no dice were
+    rolled, and only after the draft did the figure reader bring the bandit along (focus_figure_followed_here). A fight
+    is not left for free: the foe the line names by code, name or kind follows before the attack is decided. Rows
+    changed here go into the turn's rewind record. Returns the codes brought.
+    """
+    from app import unnamed
+    from app.encounter_board import load_encounter
+
+    line = _player_line(player_input)
+    if not line.strip():
+        return []
+    words = {unnamed.singular(w) for w in re.findall(r"[a-z]+", line.lower())}
+    moved: list[str] = []
+    with connect().closing() as conn:
+        board = load_encounter(conn)
+        if not board.get("active"):
+            return []
+        codes = [str((f or {}).get("code") or "").strip().upper() for f in board.get("foes") or [] if isinstance(f, dict)]
+        codes = [c for c in codes if c and c != "PLAYER"]
+        if not codes:
+            return []
+        here_row = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+        here = int((here_row[0] if here_row else 0) or 0)
+        if not here:
+            return []
+        marks = ",".join("?" for _ in codes)
+        rows = conn.execute(
+            f"SELECT * FROM npcs WHERE UPPER(code) IN ({marks}) AND COALESCE(dead, 0) = 0 "
+            "AND COALESCE(died_turn, 0) = 0 ORDER BY kind_number, id", codes).fetchall()
+        for row in rows:
+            if int(row["location_id"] or 0) == here:
+                continue
+            code = str(row["code"] or "").upper()
+            name = str(row["name"] or "")
+            heads = {unnamed.kind_head(row["kind"])} | {unnamed.singular(w) for w in
+                                                         re.findall(r"[a-z]+", str(row["role"] or "").lower())[-1:]}
+            heads.discard("")
+            named = bool(re.search(rf"@{re.escape(code)}(?![\w])", line)) or (
+                bool(name) and re.search(r"(?<![\w'])" + re.escape(name) + r"(?![\w'])", line, re.I) is not None)
+            if not (named or heads & words):
+                continue
+            _snapshot_row(conn, "npcs", "id = ?", (int(row["id"]),), pre_rows)
+            conn.execute("UPDATE npcs SET location_id = ? WHERE id = ?", (here, int(row["id"])))
+            moved.append(code)
+            turn_ledger.note("encounter", "foe_followed_here_before_attack", code=code, name=name,
+                             was=int(row["location_id"] or 0), now=here,
+                             why="a foe of the open fight the line names; the fight is not left for free")
+    return moved
+
+
 def _attack_check_for_line(
     model_input: str,
     context: dict[str, Any],
@@ -36668,6 +36828,13 @@ def play_turn(
                 context = get_state(include_hidden=True)
         except Exception as exc:
             turn_ledger.note("census", "seating_crashed", error=f"{type(exc).__name__}: {exc}"[:200])
+    # A foe of the open fight the line names is here before anyone reads who is here (Stell's playtest 2026-12-14, T7).
+    if input_kind == "player" and not str(player_input).startswith("__"):
+        try:
+            if _bring_named_foes_here(player_input, pre_snapshot_rows):
+                context = get_state(include_hidden=True)
+        except Exception as exc:
+            turn_ledger.note("encounter", "foe_follow_failed", error=f"{type(exc).__name__}: {exc}"[:200])
     # On a street only the people in view are here (census run 10, T76/T79).
     if census_on:
         try:
@@ -38180,6 +38347,11 @@ def play_turn(
 
             with connect().closing() as c_dead:
                 census_play.sync_deaths(c_dead)
+                # A name the event's prose told for an outsider the engine made (the road's traveller) is known now,
+                # and the turn's census report is written and cleared here, as after_turn does on other turns.
+                census_play.note_met_names_told(c_dead, actual_player_input,
+                                                _narration_text_of(result) if isinstance(result, dict) else "")
+                census_play._flush_report()
         except Exception as exc:
             turn_ledger.note("census", "death_sync_crashed", error=f"{type(exc).__name__}: {exc}"[:200])
     # People this turn created did not exist when the pin above ran, so their
@@ -38993,6 +39165,53 @@ def resolve_world_event(event_id: int, *, status: str = "resolved") -> None:
         )
 
 
+# Travel events whose people come at the player: the engine's own rows, in an open fight before the draft.
+_HOSTILE_EVENT_KINDS = frozenset({"travel_ambush", "travel_wild"})
+
+
+def _open_event_fight(kind: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    """An ambush the engine rolled is a fight before the narrator writes a word (Stell's playtest 2026-12-14, T6-T7).
+
+    The event's foes are the rows the map step made for it (payload["shells"]), at the player's place: they go on
+    the encounter board, active, with their combat profiles, so the draft is handed a fight and the player's first
+    blow is asked about them. A shell filed elsewhere is noted and left out. None when there is nothing to open.
+    """
+    if kind not in _HOSTILE_EVENT_KINDS or payload.get("hostile_default") is False:
+        return None
+    codes = [str(s.get("code") or "").strip().upper() for s in payload.get("shells") or []
+             if isinstance(s, dict) and str(s.get("code") or "").strip()]
+    if not codes:
+        return None
+    from app.encounter_board import open_encounter
+
+    with connect().closing() as conn:
+        if not _play_system_enabled(conn, "fighting_enabled", True):
+            return None
+        here_row = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+        here = int((here_row[0] if here_row else 0) or 0)
+        marks = ",".join("?" for _ in codes)
+        rows = [dict(r) for r in conn.execute(
+            f"SELECT * FROM npcs WHERE UPPER(code) IN ({marks}) AND COALESCE(dead, 0) = 0 "
+            "AND COALESCE(died_turn, 0) = 0 ORDER BY id", codes).fetchall()]
+        away = [str(r["code"]) for r in rows if int(r.get("location_id") or 0) != here]
+        rows = [r for r in rows if int(r.get("location_id") or 0) == here]
+        if away:
+            turn_ledger.note("encounter", "event_foe_not_here", kind=kind, codes=away[:8])
+        if not rows:
+            return None
+        try:
+            _ensure_combat_profiles_here(conn, ids=[int(r["id"]) for r in rows])
+            rows = [dict(r) for r in conn.execute(
+                f"SELECT * FROM npcs WHERE id IN ({','.join('?' for _ in rows)}) ORDER BY id",
+                [int(r["id"]) for r in rows]).fetchall()]
+        except Exception as exc:
+            turn_ledger.note("encounter", "event_foe_profile_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+        board = open_encounter(conn, turn=_turn_value(conn) + 1, foes=rows)
+        turn_ledger.note("encounter", "fight_opened_by_event", kind=kind,
+                         foes=[f"{r.get('name')} [{r.get('code')}]" for r in rows][:8])
+        return board
+
+
 @turn_ledger.recorded("event")
 @_turn_start_record
 def play_world_event_turn(
@@ -39003,7 +39222,13 @@ def play_world_event_turn(
     Database already decided the event; LLM only narrates.
     """
     pack = dict(event_pack or {})
-    payload = pack.get("payload") if isinstance(pack.get("payload"), dict) else {}
+    # The map step hands the gm_events row as queued, its payload still the stored JSON text (Stell's playtest
+    # 2026-12-14, T2 and T6: "payload_keys: " and "shells: none" while the row held the bandit and the traveller).
+    payload = pack.get("payload")
+    if isinstance(payload, str):
+        payload = _json(payload, {})
+    payload = payload if isinstance(payload, dict) else {}
+    pack["payload"] = payload
     kind = str(pack.get("kind") or payload.get("kind") or "custom")
     eid = pack.get("id")
     # Mark bus row active while narrating (map path queues pending then plays immediately)
@@ -39048,6 +39273,10 @@ def play_world_event_turn(
             f"wary_not_evil={payload.get('wary_not_evil')}"
         )
     journal = f"World event [{kind}]: {str(pack.get('summary') or kind)[:200]}"
+    try:
+        _open_event_fight(kind, payload)
+    except Exception as exc:
+        turn_ledger.note("encounter", "event_fight_open_failed", kind=kind, error=f"{type(exc).__name__}: {exc}"[:200])
     try:
         result = play_turn(model_input, input_kind=input_kind, journal_input=journal, allow_fallback=allow_fallback)
     except Exception:
@@ -39548,6 +39777,44 @@ def _spend_travel(conn, travel: dict[str, Any], context: dict[str, Any] | None, 
     return False
 
 
+# The travel encounters whose people are people (a creature stays numbered by its kind).
+_MET_PERSON_ENCOUNTERS = frozenset({"traveler", "bandit_ambush", "hidden_base"})
+
+
+def _travel_met_person(conn, location_id: int, encounter: dict[str, Any], *, role: str, attitude: str,
+                       index: int = 0) -> dict[str, Any] | None:
+    """A person a travel encounter brings, made and named by the engine before the scene (census on; else None).
+
+    Stell, 2026-12-14: "the 'traveller 1' and 'bandit 1' where supposed to be placeholders not what their names
+    should be". In their playtest the road's traveller was Freydis (T2), Embla (T3) and Oddny (T5) while the row
+    stayed "Traveler 1": the road has no census spot, so nothing bound the story's names to anyone. With the census
+    on, a traveller or a bandit met where the census has no spot is an outsider the engine names from the name
+    registries (census_play.make_outsider), with the numbered label kept as the row's handle (kind and
+    kind_number: "Bandit 2"). The player has not heard the name (census_play.stamp_context). A census spot keeps
+    its own binding (create_shell_npc), and a creature is numbered by its kind as before.
+    """
+    from app import census_play
+
+    if str(encounter.get("kind") or "") not in _MET_PERSON_ENCOUNTERS or not census_play.census_world(conn):
+        return None
+    if census_play.spot_of(conn, int(location_id)) is not None:
+        return None
+    from app import unnamed
+
+    kind = unnamed.kind_title(role) or census_play.outsider_kind(role)
+    made = census_play.make_outsider(
+        conn, int(location_id), trade=role, attitude=attitude, source=f"travel_{encounter.get('kind')}",
+        key=f"{encounter.get('kind')}:{int(encounter.get('outcome_seed') or 0)}:{int(index)}")
+    if not made:
+        return None
+    number = unnamed.next_number(conn, kind)
+    conn.execute("UPDATE npcs SET kind = ?, kind_number = ? WHERE id = ?", (kind, number, int(made["id"])))
+    turn_ledger.note("census", "met_outsider_made", name=str(made.get("name") or ""), handle=unnamed.numbered(kind, number),
+                     code=str(made.get("code") or ""), encounter=str(encounter.get("kind") or ""), place=int(location_id))
+    row = conn.execute("SELECT * FROM npcs WHERE id = ?", (int(made["id"]),)).fetchone()
+    return row_to_dict(row) if row else made
+
+
 def apply_map_travel_step(travel: dict[str, Any] | None, context: dict[str, Any] | None = None) -> dict[str, Any]:
     """
     After map move: advance world clock, seed rulers, optionally spawn encounter shells.
@@ -39601,17 +39868,37 @@ def apply_map_travel_step(travel: dict[str, Any] | None, context: dict[str, Any]
             }.get(str(encounter.get("kind") or ""), "passerby")
             # Hostile-by-default bandits are still shells until promoted by story
             presence = "nameless" if tier == "nameless" else "event_worthy"
-            shell = create_shell_npc(
-                conn,
-                int(loc_id),
-                presence=presence if presence in {"nameless", "background", "event_worthy"} else "nameless",
-                power_rank=5 if encounter.get("hostile_default") else 2,
-                role=role,
-                seed=int(encounter.get("outcome_seed") or 0),
-            )
-            if shell:
+            attitude = "hostile" if encounter.get("hostile_default") else ("wary" if encounter.get("wary_not_evil") else "neutral")
+            # "Bandits try the path": a group with no count is rolled once (Stell, 2026-10-24); one traveller is one.
+            count = 1
+            if str(encounter.get("kind") or "") == "bandit_ambush":
+                try:
+                    from app import rng as _rng_count
+                    from app import unnamed as _unnamed_count
+
+                    rolled = _unnamed_count.roll_count(conn, "Bandit", _turn_value(conn) + 1)
+                    rolled["source"] = "travel_ambush"
+                    _rng_count.record_roll(conn, rolled, turn=_turn_value(conn) + 1, source="travel_ambush")
+                    count = max(1, int(rolled.get("value") or 1))
+                    turn_ledger.note("encounter", "ambush_count_rolled", kind="bandit", count=count,
+                                     dice=rolled.get("notation"), rolls=rolled.get("rolls"))
+                except Exception as exc:
+                    turn_ledger.note("encounter", "ambush_count_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+                    count = 1
+            for n in range(count):
+                shell = _travel_met_person(conn, int(loc_id), encounter, role=role, attitude=attitude, index=n)
+                if not shell:
+                    shell = create_shell_npc(
+                        conn,
+                        int(loc_id),
+                        presence=presence if presence in {"nameless", "background", "event_worthy"} else "nameless",
+                        power_rank=5 if encounter.get("hostile_default") else 2,
+                        role=role,
+                        seed=int(encounter.get("outcome_seed") or 0) + n,
+                    )
+                if not shell:
+                    continue
                 # Mark attitude for wary-but-not-evil
-                attitude = "hostile" if encounter.get("hostile_default") else ("wary" if encounter.get("wary_not_evil") else "neutral")
                 try:
                     conn.execute(
                         "UPDATE npcs SET attitude = ? WHERE code = ?",
@@ -39628,10 +39915,11 @@ def apply_map_travel_step(travel: dict[str, Any] | None, context: dict[str, Any]
                         "kind": encounter.get("kind"),
                     }
                 )
-                encounter = dict(encounter)
-                encounter["npc_code"] = shell.get("code")
-                encounter["npc_name"] = shell.get("name")
-                out["encounter"] = encounter
+                if n == 0:
+                    encounter = dict(encounter)
+                    encounter["npc_code"] = shell.get("code")
+                    encounter["npc_name"] = shell.get("name")
+                    out["encounter"] = encounter
         if minutes > 0 or out.get("shells") or out.get("ruler"):
             bits = [f"Walked {minutes}m on {travel.get('terrain') or 'terrain'}."]
             if out.get("time"):

@@ -641,6 +641,50 @@ def own_blow_at_someone(line: str) -> bool:
     return False
 
 
+def fight_foe_by_kind(line: str, people: list[dict[str, Any]] | None,
+                      context: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The foe of the open fight the player's own blow names by kind ("punch the bandit"), or None.
+
+    From the engine's records only: the encounter board's living foes filed at the player's place (in the scene
+    record or not), in their numbered order. The blow's object, by grammar (own_blow_objects), opens on "the",
+    "that" or "this" and its head noun is a foe's kind or job. With several foes of that kind, the first on the
+    board is the one in front (the fight is the engine's; a blow at "the bandit" lands on a bandit). Never when
+    someone here who is not in the fight is also that kind or job (then the asks decide).
+    """
+    ctx = context if isinstance(context, dict) else {}
+    board = ctx.get("active_encounter") if isinstance(ctx.get("active_encounter"), dict) else {}
+    if not board.get("active"):
+        return None
+    order = [str((f or {}).get("code") or "").strip().upper() for f in board.get("foes") or [] if isinstance(f, dict)]
+    order = [c for c in order if c and c != "PLAYER"]
+    if not order:
+        return None
+    here = {str(p.get("code") or "").upper(): p for p in placed_people(ctx)}
+    for p in people or []:
+        if isinstance(p, dict) and p.get("code"):
+            here.setdefault(str(p.get("code")).upper(), p)
+    foes = [here[c] for c in order if c in here]
+    if not foes:
+        return None
+    for obj in own_blow_objects(line):
+        words = obj.split()
+        if not words or words[0].lower().strip(".,;:!?\"'") not in {"the", "that", "this"}:
+            continue
+        nouns = object_nouns(" ".join(words[:5]))
+        noun = nouns[0] if nouns else ""
+        if not noun:
+            continue
+        match = [p for p in foes if noun in _kinds_of(p) or noun in _role_words(p)[1]]
+        if not match:
+            continue
+        foe_codes = {str(p.get("code") or "").upper() for p in foes}
+        others = [p for c, p in here.items() if c not in foe_codes and (noun in _kinds_of(p) or noun in _role_words(p)[1])]
+        if others:
+            return None
+        return match[0]
+    return None
+
+
 def pronoun_target(line: str, here: list[dict[str, Any]], context: dict[str, Any] | None) -> dict[str, Any] | None:
     """Whom the player's own blow at a bare pronoun ("punch him", "drive my knee into their ribs") means, or None.
 
@@ -2330,6 +2374,21 @@ def decide(
             inferred["npc_ref"] = None
             inferred["opposition"] = None
             return None, report
+        # The player's own blow at a foe of the open fight, named by its kind ("i punch the bandit" with the
+        # ambush's bandits on the board): that foe, with no ask (Stell's playtest 2026-12-14, T7: the ask was put
+        # to two travellers only, said no, and no dice were rolled while the prose knocked the bandit out).
+        foe = fight_foe_by_kind(line, people, ctx) if not coded_targets(model_input, context) else None
+        if foe is not None and not (inferred or {}).get("social"):
+            check = attack_check(foe, inferred, context)
+            if inferred and (inferred.get("skill_code") in ATTACK_SKILLS
+                             or inferred.get("skill_code") in _REPLACED_BY_ATTACK):
+                check["replaces_inferred"] = True
+            report["target"] = check["attack"]
+            report["skill"] = check["skill_code"]
+            report["from"] = "fight"
+            report["own_blow"] = True
+            report["people"] = [foe.get("code")]
+            return check, report
         if inferred and inferred.get("skill_code") in ATTACK_SKILLS:
             ref = inferred.get("npc_ref") if isinstance(inferred.get("npc_ref"), dict) else {}
             # A code the blow's own clause writes ("@Z"), not one in another act ("to let go of @R", T93).
