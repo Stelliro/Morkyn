@@ -110,6 +110,10 @@ Newest first. One line per release; the full record is CHANGELOG.md.
 - packaging/morkyn.spec drops libstdc++ and libgcc_s from a Linux build (SYSTEM_ONLY_LIBS): the bundled, older
   copy stopped Mesa's Vulkan drivers loading, so the Vulkan pack saw no AMD or Intel card. package.yml fails a
   Linux build that carries either.
+- Census run 12 fixes (2026-12-14): a wait to a time is spent before seating (world._spend_after_prewait,
+  note time/waited_before_seating), clerk_read.service_after (a venue service at a stated sum is a pay),
+  llm._repair_entity_names_in_turn keeps names on record, name_repair.swap_wrong_given + player speech never cut,
+  prose_state mends the next quote's pronoun; tests/test_census_run12.py.
 
 **0.11.8 (2026-12-13, work in progress)**
 - The Vulkan engine pack is built by .github/workflows/vulkan-pack.yml (by hand; attach=true uploads) and checked
