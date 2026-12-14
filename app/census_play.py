@@ -3670,8 +3670,9 @@ def note_met_names_told(conn, player_input: str = "", narration: str = "") -> li
             rid, name = str(row["id"]), str(row["name"] or "")
             if rid in known or not name:
                 continue
-            if name_told(narration, name) or re.search(r"(?<![\w'])" + re.escape(name) + r"(?![\w'])", line, re.I) \
-                    or f"@{row['code']}" in line:
+            # A code tag (@J) is a reference, not the name: the page shows an unknown person under a label and
+            # tags them by code (app/shown_as.py, Stell 2026-12-15), so a tag tells the player nothing.
+            if name_told(narration, name) or re.search(r"(?<![\w'])" + re.escape(name) + r"(?![\w'])", line, re.I):
                 known.add(rid)
                 told.append(name)
         if told:
@@ -4110,9 +4111,9 @@ def after_turn(conn, *, player_input: str = "", narration: str = "", result: dic
                 if rid in with_ids and int(row["location_id"] or 0) == here and (not walked_off or here != place) \
                         and not carried:
                     held[str(rid)] = here
+                # The name told, or written by the player; a code tag (@B) is only a reference (app/shown_as.py).
                 if cid not in known and (name_told(text, name) or re.search(
-                        r"(?<![\w'])" + re.escape(name) + r"(?![\w'])", line, re.I)
-                        or f"@{row['code']}" in line):
+                        r"(?<![\w'])" + re.escape(name) + r"(?![\w'])", line, re.I)):
                     known.add(cid)
                     _report()["named"].append(name)
                 # The story took them from the place they were seated at (not the player's walk):

@@ -178,7 +178,22 @@ STATIC_DIR = APP_DIR / "static"
 MEDIA_DIR = APP_DIR / "Media"
 APP_VERSION = "V0.11.8"
 
-app = FastAPI(title="Mørkyn")
+class _ShownJSON(JSONResponse):
+    """Every JSON the page reads: a person whose name the player has not learned is sent under the label the
+    engine gives them (app/shown_as.py, Stell 2026-12-15). Census off, nothing changes. The save editor, the
+    export and the debug trace use the plain JSONResponse: they are the save's own contents."""
+
+    def render(self, content: Any) -> bytes:
+        try:
+            from app.shown_as import page_view
+
+            content = page_view(content)
+        except Exception as exc:  # never lose a response over a label
+            print(f"[shown_as] page view failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return super().render(content)
+
+
+app = FastAPI(title="Mørkyn", default_response_class=_ShownJSON)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 if MEDIA_DIR.is_dir():
     app.mount("/media", StaticFiles(directory=MEDIA_DIR), name="media")
@@ -4308,7 +4323,7 @@ def api_generation_progress():
         }
 
 
-@app.get("/api/debug-trace")
+@app.get("/api/debug-trace", response_class=JSONResponse)
 def api_debug_trace(name: str = ""):
     """
     Read a model-trace file for the per-turn Debug panel.
@@ -5121,7 +5136,7 @@ class SaveEditRequest(BaseModel):
     dry_run: bool = False
 
 
-@app.get("/api/save-editor/{slot}")
+@app.get("/api/save-editor/{slot}", response_class=JSONResponse)
 def api_read_save(slot: str):
     """
     The editable contents of a save.
@@ -5138,7 +5153,7 @@ def api_read_save(slot: str):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@app.post("/api/save-editor/{slot}")
+@app.post("/api/save-editor/{slot}", response_class=JSONResponse)
 def api_edit_save(slot: str, payload: SaveEditRequest):
     """
     Apply edits to a save. All or nothing, and a backup is written first.

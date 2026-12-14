@@ -1683,7 +1683,20 @@ function decorateFunctionHelp(root = document) {
 
 function entityLabel(entity) {
   if (!entity) return "Unknown";
-  return entity.name || entity.title || entity.code || "Unknown";
+  return entity.shown_as || entity.name || entity.title || entity.code || "Unknown";
+}
+
+/**
+ * A person as the engine says the player sees them (app/shown_as.py, Stell 2026-12-15): the name once it is
+ * learned, else what can be seen ("a woman", "a bandit"). The page never decides which.
+ */
+function shownName(person, fallback = "") {
+  return String(person?.shown_as || person?.name || fallback || "");
+}
+
+/** The engine's flag: this person's name is not known to the player, so they are tagged by code, not by name. */
+function nameUnknown(entity) {
+  return entity?.name_known === false;
 }
 
 function getEntityMap() {
@@ -1730,6 +1743,8 @@ function linkifyKnownEntityNames(html, map) {
   const entries = [];
   const seenLabel = new Set();
   for (const [code, found] of map.entries()) {
+    // "a woman" in the prose is not this woman: an unknown person is linked only by their [[code]].
+    if (nameUnknown(found?.entity)) continue;
     const label = String(entityLabel(found?.entity) || "").trim();
     if (label.length < 3) continue;
     // Skip pure codes / too-generic labels
@@ -1810,7 +1825,9 @@ function mentionEntries() {
     const key = `${kind}:${code || slug}`;
     if (seen.has(key)) return;
     seen.add(key);
-    out.push({ kind, name, code, slug, token: `@${kind}${slug}` });
+    // A person whose name is not known is tagged by code (@B); "@Ca_woman" names nobody.
+    const token = nameUnknown(entity) && code ? `@${code}` : `@${kind}${slug}`;
+    out.push({ kind, name, code, slug, token });
   };
   for (const found of getEntityMap().values()) {
     push(MENTION_KIND[found.type], found.entity);
@@ -1838,7 +1855,7 @@ function refToken(type, code) {
   const found = getEntityMap().get(String(code || "").toUpperCase());
   const kind = MENTION_KIND[type] || MENTION_KIND[found?.type];
   const name = entityLabel(found?.entity);
-  const token = mentionToken(kind, name);
+  const token = nameUnknown(found?.entity) ? "" : mentionToken(kind, name);
   if (token) return token;
   return `${PREFIX[type] || ""}${code}`;
 }
@@ -1911,7 +1928,7 @@ function entityLinkHtml(code, labelHtml, extraClass = "") {
   const found = getEntityMap().get(String(code || "").toUpperCase());
   const kind = MENTION_KIND[found?.type] || "";
   const name = entityLabel(found?.entity);
-  const token = mentionToken(kind, name);
+  const token = nameUnknown(found?.entity) ? `@${String(code || "").toUpperCase()}` : mentionToken(kind, name);
   const drag = token
     ? ` draggable="true" data-link-token="${escapeHtml(token)}" title="Drag into the input, or click for the bible"`
     : "";
@@ -10081,7 +10098,7 @@ function updateVenueLine(nextState) {
   const parts = [];
   if (inside) {
     const keeper = loc.keeper && typeof loc.keeper === "object" ? loc.keeper : null;
-    const keeperName = keeper ? String(keeper.name || "").trim() : "";
+    const keeperName = keeper ? shownName(keeper).trim() : "";
     if (keeperName) {
       parts.push(
         `<span class="venueKeeper">Behind the counter: ${escapeHtml(keeperName)}</span>`,
@@ -29883,7 +29900,7 @@ function encounterPersonHtml(person) {
   const notes = Array.isArray(person?.notes) ? person.notes : [];
   const abilities = Array.isArray(person?.abilities) ? person.abilities : [];
   const meta = [person?.role, person?.attitude].filter((part) => String(part || "").trim()).join(" · ");
-  return `<article class="encounterPerson"><header><strong>${escapeHtml(person?.name || "Unknown")}</strong><span>${escapeHtml(encounterHealthText(person))}</span></header>${meta ? `<p class="encounterMeta">${escapeHtml(meta)}</p>` : ""}${person?.detail ? `<p class="encounterDetail">${escapeHtml(person.detail)}</p>` : ""}${notes.length ? `<ul class="encounterNotes">${notes.map((note) => `<li>${escapeHtml(note)}</li>`).join("")}</ul>` : ""}${abilities.length ? `<ul class="encounterAbilities">${abilities.map(encounterAbilityHtml).join("")}</ul>` : ""}</article>`;
+  return `<article class="encounterPerson"><header><strong>${escapeHtml(shownName(person, "Unknown"))}</strong><span>${escapeHtml(encounterHealthText(person))}</span></header>${meta ? `<p class="encounterMeta">${escapeHtml(meta)}</p>` : ""}${person?.detail ? `<p class="encounterDetail">${escapeHtml(person.detail)}</p>` : ""}${notes.length ? `<ul class="encounterNotes">${notes.map((note) => `<li>${escapeHtml(note)}</li>`).join("")}</ul>` : ""}${abilities.length ? `<ul class="encounterAbilities">${abilities.map(encounterAbilityHtml).join("")}</ul>` : ""}</article>`;
 }
 
 function paintEncounter() {
@@ -29971,7 +29988,7 @@ function paintTalkTarget() {
   const target = Array.isArray(view.target) ? view.target : [];
   wrap.hidden = !options.length && !target.length;
   if (wrap.hidden) talkMenuOpen = false;
-  const names = target.map((person) => String(person.name || person.code || ""));
+  const names = target.map((person) => shownName(person, person.code));
   nameEl.textContent = view.group && names.length > 1 ? "everyone here" : names.join(", ") || "nobody in particular";
   button.title = names.length
     ? `Your next line goes to ${names.join(", ")}${view.why_text ? ` (${view.why_text})` : ""}. Click to change. An @tag or a name in your line still wins.`
@@ -29993,7 +30010,7 @@ function paintTalkMenu() {
     const code = String(person.code || "");
     const chosen = !view.group && target.has(code.toUpperCase());
     const aside = person.present ? "" : `<span class="talkTargetAside">nearby</span>`;
-    return `<button type="button" role="option" class="talkTargetOption" data-talk-code="${escapeHtml(code)}" aria-selected="${chosen}">${escapeHtml(person.name || code)}${aside}</button>`;
+    return `<button type="button" role="option" class="talkTargetOption" data-talk-code="${escapeHtml(code)}" aria-selected="${chosen}">${escapeHtml(shownName(person, code))}${aside}</button>`;
   });
   if ((view.present || []).length > 1) {
     rows.push(`<button type="button" role="option" class="talkTargetOption" data-talk-group="1" aria-selected="${Boolean(view.group)}">Everyone here</button>`);
@@ -30094,9 +30111,9 @@ function paintPlayDock() {
             const token = code ? refToken("npc", code) : "";
             const body = npcBodyLabel(npc);
             const talkingNow = !body && talking.has(code.toUpperCase());
-            const name = npc.name || code || "Someone";
-            const shownName = `${name}${body ? ` · ${body}` : talkingNow ? " · talking" : ""}`;
-            return `<div class="castCard${talkingNow ? " isTalking" : ""}${body ? " isBody" : ""}"><span class="castMark" aria-hidden="true">${escapeHtml(String(name).slice(0, 1))}</span><span class="castCardName" ${dockChipAttrs(shownName)}>${escapeHtml(shownName)}</span>${dockLinkButtons("npc", code, token, name)}</div>`;
+            const name = shownName(npc, code || "Someone");
+            const castName = `${name}${body ? ` · ${body}` : talkingNow ? " · talking" : ""}`;
+            return `<div class="castCard${talkingNow ? " isTalking" : ""}${body ? " isBody" : ""}"><span class="castMark" aria-hidden="true">${escapeHtml(String(name).slice(0, 1))}</span><span class="castCardName" ${dockChipAttrs(castName)}>${escapeHtml(castName)}</span>${dockLinkButtons("npc", code, token, name)}</div>`;
           })
           .join("")
       : `<p class="empty">No one in focus.</p>`;
@@ -30150,7 +30167,7 @@ function refreshNpcStage() {
   select.innerHTML = npcs
     .map((n) => {
       const body = npcBodyLabel(n);
-      return `<option value="${escapeHtml(n.code || n.name)}">${escapeHtml(`${n.name || n.code}${body ? ` (${body})` : ""}`)}</option>`;
+      return `<option value="${escapeHtml(n.code || n.name)}">${escapeHtml(`${shownName(n, n.code)}${body ? ` (${body})` : ""}`)}</option>`;
     })
     .join("");
   const match = npcs.find((n) => (n.code || n.name) === prev) || npcs[0];
@@ -30179,7 +30196,7 @@ function setNpcStageFocus(npc) {
     return;
   }
   focusedNpcCode = npc.code || npc.name || "";
-  if (nameEl) nameEl.textContent = npc.name || "Unknown";
+  if (nameEl) nameEl.textContent = shownName(npc, "Unknown");
   const rank = String(npc.rank ?? "").trim();
   if (roleEl) {
     roleEl.textContent = [npc.race, npc.role, rank ? `Rank ${rank}` : ""]
@@ -30688,8 +30705,8 @@ function openNpcRoster() {
           const img = npcPortraitCache[key];
           return `
           <button type="button" class="npcRosterCard" data-npc-key="${escapeHtml(key)}">
-            <span class="thumb">${img ? `<img src="${img}" alt="" />` : escapeHtml((n.name || "?").slice(0, 1))}</span>
-            <strong>${escapeHtml(n.name || key)}</strong>
+            <span class="thumb">${img ? `<img src="${img}" alt="" />` : escapeHtml(shownName(n, "?").slice(0, 1))}</span>
+            <strong>${escapeHtml(shownName(n, key))}</strong>
             <span class="empty">${escapeHtml([n.race, n.role].filter(Boolean).join(" · ") || "local")}</span>
           </button>`;
         })
@@ -30744,7 +30761,8 @@ document.querySelector("#npcPortraitBtn")?.addEventListener("click", () => {
 document.querySelector("#npcTalkBtn")?.addEventListener("click", () => {
   const npc = localNpcsFromState().find((n) => (n.code || n.name) === focusedNpcCode);
   if (!npc || !turnInput) return;
-  const name = String(npc.name || "").trim() || "Unknown";
+  // A person whose name is not known is addressed by their code tag, which the engine reads.
+  const name = nameUnknown(npc) && npc.code ? `@${String(npc.code).toUpperCase()}` : shownName(npc).trim() || "Unknown";
   const line = `I speak with ${name}.`;
   const start = turnInput.selectionStart ?? turnInput.value.length;
   const end = turnInput.selectionEnd ?? start;
