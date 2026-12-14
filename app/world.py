@@ -15362,11 +15362,25 @@ def resolve_turn_naming(state: dict[str, Any], player_input: str) -> dict[str, A
                 if isinstance(npc, dict) and npc.get("name"):
                     known.append(str(npc["name"]))
         turn = int((state.get("pacing") or {}).get("turn") or 0)
-        player_name = str((state.get("player") or {}).get("name") or "")
+        player = state.get("player") or {}
+        # The name the player goes by is the public name when there is one, as the narrator's voice contract
+        # has it (narrative_voice_contract: public_name or name). The real name in its place put "You give your
+        # name: Hild Sigrunarson." beside the prose's "Hildr Skyforge" (Stell's play1 T3, row 173).
+        # Only the self answer changes: the real name stays the seed of any name minted for something else.
+        player_name = str(player.get("name") or "")
         with connect().closing() as conn:
-            return resolve_name_demand(
+            resolved = resolve_name_demand(
                 conn, player_input, known_names=known, turn=turn, player_name=player_name
             )
+        if resolved.get("kind") == "self":
+            goes_by = str(player.get("public_name") or "").strip()
+            if goes_by and resolved.get("source") == "player":
+                resolved["name"] = goes_by
+            alias = state.get("active_player_alias") if isinstance(state.get("active_player_alias"), dict) else {}
+            resolved["also"] = [str(v) for v in (player.get("name"), player.get("public_name"),
+                                                 alias.get("alias")) if str(v or "").strip()]
+            resolved["player_line"] = str(player_input or "").split("\n\n", 1)[0]
+        return resolved
     except Exception:
         return {"asked": False, "kind": "", "subject": "", "name": "", "source": ""}
 

@@ -8688,6 +8688,13 @@ def _cohere_identity_fields(
             if fits:
                 out["player_name"] = fits[0]
     name = out.get("player_name")
+    if sex and isinstance(name, str) and name.strip() and "player_name" not in locked:
+        # The second name in this sex's form, by the name registry of the world's culture: a woman rolled
+        # "Hild Sigrunarson" in a Norse world whose census women are all -dottir (Stell's play1, row 174).
+        fitted = _second_name_for_sex(merged, name, sex)
+        if fitted != name:
+            out["player_name"] = fitted
+    name = out.get("player_name")
     if isinstance(name, str) and name.strip() and "player_name" not in locked:
         # A recent game's character name is never handed back (playtest #21:
         # "Miriam Shaw" twice running). The player can still type it.
@@ -8701,6 +8708,25 @@ def _cohere_identity_fields(
             if fits:
                 out["player_name"] = fits[0]
     return out
+
+
+def _second_name_for_sex(setup: dict[str, Any], name: str, sex: str) -> str:
+    """``name`` with its second name in the form the setup's naming registry gives ``sex`` (app/name_registry.py).
+
+    The registry is the one the census names this world's people from: the setup's culture and era
+    (example_pools.world_context, as app/census.py reads them) through cast.base_registry.
+    """
+    try:
+        from app import cast as _cast
+        from app import name_registry as _nr
+        from app.example_pools import world_context
+
+        ctx = world_context(setup if isinstance(setup, dict) else {})
+        era_word = _cast.name_era(str(ctx.get("era") or ""), "", _cast.naming_setting(setup))
+        reg = _nr.registry(_cast.base_registry(str(ctx.get("culture") or "common"), era_word))
+        return _nr.second_name_for_sex(reg, name, sex) if reg else name
+    except Exception:
+        return name
 
 
 def _safe_setup_examples(field: str, setup: dict[str, Any] | None) -> list[str]:
@@ -11517,20 +11543,30 @@ def _inject_entity_codes_for_known_names(text: str, code_to_name: dict[str, str]
 
     def _retag(m: re.Match[str], _code: str) -> str:
         tag = m.group(2).upper()
+        # The tag's own name ends here ("The Mira [[L2]]", a boat named for Mira;
+        # "Outside Cyberforge Landing [[L3]]" holding the town's name): the tag is right.
+        # Not when the written name is the longer one: "Outside Cyberforge Landing [[L1]]"
+        # names the road, and the town's code inside it is the wrong tag.
+        own = str(code_to_name.get(tag) or code_to_name.get(tag.lower()) or "").strip()
+        if (own and len(own) >= len(m.group(1))
+                and re.search(rf"{re.escape(own)}\s*$", m.string[: m.end(1)], re.IGNORECASE)):
+            return m.group(0)
         # A code of another kind on a known name is the wrong tag too: a person
         # linked with a place code, "Jonah [[L1]]" (Hermes 3 8B, cc87dd29 T14),
         # or a place with a person's code. The name keeps its own code.
-        if tag in known_codes and _code_kind(tag) == _code_kind(_code):
-            return m.group(0)
-        # The tag's own name ends here ("The Mira [[L2]]", a boat named for Mira):
-        # the tag is right.
-        own = str(code_to_name.get(tag) or code_to_name.get(tag.lower()) or "").strip()
-        if own and re.search(rf"{re.escape(own)}\s*$", m.string[: m.end(1)], re.IGNORECASE):
+        # Another place's code on a known place's name is wrong as well: the
+        # expand pass wrote "Cyberforge Landing [[L3]]" (the town's name, the
+        # road's code), the code was kept, the name was tagged [[L1]] beside it
+        # and [[L3]] was then given its own name: "Cyberforge Landing [[L1]]
+        # Outside Cyberforge Landing [[L3]]" (Stell's play1 T4, row 176). The
+        # written name keeps its own code; one reference, never two.
+        if tag in known_codes and _code_kind(tag) == _code_kind(_code) and _code_kind(tag) != "L":
             return m.group(0)
         if tag in known_codes and tag != _code.upper():
             from app import turn_ledger
 
-            turn_ledger.note("prose", "wrong_kind_code", name=m.group(1), code=tag, now=_code)
+            decision = "wrong_place_code" if _code_kind(tag) == _code_kind(_code) else "wrong_kind_code"
+            turn_ledger.note("prose", decision, name=m.group(1), code=tag, now=_code)
         return f"{m.group(1)} [[{_code}]]"
 
     for name_l, code in ordered_names:
@@ -16700,11 +16736,21 @@ def _narrator_voice_to_second_person(
 
 
 def _player_tag_names(context: dict[str, Any] | None) -> list[str]:
-    """The player's full and first name, less any name someone in the scene also goes by."""
+    """
+    Every name the player goes by, less any name someone in the scene also goes by.
+
+    The full name and its first word, the public name and its first word, the
+    title and the active alias: Stell's play1 T3 had the player speak and act
+    as "Hildr Skyforge" (her public name), which the full-name-only list missed.
+    """
     ctx = context if isinstance(context, dict) else {}
     player = ctx.get("player") if isinstance(ctx.get("player"), dict) else {}
     full = str(player.get("name") or "").strip()
-    if not full:
+    public = str(player.get("public_name") or "").strip()
+    title = str(player.get("title") or "").strip()
+    alias_row = ctx.get("active_player_alias") if isinstance(ctx.get("active_player_alias"), dict) else {}
+    alias = str(alias_row.get("alias") or alias_row.get("name") or "").strip()
+    if not (full or public):
         return []
     others: set[str] = set()
     current = ctx.get("current_location") if isinstance(ctx.get("current_location"), dict) else {}
@@ -16713,35 +16759,66 @@ def _player_tag_names(context: dict[str, Any] | None) -> list[str]:
             name = str((npc or {}).get("name") or "").strip().lower() if isinstance(npc, dict) else ""
             if name:
                 others.update({name, name.split()[0]})
-    names = [full, full.split()[0]]
-    return [n for n in names if n.lower() not in others]
+    names: list[str] = []
+    for value in (full, public):
+        if value:
+            names.extend([value, value.split()[0]])
+    names.extend(v for v in (title, alias) if v)
+    out: list[str] = []
+    for n in names:
+        if n.lower() not in others and n not in out:
+            out.append(n)
+    return out
+
+
+def _player_pronoun(context: dict[str, Any] | None) -> str:
+    """'she' / 'he' / 'they' for the player, from the sex on record."""
+    ctx = context if isinstance(context, dict) else {}
+    player = ctx.get("player") if isinstance(ctx.get("player"), dict) else {}
+    try:
+        from app.world import player_pronouns
+
+        return str(player_pronouns(player.get("sex")).get("subject") or "they")
+    except Exception:
+        return "they"
 
 
 def _player_name_tags_to_you(
     turn: dict[str, Any], player_input: str, context: dict[str, Any] | None, phase: str,
     trace: list[dict[str, Any]] | None,
 ) -> dict[str, Any]:
-    """A line tagged with the player's name reads as "you say", so the speech drop after it judges it."""
-    from app.narration_pipeline import player_name_tags_to_you
+    """A line tagged with the player's name reads as "you say", so the speech drop after it judges it.
+
+    So does a sentence with the player, under any name they go by, as its subject (Stell's play1 T3,
+    row 173): it becomes "you ...", and the act and speech drops after it judge it like any other.
+    """
+    from app.narration_pipeline import player_name_subjects_to_you, player_name_tags_to_you
 
     if not isinstance(turn, dict) or str(player_input or "").startswith("__"):
         return turn
     names = _player_tag_names(context)
     if not names:
         return turn
+    pronoun = _player_pronoun(context)
+
+    def _to_you(value: str) -> tuple[str, list[str]]:
+        tagged, done = player_name_tags_to_you(value, names)
+        subjected, more = player_name_subjects_to_you(tagged, names, pronoun)
+        return subjected, done + more
+
     segments = turn.get("narration_segments")
     changed: list[str] = []
     if isinstance(segments, list) and segments and all(isinstance(seg, dict) for seg in segments):
         new_segments = []
         for seg in segments:
-            text, done = player_name_tags_to_you(str(seg.get("text") or ""), names)
+            text, done = _to_you(str(seg.get("text") or ""))
             changed.extend(done)
             new_segments.append({**seg, "text": text})
         if changed:
             turn["narration_segments"] = new_segments
             turn["narration"] = "\n\n".join(s["text"] for s in new_segments if str(s["text"]).strip())
     else:
-        text, changed = player_name_tags_to_you(str(turn.get("narration") or ""), names)
+        text, changed = _to_you(str(turn.get("narration") or ""))
         if changed:
             turn["narration"] = text
     if changed:

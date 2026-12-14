@@ -2739,6 +2739,103 @@ def player_name_tags_to_you(text: str, names: list[str]) -> tuple[str, list[str]
     return out, changed
 
 
+_SUBJECT_LEAD_RE = r"(?:(?<=^)|(?<=[.!?]\s)|(?<=[.!?][\"”]\s)|(?<=\n)|(?<=\bbefore\s)|(?<=\bas\s)|(?<=\bwhile\s)|(?<=\bwhen\s)|(?<=\band\s)|(?<=\bthen\s))"
+_NOT_A_VERB = frozenset({
+    "his", "hers", "its", "this", "us", "yes", "less", "unless", "across", "always", "perhaps",
+    "towards", "afterwards", "besides", "sometimes", "nevertheless", "thus", "plus",
+})
+_POSSESSIVE_STOP = frozenset({
+    "a", "an", "the", "to", "in", "on", "at", "by", "for", "with", "from", "of", "and", "or", "but", "as", "that",
+    "this", "up", "down", "out", "off", "away", "back", "over", "into", "again", "now", "then", "too",
+})
+
+
+def _to_base_verb(verb: str) -> str:
+    """'introduces' -> 'introduce', 'takes' -> 'take', 'watches' -> 'watch', 'tries' -> 'try'."""
+    low = verb.lower()
+    irregular = {"is": "are", "has": "have", "does": "do", "goes": "go", "was": "were"}
+    if low in irregular:
+        return irregular[low]
+    if low.endswith("ies") and len(low) > 4:
+        return low[:-3] + "y"
+    if re.search(r"(?:ch|sh|ss|x|z|o)es$", low):
+        return low[:-2]
+    return low[:-1]
+
+
+def player_name_subjects_to_you(text: str, names: list[str], pronoun: str = "") -> tuple[str, list[str]]:
+    """
+    A sentence whose subject is the player under any of their names is the player acting: "you".
+
+    Stell's play1 T3 ("i introduce myself to the traveler ..."): 'You exchange nods
+    of acknowledgment before Hildr Skyforge, enchantress, introduces herself' and
+    'Hildr takes a moment to consider her response ...' - the player under her
+    public name, in the third person. The narrator's third person hid both from
+    the "you" readings, so nothing judged the words and acts it gave her. The
+    name (full name, public name, title, alias, or a first name nobody here
+    shares; the caller picks them) followed by a present-tense verb, after an
+    optional appositive, becomes "you" + the verb's base form; in the rest of
+    that sentence the player's own reflexive and possessive pronoun follow. A
+    quoted self-introduction under one of the player's names ('"I'm Hildr
+    Skyforge, enchantress," she says.') is the player's line whoever the tag
+    names, and its tag becomes "you say". The drops after this judge the result
+    as they judge any "you" sentence; nothing is cut here.
+    """
+    names = sorted({n.strip() for n in names if len(str(n or "").strip()) >= 3}, key=len, reverse=True)
+    if not names or not text:
+        return str(text or ""), []
+    alt = "|".join(re.escape(n) for n in names)
+    pron = str(pronoun or "").strip().lower()
+    reflexive = {"she": "herself", "he": "himself", "they": "themsel(?:f|ves)"}.get(pron, "")
+    possessive = {"she": "her", "he": "his", "they": "their"}.get(pron, "")
+    changed: list[str] = []
+    subject = re.compile(
+        _SUBJECT_LEAD_RE
+        + rf"(?:[Tt]he\s+)?(?:{alt})(?:\s*\[\[[A-Z][A-Z0-9]*\]\])?(?:,\s*[^,.!?\"“”\n]{{1,40}},)?\s+([a-z]+(?:es|s))\b([^.!?\"“”\n]*)"
+    )
+
+    def _rest(rest: str) -> str:
+        if reflexive:
+            rest = re.sub(rf"\b{reflexive}\b", "yourself", rest)
+        if possessive:
+            def _poss(m: re.Match[str]) -> str:
+                nxt = m.group(1)
+                return m.group(0) if nxt.lower() in _POSSESSIVE_STOP else f"your {nxt}"
+
+            rest = re.sub(rf"\b{possessive}\s+([a-z][\w'’-]*)", _poss, rest)
+        return rest
+
+    spoken = [m.span() for m in re.finditer(r"\"[^\"\n]*\"|“[^”\n]*”", str(text))]
+
+    def _subject(match: re.Match[str]) -> str:
+        verb = match.group(1)
+        if verb.lower() in _NOT_A_VERB or verb.lower().endswith("ss"):
+            return match.group(0)
+        if any(a <= match.start() < b for a, b in spoken):
+            return match.group(0)
+        start = match.start()
+        before = match.string[max(0, start - 2):start]
+        opener = start == 0 or before.endswith("\n") or bool(re.search(r"[.!?][\"”]?\s$", match.string[max(0, start - 3):start]))
+        you = "You" if opener else "you"
+        changed.append(match.group(0).strip())
+        return f"{you} {_to_base_verb(verb)}{_rest(match.group(2))}"
+
+    out = subject.sub(_subject, str(text))
+    # A self-introduction under the player's name is the player's line.
+    intro = rf"(?:I['’]m|I\s+am|[Mm]y\s+name\s+is|[Mm]y\s+name['’]s|[Nn]ame['’]s|[Cc]all\s+me)\s+(?:{alt})\b"
+    verbs = "|".join(_NAME_TAG_VERBS)
+    tagged = re.compile(
+        rf"([\"“]\s*{intro}[^\"”\n]*[\"”])(\s*,?\s*)(?:she|he|they|[A-Z][\w'’-]*(?:\s+[A-Z][\w'’-]*){{0,2}})\s+({verbs})\b"
+    )
+
+    def _tag(match: re.Match[str]) -> str:
+        changed.append(match.group(0))
+        return f"{match.group(1)}{match.group(2)}you {_NAME_TAG_VERBS[match.group(3)]}"
+
+    out = tagged.sub(_tag, out)
+    return out, changed
+
+
 def _retold_quote(sentence: str, quotes: list[str], body: str) -> bool:
     """An unquoted "you" sentence that retells a typed line the prose already has the player say.
 
@@ -3567,10 +3664,15 @@ def scene_facts(
             cast.append(entry)
             seen.add(row["name"].lower())
     draft = draft if isinstance(draft, dict) else {}
+    # With the census on the model never makes a person: a name its op made up
+    # is not handed to every beat as cast (play1 T5, row 175).
+    known = _known_person_names(context) if _census_on() else None
     for npc in draft.get("npcs") or []:
         if not isinstance(npc, dict):
             continue
         name = str(npc.get("name") or "").strip()
+        if known is not None and name.lower() not in known:
+            continue
         if name and name.lower() not in seen:
             entry = {"name": name}
             if npc.get("role"):
@@ -3684,7 +3786,7 @@ def build_paragraph_briefs(
         loc = str(current.get("name") or current.get("code") or "")
     draft_text = draft_narration_text(draft, player_input)
     state_ops = _state_ops_only(ops_summary)
-    must_pool = _must_cover_candidates(context, player_input, state_ops, draft_text)
+    must_pool = _must_cover_candidates(context, player_input, state_ops, draft_text, draft)
     own_line = player_own_line(player_input)
     roster = entity_roster(context, draft, player_input=player_input, ops_summary=state_ops)
     may_mention = roster[:14]
@@ -3738,7 +3840,6 @@ def build_paragraph_briefs(
             "previous_attempt_texts": ledger.previously_attempted_texts(index)[:4],
             "player_intent": _trim(player_input, 400),
             "location_now": loc,
-            "ops_summary": _trim(state_ops, 400),
             "model_limits": {
                 "max_tokens": int(budget.get("max_tokens_per_paragraph") or 200),
                 "max_chars": int((budget.get("chars_per_paragraph") or {}).get("max") or 420),
@@ -3794,10 +3895,13 @@ def _must_cover_candidates(
     player_input: str,
     ops_summary: str,
     draft_text: str = "",
+    draft: dict[str, Any] | None = None,
 ) -> list[str]:
+    # The draft's ops reach a beat as the facts themselves, in the shape of the
+    # items below. They used to ride as one "Honor state ops: npc:Name" line, and
+    # the 8B told the label as a fact: "Oddny Steinarsdottir, an agent of the
+    # Honor state ops" (Stell's play1 T5, row 175).
     items: list[str] = []
-    if ops_summary:
-        items.append(f"Honor state ops: {_trim(ops_summary, 160)}")
     loc = context.get("current_location") if isinstance(context.get("current_location"), dict) else {}
     if loc.get("name"):
         items.append(f"Ground the scene in {loc.get('name')}.")
@@ -3808,10 +3912,73 @@ def _must_cover_candidates(
         # the location record is not a beat the writer has to stage.
         if name and (not draft_text or name.lower() in low_draft):
             items.append(f"NPC presence: {name}")
+    for name in draft_people_to_stage(context, draft, draft_text):
+        line = f"NPC presence: {name}"
+        if line not in items:
+            items.append(line)
     for event in collect_relevant_events(context)[:4]:
         if event.get("title"):
             items.append(f"Event pressure: {event.get('title')}")
+    draft = draft if isinstance(draft, dict) else {}
+    for event in (draft.get("events") or [])[:4]:
+        title = str(event.get("title") or "").strip() if isinstance(event, dict) else ""
+        line = f"Event pressure: {title}"
+        if title and line not in items:
+            items.append(line)
     return items
+
+
+def _known_person_names(context: dict[str, Any]) -> set[str]:
+    """Lower-cased names of the people the engine holds in this turn's context."""
+    names = {str(n.get("name") or "").strip().lower() for n in collect_local_npcs(context)}
+    for key in ("npcs", "known_npcs"):
+        for row in context.get(key) or []:
+            if isinstance(row, dict) and row.get("name"):
+                names.add(str(row["name"]).strip().lower())
+    for place in context.get("locations") or []:
+        for row in (place.get("npcs") if isinstance(place, dict) else None) or []:
+            if isinstance(row, dict) and row.get("name"):
+                names.add(str(row["name"]).strip().lower())
+    names.discard("")
+    return names
+
+
+def draft_people_to_stage(
+    context: dict[str, Any], draft: dict[str, Any] | None, draft_text: str = ""
+) -> list[str]:
+    """
+    The people a draft's NPC ops name that a beat may be told to stage.
+
+    Only people the engine will keep: the draft's prose shows them (an op for a
+    person the prose never shows is not filed: unshown_person_not_filed, play1
+    T4 "Helga Ragnarsdottir"), and, with the census on, the engine already holds
+    them (the model never makes a person: figure_left_in_prose, play1 T5
+    "Oddny Steinarsdottir").
+    """
+    draft = draft if isinstance(draft, dict) else {}
+    low_draft = str(draft_text or "").lower()
+    census_on = _census_on()
+    known = _known_person_names(context) if census_on else set()
+    out: list[str] = []
+    for npc in (draft.get("npcs") or [])[:4]:
+        name = str(npc.get("name") or "").strip() if isinstance(npc, dict) else ""
+        if not name or name in out:
+            continue
+        if low_draft and name.lower() not in low_draft:
+            continue
+        if census_on and name.lower() not in known:
+            continue
+        out.append(name)
+    return out
+
+
+def _census_on() -> bool:
+    try:
+        from app import census
+
+        return census.enabled()
+    except Exception:
+        return False
 
 
 def _entity_codes(context: dict[str, Any]) -> list[str]:
@@ -3903,6 +4070,12 @@ def run_narration_pipeline(
     ledger = NarrationLedger(turn=resolved_turn, player_input=player_input, budget=budget)
     briefs = build_paragraph_briefs(budget, context, player_input, ledger, ops_summary, draft=draft)
     quotes = player_quotes(player_input)
+    # The turn's one hands-on act, and the beat that has told it (Stell's play1 T7: "i punch the bandit"
+    # was told in beats 1 and 3, a road paragraph between). Once told, later beats get the reply-given
+    # status the spoken case already has, and a later beat that tells it again is the "double" below.
+    act = typed_act(player_input)
+    act_told_at: int | None = None
+    act_told_text = ""
     write = writer or default_paragraph_writer
     max_edits = _env_int("AI_RPG_NARRATION_PIPELINE_MAX_EDITS", DEFAULT_MAX_PAIR_EDITS)
     use_consolidator = consolidator is not None and not budget.get("skip_consolidator")
@@ -3933,6 +4106,11 @@ def run_narration_pipeline(
         previous = paragraphs[-1] if paragraphs else ""
         # refresh forbidden from ledger
         brief["forbidden_repeat"] = ledger.forbidden_repeats()[-20:]
+        if act_told_at is not None and index > act_told_at:
+            brief["must_cover"] = [c for c in brief.get("must_cover") or []
+                                   if not str(c).startswith("Respond to player intent")]
+            brief["reply_status"] = REPLY_GIVEN_NOTE
+            brief["player_intent"] = "Already answered above: " + _trim(player_input, 200)
         # The writer gets the previous paragraph's last line once, from its own
         # payload. A 400-character tail here as well was most of a 480-character
         # paragraph, twice, and the beat opened by restating it (playtest #29).
@@ -3980,6 +4158,36 @@ def run_narration_pipeline(
                 continue
             # A re-answer that survives the retry is trimmed by the speech pass
             # below and again on the assembled turn.
+
+        # The player's act told again after an earlier beat told it: one rewrite as for a double,
+        # then the beat goes (never the turn).
+        if act_told_at is not None and text and act_told_in(text, act):
+            again = act_told_in(text, act)
+            rewrite_brief = dict(brief)
+            rewrite_brief["forbidden_repeat"] = list(brief.get("forbidden_repeat") or [])[:20] + [
+                s[:160] for s in act_told_in(act_told_text, act)
+            ] + [s[:160] for s in again]
+            rewrite_brief["rules_extra"] = [
+                "Do not restate the previous paragraph.",
+                "Advance the scene with new sensory detail or consequence.",
+                "Finish every sentence cleanly.",
+            ]
+            retry = polish_paragraph(write(rewrite_brief, previous, ledger), max_chars=max_chars)
+            ledger.record_attempt("write_retry_act_told_again", index, rewrite_brief, retry, "proposed",
+                                  issues=["player_act_told_again"])
+            if retry and not looks_garbage_fragment(retry) and not act_told_in(retry, act):
+                text = retry
+            else:
+                ledger.record_attempt("drop_beat", index, {"role": role}, text, "rejected",
+                                      issues=["player_act_told_again"])
+                try:
+                    from app import turn_ledger
+
+                    turn_ledger.note("prose", "player_act_retold_beat_dropped", beat=index + 1,
+                                     act=str(act.get("verb") if act else ""), sentences=[s[:120] for s in again[:3]])
+                except Exception:
+                    pass
+                continue
 
         if paragraphs:
             edits = 0
@@ -4102,6 +4310,8 @@ def run_narration_pipeline(
                     continue
 
         paragraphs.append(text)
+        if act is not None and act_told_at is None and act_told_in(text, act):
+            act_told_at, act_told_text = index, text
         first = re.split(r"(?<=[.!?])\s+", text.strip())[0] if text.strip() else ""
         if first and not looks_truncated(first):
             ledger.add_said_fact(first, index)
@@ -4144,7 +4354,18 @@ def run_narration_pipeline(
         line="Consolidating paragraphs…",
     )
     if use_consolidator:
+        beats = list(paragraphs)
         paragraphs = consolidator(paragraphs, ledger)  # type: ignore[misc]
+        paragraphs, reordered = keep_beat_order(beats, list(paragraphs))
+        if reordered:
+            ledger.record_attempt("consolidate_order", None, {"mode": "beat_order"}, "", "accepted",
+                                  issues=["consolidator_reordered_beats"])
+            try:
+                from app import turn_ledger
+
+                turn_ledger.note("prose", "consolidator_order_restored", paragraphs=len(paragraphs))
+            except Exception:
+                pass
         ledger.record_attempt("consolidate", None, {"mode": "callback"}, "\n\n".join(paragraphs)[:500], "accepted")
         paragraphs = consolidate_scene_heuristic(paragraphs, ledger)
     elif budget.get("skip_consolidator"):
@@ -4194,6 +4415,96 @@ def run_narration_pipeline(
         "pipeline_version": PIPELINE_VERSION,
         "consolidator_skipped": bool(budget.get("skip_consolidator")),
     }
+
+
+# Verbs that are talk, not a hands-on act; and verbs of going, which a scene tells
+# beat after beat without retelling anything ("you walk on").
+_TALK_VERBS = frozenset({
+    "say", "ask", "tell", "reply", "answer", "call", "shout", "yell", "whisper", "greet", "introduce", "speak",
+    "talk", "thank", "explain", "mention", "chat", "respond", "nod", "try", "want", "wish", "think", "wonder",
+})
+_GOING_VERBS = frozenset({
+    "walk", "go", "head", "run", "travel", "ride", "move", "step", "follow", "enter", "leave", "climb", "return",
+    "continue", "approach", "wander", "sail", "swim", "drive", "march", "hurry", "wait", "rest", "sleep", "look",
+    "watch", "listen", "search", "explore",
+})
+# A blow told as a thing thrown: "You throw a powerful punch" for "i punch the bandit".
+_ACT_AS_NOUN_VERBS = r"(?:throw|throws|land|lands|deliver|delivers|swing|swings|aim|aims)"
+
+
+def typed_act(player_input: str) -> dict[str, Any] | None:
+    """
+    The turn's one hands-on act from the player's own line: {"verb", "stems"}, or None.
+
+    Only a line with exactly one first-person act clause ("i punch the bandit"); talk
+    and going are left out (a scene tells walking in several beats and is right to).
+    """
+    own = player_own_line(player_input)
+    if not own:
+        return None
+    text = _QUOTE_SPAN_RE.sub(" ", own)
+    acts: list[tuple[str, set[str]]] = []
+    for clause in re.split(r"[.!?;,]|\band\b|\bthen\b", text):
+        m = re.match(r"\s*I\s+(?:\w+ly\s+)?([a-z]{3,})\b(.*)$", clause.strip(), re.I)
+        if m:
+            acts.append((m.group(1).lower(), content_stems(m.group(2))))
+    if len(acts) != 1:
+        return None
+    verb, stems = acts[0]
+    if verb in _TALK_VERBS or verb in _GOING_VERBS:
+        return None
+    return {"verb": verb, "stems": stems}
+
+
+def act_told_in(text: str, act: dict[str, Any] | None) -> list[str]:
+    """The sentences of ``text`` (outside quotes) that tell the player doing ``act`` ("You punch the bandit ...")."""
+    if not act or not str(text or "").strip():
+        return []
+    from app.prose_state import _verb_forms
+
+    forms = _verb_forms(str(act["verb"]))
+    told = re.compile(
+        rf"\b[Yy]ou\s+(?:\w+ly\s+)?(?:{forms}|{_ACT_AS_NOUN_VERBS}\s+(?:a|an|the|your)\s+(?:[a-z]+\s+)?{forms})\b"
+    )
+    plain = _QUOTE_SPAN_RE.sub(" ", str(text))
+    stems = set(act.get("stems") or ())
+    out: list[str] = []
+    for sentence in re.split(r"(?<=[.!?])\s+", plain):
+        if told.search(sentence) and (not stems or content_stems(sentence) & stems):
+            out.append(sentence.strip())
+    return out
+
+
+def keep_beat_order(source: list[str], consolidated: list[str]) -> tuple[list[str], bool]:
+    """
+    The consolidator's paragraphs put back in the order of the beats they came from.
+
+    Stell's play1 T6: the beats were bandits, the traveler's warning, his leaving, the
+    walk to the ruins; the consolidator returned bandits, the walk, the warning, the
+    leaving. Each returned paragraph is matched to the beat it shares most words
+    with; when the matches run backwards they are sorted back (stable; a paragraph
+    matching no beat stays after the one before it). The words are the
+    consolidator's; only the order is the beats'.
+    """
+    if len(source) < 2 or len(consolidated) < 2:
+        return consolidated, False
+    src = [content_stems(p) for p in source]
+    marks: list[int] = []
+    last = -1
+    for para in consolidated:
+        stems = content_stems(para)
+        best, score = -1, 0.0
+        for i, s in enumerate(src):
+            if stems and s:
+                share = len(stems & s) / len(stems)
+                if share > score:
+                    best, score = i, share
+        last = best if score >= 0.5 else last
+        marks.append(last)
+    if all(a <= b for a, b in zip(marks, marks[1:])):
+        return consolidated, False
+    order = sorted(range(len(consolidated)), key=lambda k: (marks[k], k))
+    return [consolidated[k] for k in order], True
 
 
 def _beat_speech_problems(paragraphs: list[str], text: str, quotes: list[str]) -> list[str]:

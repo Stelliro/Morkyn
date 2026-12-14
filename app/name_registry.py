@@ -524,6 +524,73 @@ def person_form(reg: dict[str, Any], key: str, sex: str) -> str:
     return _feminine(reg.get("feminine", ""), key)
 
 
+def _patronymic_markers(reg: dict[str, Any]) -> tuple[str, str, str]:
+    """The part of a registry's patronymic that marks the sex: ('suffix'|'prefix', male, female) or ('', '', '').
+
+    Norse '{stem}sson' / '{stem}sdottir' share '{stem}s': the marker is 'son' / 'dottir' at the end.
+    'ibn {father}' / 'bint {father}' share ' {father}': the marker is 'ibn' / 'bint' at the front.
+    """
+    pat = reg.get("patronymic") or {}
+    male, female = str(pat.get("male") or ""), str(pat.get("female") or "")
+    if not male or not female or male == female:
+        return "", "", ""
+    for slot in ("{stem}", "{father}"):
+        if male.startswith(slot) and female.startswith(slot):
+            m, f = male[len(slot):], female[len(slot):]
+            n = 0
+            while n < min(len(m), len(f)) and m[n] == f[n]:
+                n += 1
+            if m[n:] and f[n:]:
+                return "suffix", m[n:], f[n:]
+        if male.endswith(slot) and female.endswith(slot):
+            m, f = male[: -len(slot)].strip(), female[: -len(slot)].strip()
+            if m and f:
+                return "prefix", m, f
+    return "", "", ""
+
+
+def second_name_for_sex(reg: dict[str, Any], name: str, sex: str) -> str:
+    """
+    ``name`` with its second name in the form this registry gives a person of ``sex``.
+
+    The registry's own rules, applied to a name it did not draw (a setup roll by the model):
+    a patronymic culture's sex marker ("Sigrunarson" -> "Sigrunardottir" for a woman, Norse
+    '-son' / '-dottir'; "ibn" / "bint"), and a family-name culture's feminine rule ("Nowicki"
+    -> "Nowicka"). Unchanged when the culture marks no sex or the name already fits.
+    """
+    name = str(name or "").strip()
+    if sex not in SEXES or not name or reg.get("kind") == "syllables":
+        return name
+    parts = name.split()
+    if len(parts) < 2:
+        return name
+    rule = reg.get("family_rule", "family")
+    # Where the second name sits: last in "given family", first in "family given".
+    slots = str(reg.get("order") or "given family").split()
+    if "family" in slots and len(parts) == len(slots):
+        at = slots.index("family")
+    else:
+        at = 0 if slots[0] == "family" else -1
+    if rule in ("patronymic", "family_or_patronymic"):
+        where, male, female = _patronymic_markers(reg)
+        want, other = (female, male) if sex == "female" else (male, female)
+        if where == "suffix":
+            last = parts[at]
+            if last.lower().endswith(other.lower()) and not last.lower().endswith(want.lower()) \
+                    and len(last) > len(other) + 1:
+                parts[at] = last[: -len(other)] + want
+                return " ".join(parts)
+        elif where == "prefix":
+            for i, word in enumerate(parts[1:-1], start=1):
+                if word.lower() == other.lower():
+                    parts[i] = want if word[:1].islower() else want[:1].upper() + want[1:]
+                    return " ".join(parts)
+    if rule in ("family", "family_or_patronymic") and sex == "female" and reg.get("feminine"):
+        parts[at] = _feminine(str(reg.get("feminine") or ""), parts[at])
+        return " ".join(parts)
+    return name
+
+
 def _is_used(name: str, used: Collection[str]) -> bool:
     return name in used or name.lower() in used
 

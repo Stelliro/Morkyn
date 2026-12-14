@@ -175,7 +175,8 @@ class DraftFactsTests(unittest.TestCase):
 
     def test_ops_summary_no_longer_carries_the_prose_echo(self):
         brief = _briefs("__opening_scene_request__: begin", OPENING_DRAFT)[0]
-        self.assertNotIn("summary:", brief["ops_summary"])
+        # The op-syntax summary is no longer handed to a beat at all (play1 row 175).
+        self.assertNotIn("summary:", brief.get("ops_summary", ""))
 
     def test_bystander_not_in_the_draft_is_not_a_must_cover(self):
         """Turn 3 beat 4 was told to stage 'NPC presence: Quillwatch', who was not in the scene."""

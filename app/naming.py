@@ -371,6 +371,47 @@ def naming_contract(resolved: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
+_GIVEN_NAME_RE = r"([A-Z][\w'’-]+(?:\s+[A-Z][\w'’-]+){0,2})"
+_SELF_INTRO_RES = (
+    # "You introduce yourself as Brenna." / "You introduce yourself in turn - Brenna Vale." / "You give your name: X"
+    re.compile(r"\b[Yy]ou\s+(?:introduce\s+yourself|give\s+your\s+name)(?:\s+in\s+turn)?\s*(?:as\s+|:\s*|[-–—]\s*)"
+               + _GIVEN_NAME_RE),
+    # '"I'm Brenna," you say.'
+    re.compile(r"[\"“]\s*(?:I['’]m|I\s+am|[Mm]y\s+name\s+is|[Mm]y\s+name['’]s|[Nn]ame['’]s|[Cc]all\s+me)\s+" + _GIVEN_NAME_RE
+               + r"[^\"”\n]*[\"”]\s*,?\s*you\s+(?:say|reply|answer|add|offer)\b"),
+    # 'You say, "I'm Brenna."'
+    re.compile(r"\b[Yy]ou\s+(?:say|reply|answer|add|offer)\s*,?\s*[\"“]\s*(?:I['’]m|I\s+am|[Mm]y\s+name\s+is|[Mm]y\s+name['’]s|"
+               r"[Nn]ame['’]s|[Cc]all\s+me)\s+" + _GIVEN_NAME_RE),
+)
+
+
+def _mend_self_introduction(text: str, name: str, player_line: str = "") -> str:
+    """
+    The one sentence where "you" give a name that is not the player's gets the player's name instead.
+
+    Adding the engine's line beside it would give the player two names in one turn (Stell's play1 T3,
+    row 173). A name the player's own line holds is theirs to give and is left alone.
+    """
+    for pattern in _SELF_INTRO_RES:
+        match = pattern.search(text)
+        if not match:
+            continue
+        given = match.group(1).strip()
+        if not given or given.lower() in _NOT_A_NAME or given.split()[0].lower() in _NOT_A_NAME:
+            continue
+        if re.search(rf"\b{re.escape(given)}\b", player_line, re.I):
+            return text
+        mended = text[: match.start(1)] + name + text[match.end(1):]
+        try:
+            from app import turn_ledger
+
+            turn_ledger.note("naming", "self_introduction_name_mended", written=given, now=name)
+        except Exception:
+            pass
+        return mended
+    return text
+
+
 def enforce_named_answer(narration: str, resolved: dict[str, Any] | None) -> tuple[str, bool]:
     """Make sure the answer is actually in the prose.
 
@@ -393,6 +434,16 @@ def enforce_named_answer(narration: str, resolved: dict[str, Any] | None) -> tup
 
     subject = str(resolved.get("subject") or "").strip()
     if resolved.get("kind") == "self":
+        # Any name the player goes by is the answer given (Stell's play1 T3: the prose had the public
+        # name, the engine added the real one beside it). Two names in one turn is the fault.
+        for other in [name, *(resolved.get("also") or [])]:
+            other = str(other or "").strip()
+            for form in {other, other.split()[0] if other else ""}:
+                if len(form) >= 3 and re.search(rf"\b{re.escape(form)}\b", text):
+                    return text, False
+        mended = _mend_self_introduction(text, name, str(resolved.get("player_line") or ""))
+        if mended != text:
+            return mended, True
         sentence = f"You give your name: {name}."
     elif subject and subject != "unnamed":
         sentence = f"The name is {name}."
