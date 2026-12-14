@@ -55,6 +55,13 @@ belong to, with the date).
 
 - **Commit tested work every turn** without asking (2026-10-05). **Push, tag and release only on
   an explicit ask.** Commit messages end with the Co-Authored-By line from the session.
+- **Push when it fits, without asking** (2026-12-15): "feel free to push all changes when you see fit from
+  here on as we are at a stage where testing is not nessiserily needed, and we end up doing the tests we
+  need to do before anyone has even played the game." This replaces "push only on an explicit ask" above
+  and below. A push is still the `release` skill's procedure (next 0.11.x number, CHANGELOG section,
+  APP_VERSION, tag), made on work that is merged and has passed the full suite; Stell is told after each
+  one. (Claude's reading, told to Stell the same day: the version tag and the package build it starts on
+  GitHub are part of a push here; anything beyond that, such as a 1.0 or a store page, is still asked.)
 - **Changelog and releases:** entries go under `## [Unreleased]` in CHANGELOG.md; the current batch
   is 0.11.x and the number only goes up. The full numbering, bump, tag and push procedure is the
   `release` skill (.claude/skills/release/SKILL.md, local only: skills are kept out of the repo
