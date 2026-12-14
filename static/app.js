@@ -1943,14 +1943,18 @@ function linkifyText(value) {
   const text = escapeHtml(collapseNameCodePairs(cleaned, map));
   // Track which codes we already linked so we don't double-wrap bare codes
   const linked = new Set();
-  let html = text.replace(/\[\[([A-Z]+|L\d+|I\d+|E\d+)]]/gi, (_, rawCode) => {
+  // "[[B|woman at the counter]]": the engine found the sentence already describes this person (app/shown_as.py,
+  // link_descriptions), so the description is the link and no label is added. The text is escaped already.
+  let html = text.replace(/\[\[([A-Z]+|L\d+|I\d+|E\d+)(?:\|([^\[\]|\n]{1,160}))?]]/gi, (_, rawCode, described) => {
     const code = rawCode.toUpperCase();
     linked.add(code);
     const found = map.get(code);
     if (!found) {
       // Unresolved code — still show something readable, not a blank hole
+      if (described) return described;
       return `<span class="entityLink unresolved" title="Unknown entity ${escapeHtml(code)}">${escapeHtml(code)}</span>`;
     }
+    if (described) return entityLinkHtml(code, described);
     const label = entityLabel(found.entity) || code;
     return entityLinkHtml(code, escapeHtml(label));
   });
@@ -12933,7 +12937,7 @@ function renderPartyPanel() {
       return `
         <article class="card partyMemberCard">
           <strong>${escapeHtml(m.npc_name)}</strong>
-          <div class="meta">${escapeHtml(m.role)} · rank ${escapeHtml(m.rank)} · +${escapeHtml(m.combat_bonus)} combat</div>
+          <div class="meta">${[m.role, m.rank ? `rank ${m.rank}` : "", `+${m.combat_bonus ?? 0} combat`].filter((part) => String(part ?? "").trim()).map((part) => escapeHtml(part)).join(" · ")}</div>
           <div class="partyMoraleRow">
             <span class="partyMoraleLabel" style="color:${moraleColor}">${escapeHtml(moraleLabel)}</span>
             <div class="partyMoraleBar"><span style="width:${m.morale}%;background:${moraleColor}"></span></div>
@@ -13465,7 +13469,11 @@ function renderNpcs() {
           const body = npcBodyLabel(npc);
           const meta = [
             body ? escapeHtml(`dead since turn ${npc.died_turn} · ${body}`) : "",
-            `${escapeHtml(npc.race || "human")} · ${escapeHtml(npc.role)} · rank ${escapeHtml(npc.rank || "F")} · ${escapeHtml(npc.attitude)} · trust ${escapeHtml(npc.trust ?? 0)} · ${escapeHtml(npc.place)}`,
+            // A blank part (the trade and rank of someone not yet met, app/shown_as.py) leaves no stray " · ".
+            [npc.race || "human", npc.role, npc.rank ? `rank ${npc.rank}` : "", npc.attitude, `trust ${npc.trust ?? 0}`, npc.place]
+              .filter((part) => String(part ?? "").trim())
+              .map((part) => escapeHtml(part))
+              .join(" · "),
             combat ? escapeHtml(combat) : "",
           ].filter(Boolean).join(" · ");
           const extra = npcRelationshipBadge(npc) + npcPartyExtra(npc);
@@ -20631,7 +20639,7 @@ function showEntity(code) {
     const combatText = npcCombatLine(entity);
     body = `
       <p>${escapeHtml(entity.summary || "No summary.")}</p>
-      <p><strong>Race:</strong> ${escapeHtml(entity.race || "human")} · <strong>Role:</strong> ${escapeHtml(entity.role)} · <strong>Rank:</strong> ${escapeHtml(entity.rank || "F")} · <strong>Attitude:</strong> ${escapeHtml(entity.attitude)} · <strong>Trust:</strong> ${escapeHtml(entity.trust ?? 0)}</p>
+      <p><strong>Race:</strong> ${escapeHtml(entity.race || "human")} · <strong>Role:</strong> ${escapeHtml(entity.role || "Unknown")} · <strong>Rank:</strong> ${escapeHtml(entity.rank || "Unknown")} · <strong>Attitude:</strong> ${escapeHtml(entity.attitude)} · <strong>Trust:</strong> ${escapeHtml(entity.trust ?? 0)}</p>
       ${combatText ? `<p><strong>Combat:</strong> ${escapeHtml(combatText)}</p>` : ""}
       <p><strong>Stats:</strong> ${escapeHtml(statText || "Not observed yet.")}</p>
       <p><strong>Skills:</strong> ${escapeHtml(skillText || "No notable skills indexed.")}</p>
@@ -28993,6 +29001,8 @@ function ttsClientClean(text) {
     .replace(/&quot;/gi, "\x22")
     .replace(/&#0?39;/g, "'")
     .replace(/&amp;/gi, "&");
+  // "the [[B|woman at the counter]]": the engine linked a description (app/shown_as.py); it is read as written.
+  value = value.replace(/\[\[\s*[A-Za-z]{1,4}\s*\|([^\[\]|\n]{1,120})\]\]/g, "$1");
   value = value.replace(/\[\[\s*[A-Za-z]{1,3}\d{0,4}\s*\]\]/g, " ");
   value = value.replace(/(^|[^\w\x27])[A-Z]{1,2}\d{1,4}(?![\w\x27])/g, "$1 ");
   value = value.replace(/\[([^\]\n]{1,200})\]\((?:https?:)?\/\/[^)\s]{1,400}\)/g, "$1");

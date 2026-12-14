@@ -20,6 +20,19 @@ run on every JSON response (app/main.py ``_ShownJSON``). A person record (a dict
 id and their name) gets the label as its ``name`` and ``shown_as`` and ``name_known: false``; any other text that
 still holds the full name has it swapped for the label. Nothing here changes what the narrator is handed: the
 narrator's packet is built in-process, never from a response. With the census off nothing is changed.
+
+Two more rules (Stell, 2026-12-15):
+
+  * "A stranger's trade and summary still show in the panels ... Hide those until you meet them?" "yes, hide it."
+    A person record of someone whose name is not known has every field that says who they are blanked
+    (``HIDDEN_FIELDS``: trade, summary, character, rank, workplace, duty and so on). What the eye gives stays: the
+    label, race, pronouns, what they are doing, their health. A foe of the open fight keeps its kind, and its role
+    is the hostile word it plainly is. "Met" here is the same as the name being known: the engine keeps no other
+    record of having met someone. Facts told to the player on record ("To the player: ...") stay.
+  * "'the woman at the counter' followed by her label reads 'the woman at the counter a woman (B)'. Want the label
+    dropped where the sentence already describes her?" "yes, drop the label." When the words just before an
+    unknown person's ``[[B]]`` already describe a person (``described_span``), the text is sent as
+    ``the [[B|woman at the counter]]``: the page links the description itself and prints no label.
 """
 from __future__ import annotations
 
@@ -126,9 +139,11 @@ def people(conn) -> dict[int, dict[str, Any]]:
         name = str(row.get("name") or "")
         code = str(row.get("code") or "").upper()
         entry = {"id": rid, "name": name, "code": code, "location_id": int(row.get("location_id") or 0),
-                 "known": name_known(row, known, known_out), "shown_as": name}
+                 "known": name_known(row, known, known_out), "shown_as": name, "role": str(row.get("role") or ""),
+                 "foe_word": ""}
         if not entry["known"]:
             word = _foe_word(row) if code in fighting else ""
+            entry["foe_word"] = word
             if word:
                 entry["shown_as"] = _article(word)
             else:
@@ -204,34 +219,217 @@ class _Swapper:
         return "".join(out)
 
 
-def _walk(value: Any, by_code: dict[str, dict[str, Any]], by_id: dict[int, dict[str, Any]], swap: _Swapper) -> Any:
+# ---------------------------------------------------------------------------
+# What is not shown of someone not yet met
+# ---------------------------------------------------------------------------
+
+# Every field of a person record that says who they are rather than what can be seen. Blanked (same type, empty)
+# for a person whose name is not known. Health, attack and defence stay: they are the Combat tab's fight facts.
+HIDDEN_FIELDS = (
+    "role", "trade", "job", "occupation", "summary", "detail", "note", "personality", "likes", "dislikes",
+    "principles", "rank", "power_rank", "known_facts", "workplace", "workplace_id", "workplace_plot", "duty",
+    "stat_profile", "skill_profile", "kind",
+)
+# A fact the engine filed as told to the player is theirs to see (world.py, the kinship bond).
+_TOLD_PREFIX = "To the player:"
+# "6 others working: 1 cutpurse's lookout, 1 drover" -> "6 others working": who the unseated are is not seen.
+_OTHERS_RE = re.compile(r"(\b\d+ others? [^:;]{1,80}): [^;]*")
+
+
+def _blank(value: Any) -> Any:
+    if isinstance(value, bool) or value is None:
+        return value
     if isinstance(value, str):
-        return swap.text(value)
+        return ""
+    if isinstance(value, (int, float)):
+        return 0
+    if isinstance(value, (list, tuple)):
+        return []
+    if isinstance(value, dict):
+        return {}
+    return None
+
+
+def hide_unmet(record: dict[str, Any], person: dict[str, Any]) -> dict[str, Any]:
+    """``record`` (a person record already under the label) with what the player could not know blanked."""
+    if person.get("known"):
+        return record
+    foe = str(person.get("foe_word") or "")
+    for key in HIDDEN_FIELDS:
+        if key not in record:
+            continue
+        if foe and key == "kind":
+            continue  # a foe of the open fight: its kind is plain to see
+        if foe and key == "role":
+            record[key] = foe
+            continue
+        if key == "known_facts" and isinstance(record[key], list):
+            record[key] = [f for f in record[key] if str(f).startswith(_TOLD_PREFIX)]
+            continue
+        record[key] = _blank(record[key])
+    return record
+
+
+def others_seen(text: str) -> str:
+    """The unseated people's line without their trades: '6 others working; 3 others walking'."""
+    return _OTHERS_RE.sub(r"\1", text)
+
+
+# ---------------------------------------------------------------------------
+# The label is not repeated after a description (Stell, 2026-12-15: "yes, drop the label")
+# ---------------------------------------------------------------------------
+
+# Words for a person that the eye gives: the labels' own nouns and the like. Trade words come from the save's roles
+# and the hostile kinds (page_view), so "the baker [[B]]" or "the lookout [[B]]" count as a description too.
+SIGHT_WORDS = frozenset({
+    "woman", "man", "girl", "boy", "child", "person", "figure", "stranger", "traveller", "traveler", "guard",
+    "bandit", "lady", "gentleman", "fellow", "lad", "lass", "youth", "elder", "crone", "matron", "maid", "maiden",
+    "youngster", "kid", "wife", "husband", "widow", "mother", "father", "daughter", "son", "grandmother",
+    "grandfather", "newcomer", "rider", "wanderer", "soldier", "keeper", "customer", "patron", "drinker", "local",
+})
+_DETERMINERS = frozenset({"the", "a", "an", "this", "that", "one", "her", "his", "their", "its", "our", "my",
+                          "your", "another"})
+_PREPOSITIONS = frozenset({"at", "behind", "by", "in", "near", "on", "with", "from", "beside", "under", "of",
+                           "outside", "inside", "across", "beyond", "past"})
+_TOKEN_RE = re.compile(r"\([A-Z]{1,4}\)|[A-Za-z][A-Za-z'’\-]*|\S")
+_CODE_RE = re.compile(r"\[\[([A-Z]{1,4})]]")
+
+
+def _plain_word(tok: str) -> bool:
+    return bool(re.fullmatch(r"[A-Za-z][A-Za-z'’\-]*", tok))
+
+
+def _modifier(tok: str) -> bool:
+    """A word that may sit between a determiner and the head: 'old', 'grey-haired', "baker's"."""
+    low = tok.lower()
+    return _plain_word(tok) and low not in _DETERMINERS and low not in _PREPOSITIONS
+
+
+def described_span(before: str, code: str, heads: frozenset[str] | set[str]) -> tuple[int, str] | None:
+    """When the words just before ``[[code]]`` describe a person, (where the description starts in ``before``, the
+    description without a repeated '(code)'); else None.
+
+    The test, in one place: in the same sentence, right before the code (spaces only between), a determiner, at
+    most two modifiers, a person word (``heads``), then at most two 'preposition determiner noun' tails: "the woman
+    at the counter", "an old man", "the baker's wife", "a woman (B) by the door". Anything less sure ("the woman
+    with [[B]]", "the guard, [[B]]", "Mara [[B]]") is left alone: the label then shows, as before.
+    """
+    end = len(before.rstrip())
+    start_of_sentence = max(before.rfind(ch, 0, end) for ch in ".!?\n\"“”") + 1
+    toks = [(m.group(0), m.start() + start_of_sentence) for m in _TOKEN_RE.finditer(before[start_of_sentence:end])]
+    i = len(toks) - 1
+
+    def low(k: int) -> str:
+        return toks[k][0].lower() if 0 <= k < len(toks) else ""
+
+    # Tails: "at the counter", "of the inn" (at most two). A person word ends no tail: "beside the guard [[B]]" is
+    # the guard.
+    for _ in range(2):
+        if i >= 2 and _plain_word(toks[i][0]) and low(i) not in heads and low(i) not in _DETERMINERS \
+                and low(i) not in _PREPOSITIONS and low(i - 1) in _DETERMINERS and low(i - 2) in _PREPOSITIONS:
+            i -= 3
+        else:
+            break
+    if i >= 0 and toks[i][0] == f"({code})":
+        i -= 1
+    if i < 1 or low(i) not in heads:
+        return None
+    i -= 1
+    modifiers = 0
+    while i >= 0 and low(i) not in _DETERMINERS:
+        if modifiers >= 2 or not _modifier(toks[i][0]):
+            return None
+        modifiers += 1
+        i -= 1
+    if i < 0 or i + 1 >= len(toks):
+        return None
+    begin = toks[i + 1][1]
+    phrase = re.sub(r"\s*\(" + re.escape(code) + r"\)", "", before[begin:end]).strip()
+    return (begin, phrase) if phrase else None
+
+
+def link_descriptions(text: str, unknown: set[str], heads: frozenset[str] | set[str]) -> str:
+    """``the woman at the counter [[B]]`` -> ``the [[B|woman at the counter]]`` for each unknown person's code that
+    a description stands right before; every other code is left as it is."""
+    if "[[" not in text or not unknown:
+        return text
+    out: list[str] = []
+    at = 0
+    for match in _CODE_RE.finditer(text):
+        code = match.group(1)
+        if code not in unknown:
+            continue
+        before = text[at:match.start()]
+        found = described_span(before, code, heads)
+        if found is None:
+            continue
+        begin, phrase = found
+        if "|" in phrase or "]" in phrase or "[" in phrase:
+            continue
+        out.append(before[:begin] + f"[[{code}|{phrase}]]")
+        at = match.end()
+    if not out:
+        return text
+    out.append(text[at:])
+    return "".join(out)
+
+
+def _head_words(folk: dict[int, dict[str, Any]]) -> frozenset[str]:
+    """The person words a description may end on: sight words, hostile kinds, every trade word in the save and the
+    labels' own nouns."""
+    from app.census_play import HOSTILE_WORDS
+
+    words = set(SIGHT_WORDS) | set(HOSTILE_WORDS)
+    for p in folk.values():
+        # A trade's head noun only ("water carrier" -> carrier, "keeper of the inn" -> keeper): "water" is no person.
+        role = re.split(r"\b(?:of|at|from|for|in)\b", str(p.get("role") or "").replace("_", " ").lower())[0]
+        found = re.findall(r"[a-z][a-z\-]*", role)
+        if found and len(found[-1]) >= 3:
+            words.add(found[-1])
+        if not p["known"]:
+            label = re.findall(r"[a-z][a-z\-]*", re.sub(r"\s*\([A-Z]+\)$", "", str(p.get("shown_as") or "")).lower())
+            if label and len(label[-1]) >= 3:
+                words.add(label[-1])
+    return frozenset(words)
+
+
+def _walk(value: Any, by_code: dict[str, dict[str, Any]], by_id: dict[int, dict[str, Any]], swap: _Swapper,
+          unknown: set[str] | None = None, heads: frozenset[str] = frozenset(), key: str = "") -> Any:
+    if isinstance(value, str):
+        text = swap.text(value)
+        if unknown and "[[" in text:
+            text = link_descriptions(text, unknown, heads)
+        if key in ("others_here", "others") and unknown:
+            text = others_seen(text)
+        return text
     if isinstance(value, list):
         if all(v is None or type(v) in (int, float, bool) for v in value):
             return value  # a map's numbers: no person in them
-        return [_walk(v, by_code, by_id, swap) for v in value]
+        return [_walk(v, by_code, by_id, swap, unknown, heads) for v in value]
     if isinstance(value, tuple):
-        return [_walk(v, by_code, by_id, swap) for v in value]
+        return [_walk(v, by_code, by_id, swap, unknown, heads) for v in value]
     if not isinstance(value, dict):
         return value
     person = None
-    if isinstance(value.get("name"), str):
-        code = str(value.get("code") or "").upper()
+    name_key = "name" if isinstance(value.get("name"), str) else "npc_name" if isinstance(value.get("npc_name"), str) \
+        else ""
+    if name_key:
+        code = str(value.get("code") or value.get("npc_code") or "").upper()
         hit = by_code.get(code) if code else None
         if hit is None and value.get("npc_id") is not None:
             try:
                 hit = by_id.get(int(value.get("npc_id")))
             except (TypeError, ValueError):
                 hit = None
-        if hit is not None and value["name"] in (hit["name"], hit["shown_as"]):
+        if hit is not None and value[name_key] in (hit["name"], hit["shown_as"]):
             person = hit
-    out = {k: _walk(v, by_code, by_id, swap) for k, v in value.items()}
+    out = {k: _walk(v, by_code, by_id, swap, unknown, heads, str(k)) for k, v in value.items()}
     if person is not None:
-        out["name"] = person["shown_as"]
+        out[name_key] = person["shown_as"]
         out["shown_as"] = person["shown_as"]
         if not person["known"]:
             out["name_known"] = False
+            hide_unmet(out, person)
     return out
 
 
@@ -258,4 +456,5 @@ def page_view(content: Any, conn=None) -> Any:
         keep |= {str(r[0]) for r in conn.execute("SELECT name FROM locations").fetchall() if r[0]}
     except Exception:
         pass
-    return _walk(content, by_code, folk, _Swapper(swaps, keep))
+    unknown = {p["code"] for p in folk.values() if not p["known"] and p["code"]}
+    return _walk(content, by_code, folk, _Swapper(swaps, keep), unknown, _head_words(folk) if unknown else frozenset())
