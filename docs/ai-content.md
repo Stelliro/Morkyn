@@ -63,6 +63,7 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 | `app/day_plan.py` | Where a census person is, from the clock (behind `AI_RPG_CENSUS`; not wired to turns yet). `plan_for(person, tile_plots, seed, day)` (stops with minutes: home, work by app/shifts.py, meal, evening place, walking legs by the town's roads), `where(person, plan, minute, day)`, `who_is_at`, `who_is_on_street`, `meetings_on_walk` (seeded roll, `meet_chance(affinity)`), `mark_elsewhere` / `away_ids` (settings row `census_away`). app/census.py adds `export_slot` / `import_slot` (a slot carries the changes since creation), `rewind_to_day` / `on_rewind` |
 | `app/census_play.py` | The census in play (behind `AI_RPG_CENSUS`). `spot_of` maps the player's place row to a tile and plot or street point; seating makes `npcs` rows from census people who are here by app/day_plan.py (`npcs.cast_id`, `cast.npc_id`; eight in detail, `others_here` for the rest), moves seated people by their day unless held, binds a model-proposed person to a census person or a numbered outsider, resolves venue keepers. The trigger `npcs_identity_lock` (app/db.py) restores name, pronouns, role and workplace of a census person and logs to `npc_identity_refusals`; `refusals_to_ledger` notes them. Context keys: `doing`, `passing`, `name_known`, `others_here` |
 | `app/shown_as.py` | What the page is shown of a person (census on): `page_view` (the JSON response class set in `app/main.py`) gives every person record `shown_as`, the name once known, else a sight label; an unknown person's real name is swapped out of every response the page reads. |
+| `app/unmet_names.py` | The no-turn check (census on): finds in the player's line the name of a person whose name is not known (full name anywhere, a single name for someone in view) and holds the engine's reply text; `world.play_turn` returns it without playing a turn. |
 | `app/notice_job.py` | The notice roll (census on): after a played turn in which the player talked with a person whose name is not known, an easy perception check; a success is stored (`census_seating["noticed"]`) and lets `shown_as` keep that person's job fields. |
 | `app/move_offer.py` | The move the engine held, kept as one offer (`settings.held_move_offer`): `after_turn` reads the movement report's `held_offer`, the state carries `move_offer`, and it ends on an answer, the player's own turn or a change of place. |
 | `app/name_repair.py` | After the draft (census on): finds name words by lookup (registries, census) that belong to nobody handed to the narrator, asks once per sentence which listed person it is about (phase `name_repair`), writes that person's name in, or cuts the sentence and notes it. Real people elsewhere are left. At most 3 a turn |
@@ -109,7 +110,21 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 
 Newest first. One line per release; the full record is CHANGELOG.md.
 
-**Unreleased (next: 0.11.10)**
+**Unreleased (next: 0.11.11)**
+- Nothing yet.
+
+**0.11.10 (2026-12-15, work in progress)**
+- app/unmet_names.py: before a player turn (census on) unmet_name_in_line finds the name of a person not yet
+  known; play_turn then plays nothing and answers on the OOC channel (command "unmet_name", Discord link);
+  a written name is no longer learned by being written (census_play.name_told takes the player's line).
+- app/move_offer.py: shown_line / replay_line (journal shows "I walk to <name>" for a bare place code);
+  after_turn ends an offer on any played turn; the card's kicker has new words.
+- world._discovery_help / _discovery_teller (DISCOVERY_EVENT_KINDS need a teller on record; map marks keep
+  `teller`); local_intel.stand_in_roll / check_step / BRIBE_STEP_EFFECT + world._count_bribed_direction;
+  tests/test_play1_answers2.py.
+- local_intel.prepare_bribe_roll (the bribe's own persuasion roll, hint["bribe_check"], dice_rolls source
+  bribe_direction); census_play.names_written / note_names_written (a name the narration wrote for a person in
+  view is known, note name_written_known); tests/test_play1_answers3.py.
 - app/notice_job.py: on a talking player turn (conversation.talks + the turn's talk target) an easy perception
   roll per unknown person, once per in-game day, kept in census_seating["noticed"]; a success keeps
   shown_as.SEEN_JOB_FIELDS (role, trade, job, occupation) in the page's responses and joins the response's

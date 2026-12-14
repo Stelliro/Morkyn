@@ -207,6 +207,8 @@ belong to, with the date).
     itself: "no, talking is enough to roll a low level perception check in which you may get some simple
     information like a job". What a stranger is doing ("at the door of the bakery") stays shown: "keep it".
     A move prompt left unanswered when the player presses Continue or waits is withdrawn: "go away".
+  - Three more, same day (questions 43-45): "a bribe should get its own roll" (not the roll of the ask it
+    follows); the bribe effect numbers stay ("keep"); a name the story wrote out counts as told ("yes").
   - A held move is offered on screen: "yes, add a prompt on screen for held moves" ("Walk to the ruined
     tower? Yes / No"). Yes sends an ordinary turn asking for the move; the engine never moves the player
     from the prompt itself.
