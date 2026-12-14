@@ -189,6 +189,8 @@ SUGGESTION_DEEPER_WHY_CHARS = 90
 SUGGESTION_SCENE_CHARS = 900
 OPTIONAL_IDENTITY_FIELDS = {"player_public_name", "player_title"}
 REFERENCE_CODE_PATTERN = re.compile(r"\[\[([A-Z]{1,3}|L\d+|I\d+|E\d+)\]\]", re.IGNORECASE)
+# The engine's reference handle in brackets: a kind letter and a slug with an underscore, "[[Cbandit_1]]".
+_BRACKETED_HANDLE_RE = re.compile(r"\[\[[A-Z][a-z0-9]*(?:_[a-z0-9]+)+\]\]")
 HIGH_RISK_TURN_CHANGE_KEYS = {
     "skill_changes",
     "inventory_changes",
@@ -11754,6 +11756,14 @@ def _repair_prose_entity_labels(text: str, code_to_name: dict[str, str]) -> str:
     # T0): left bracketed it shipped as markup, and the person was seeded under
     # another name. A race or fact code ("a [[R1]] human") is not prose.
     repaired = re.sub(r"\s*\[\[(?:R|F)\d+\]\]", "", repaired)
+    # An engine handle, "[[Cbandit_1]]" (a kind letter and a slug, copied from the "@Cbandit_1" of the resolved
+    # references), is no name: it goes, never unwrapped below into "Cbandit_1A bandit" (Stell's play1 T7, row 184).
+    handles = _BRACKETED_HANDLE_RE.findall(repaired)
+    if handles:
+        repaired = _BRACKETED_HANDLE_RE.sub("", repaired)
+        from app import turn_ledger
+
+        turn_ledger.note("prose", "engine_handle_dropped", handles=handles[:6])
     repaired = re.sub(
         # "[[Quarrel and Sons]]" too: joined by and/of/the (7B run 16, T0).
         r"\[\[([A-Z][\w'’-]*(?:\s+(?:(?:and|of|the|at|in|on|by|&)\s+)?[A-Z][\w'’-]*)+|[A-Z][a-z][\w'’-]{2,})\]\]",

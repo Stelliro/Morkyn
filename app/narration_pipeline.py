@@ -503,10 +503,20 @@ def plan_paragraph_budget(
         count = min(hi, max(count, 3 if tier == "small" else count + 1))
 
     roles = _beat_roles(count)
+    # A fight: one paragraph per event, attempt and reaction (Stell, 2026-12-15).
+    parts = fight_beat_parts(context, player_input)
+    if parts:
+        count = len(parts)
+        # With no attempt this turn the event is the turn's action.
+        roles = ["act" if p == "event" and "attempt" not in parts else _FIGHT_PART_ROLES[p] for p in parts]
     max_tokens = max(140, min(420, chars[1] // 3 + 50))
     soft_total = count * ((chars[0] + chars[1]) // 2)
-    # Explicit soft floors by tier (comparison run showed ~466 on small was too thin).
-    if tier == "small":
+    # Explicit soft floors by tier (comparison run showed ~466 on small was too thin). A fight's paragraphs are
+    # counted by its parts, so its length is theirs: a tier floor above it would send the turn to the whole-turn
+    # depth retry (llm._ensure_narration_depth), which rewrites the parts as one.
+    if parts:
+        pass
+    elif tier == "small":
         soft_total = max(soft_total, 900)
     elif tier == "medium":
         soft_total = max(soft_total, 1100)
@@ -521,9 +531,61 @@ def plan_paragraph_budget(
         "density": density,
         "narration_detail": detail,
         "beat_roles": roles,
+        "beat_parts": parts or [],
         "soft_total_chars": soft_total,
         "skip_consolidator": should_skip_consolidator(count, score),
     }
+
+
+def is_event_turn(player_input: str) -> bool:
+    """A world event's turn: the engine's event request is the turn's input (world.run_world_event)."""
+    return str(player_input or "").startswith("__event_request__")
+
+
+# What each part of a fight is written as: the event that opens or shifts it, the player's attempt (the blow and the
+# engine's outcome for it), and the reaction (what the foe or the world does next).
+_FIGHT_PART_ROLES = {"event": "establish", "attempt": "act", "reaction": "react"}
+
+
+def fight_beat_parts(context: dict[str, Any], player_input: str) -> list[str] | None:
+    """
+    The paragraphs of a fight turn, one per part: ["event"?, "attempt"?, "reaction"], or None when this is no fight.
+
+    Stell (2026-12-15): "yes, and the same for combat, except one paragraph per event, attempt and reaction". A fight
+    is an attack the engine resolved this turn or a fight the encounter board holds open (mechanics_context
+    fight_open). The event part is there on a world event's turn, the attempt when the player wrote a line; a turn
+    with neither (a wait or Continue during a fight) keeps the usual plan.
+    """
+    mech = context.get("mechanics_context") if isinstance(context.get("mechanics_context"), dict) else {}
+    combat = mech.get("combat") if isinstance(mech.get("combat"), dict) else {}
+    fight = mech.get("fight_open") if isinstance(mech.get("fight_open"), dict) else {}
+    if not (fight.get("on") or combat.get("status") == "resolved_player_attack"):
+        return None
+    parts: list[str] = []
+    if is_event_turn(player_input):
+        parts.append("event")
+    if player_input and not str(player_input).startswith("__"):
+        parts.append("attempt")
+    if not parts:
+        return None
+    parts.append("reaction")
+    return parts
+
+
+def event_beat_index(roles: list[str], parts: list[str] | None = None) -> int:
+    """
+    The one beat an event turn hands the event to tell.
+
+    A fight's event part when the plan has one; otherwise the "act" beat, the beat meant for the turn's action (on
+    an event turn there is no player act, so the event is the action): the beats before it lead up to it, those
+    after it follow from it. Without an act beat (a two-beat plan: establish, pressure), the last beat, the one
+    that lands new pressure.
+    """
+    if parts and "event" in parts:
+        return parts.index("event")
+    if "act" in roles:
+        return roles.index("act")
+    return max(0, len(roles) - 1)
 
 
 def should_skip_consolidator(paragraph_count: int, density_score: int) -> bool:
@@ -3580,7 +3642,44 @@ def entity_roster(
     return rows
 
 
-def draft_narration_text(draft: dict[str, Any] | None, player_input: str = "") -> str:
+# Engine text the draft copied into its prose (Stell's play1 T7, row 184): "[[L4]]Ruined Tower" and
+# "[[Cbandit_1]]A bandit emerges ...". Two classes, by shape:
+#  * a reference handle, a kind letter and a slug ("@Cbandit_1", from the engine's "Resolved player references"
+#    note), bracketed, bare, or unwrapped by the label repair ("Cbandit_1"). No word of prose has an underscore.
+#  * a line that holds a code and no sentence (a heading: "[[L4]]Ruined Tower"), or a code glued to the start of a
+#    line's text with no space (op style). The heading goes; a glued code before a sentence goes, the sentence stays.
+_REF_HANDLE_RE = re.compile(r"(?<!\w)(?:\[\[|@)?[A-Z][a-z0-9]*(?:_[a-z0-9]+)+(?![a-z0-9_])(?:\]\])?")
+_DRAFT_CODE_RE = re.compile(r"\[\[(?:[A-Z]{1,3}\d{0,3}|L\d+|I\d+|E\d+|Q\d+)\]\]")
+_GLUED_LINE_CODE_RE = re.compile(r"^([ \t]*)\[\[(?:[A-Z]{1,3}\d{0,3}|L\d+|I\d+|E\d+|Q\d+)\]\](?=\S)", re.MULTILINE)
+_LABEL_LINE_WORDS_MAX = 6
+
+
+def clean_draft_engine_text(text: str) -> tuple[str, list[str]]:
+    """The draft's prose without engine handles and op-style code lines; and what was cut, for the ledger."""
+    cut: list[str] = []
+    out_lines: list[str] = []
+    for line in str(text or "").split("\n"):
+        handles = _REF_HANDLE_RE.findall(line)
+        if handles:
+            cut.extend(handles)
+            line = _REF_HANDLE_RE.sub("", line)
+            line = re.sub(r"[ \t]{2,}", " ", line)
+            line = re.sub(r"[ \t]+([,.;:!?])", r"\1", line)
+        if _DRAFT_CODE_RE.search(line):
+            plain = _DRAFT_CODE_RE.sub(" ", line).strip()
+            if plain and not re.search(r"[.!?\"”]", plain) and len(plain.split()) <= _LABEL_LINE_WORDS_MAX:
+                # A heading: a code and a name, no sentence. Nothing to tell.
+                cut.append(line.strip())
+                continue
+            glued = _GLUED_LINE_CODE_RE.match(line)
+            if glued:
+                cut.append(line[glued.end(1):glued.end()].strip())
+                line = _GLUED_LINE_CODE_RE.sub(r"\1", line, count=1)
+        out_lines.append(line)
+    return "\n".join(out_lines), cut
+
+
+def draft_narration_text(draft: dict[str, Any] | None, player_input: str = "", *, note: bool = False) -> str:
     if not isinstance(draft, dict):
         return ""
     text = str(draft.get("narration") or "").strip()
@@ -3590,6 +3689,15 @@ def draft_narration_text(draft: dict[str, Any] | None, player_input: str = "") -
             str(seg.get("text") or "") for seg in segments if isinstance(seg, dict)
         ).strip()
     text = _DSL_DIRECTIVE_LINE_RE.sub("", text)
+    text, cut = clean_draft_engine_text(text)
+    if cut and note:
+        try:
+            from app import turn_ledger
+
+            turn_ledger.note("prose", "draft_engine_text_cut", cut=[c[:80] for c in cut[:8]],
+                             why="engine handles and op-style code lines are not prose for the beats")
+        except Exception:
+            pass
     if player_input:
         # Lines the draft wrote for the player never reach the beat writer
         # (playtest #30). Checked before the collapse, while dialogue
@@ -3617,6 +3725,40 @@ def draft_slices(text: str, count: int) -> list[str]:
         slices[slot].append(unit)
         running += len(unit)
     return [" ".join(part).strip() for part in slices]
+
+
+def fight_slices(text: str, parts: list[str], player_input: str = "") -> list[str]:
+    """
+    The draft cut at the player's attempt, one slice per fight part (see fight_beat_parts).
+
+    The attempt's slice runs to the sentence where the player attacks (app/attack_line.players_attack_sentence) or
+    does the line's one act (act_told_in), and takes the sentences after it that still tell what the blow did
+    ("Your fist connects ..."); the reaction's slice is the rest. A part before the attempt (an event) gets what came
+    before the attack. With no such sentence, or no attempt this turn, the cut is by length (draft_slices).
+    """
+    count = len(parts)
+    if "attempt" not in parts:
+        return draft_slices(text, count)
+    from app import attack_line
+
+    units: list[str] = []
+    for block in _BLOCK_SPLIT_RE.split(str(text or "")):
+        units.extend(speech_units(block))
+    units = [u for u in units if u.strip()]
+    act = typed_act(player_input)
+    start = next((i for i, u in enumerate(units)
+                  if attack_line.players_attack_sentence(u) or act_told_in(u, act)), None)
+    if start is None:
+        return draft_slices(text, count)
+    end = start + 1
+    # The attack's passage, as attack_line reads it: at most PASSAGE_SENTENCES sentences that still tell the blow.
+    while end < len(units) and end - start < attack_line.PASSAGE_SENTENCES and attack_line.is_attack_sentence(units[end]):
+        end += 1
+    pieces: dict[str, list[str]] = {"attempt": units[:end] if parts[0] == "attempt" else units[start:end],
+                                    "reaction": units[end:]}
+    if parts[0] != "attempt":
+        pieces[parts[0]] = units[:start]
+    return [" ".join(pieces.get(p) or []).strip() for p in parts]
 
 
 def scene_facts(
@@ -3784,20 +3926,34 @@ def build_paragraph_briefs(
     current = context.get("current_location")
     if isinstance(current, dict):
         loc = str(current.get("name") or current.get("code") or "")
-    draft_text = draft_narration_text(draft, player_input)
+    draft_text = draft_narration_text(draft, player_input, note=True)
     state_ops = _state_ops_only(ops_summary)
     must_pool = _must_cover_candidates(context, player_input, state_ops, draft_text, draft)
     own_line = player_own_line(player_input)
     roster = entity_roster(context, draft, player_input=player_input, ops_summary=state_ops)
     may_mention = roster[:14]
     facts = scene_facts(context, draft, player_input, roster)
-    slices = draft_slices(draft_text, len(roles)) if draft_text else [""] * len(roles)
+    parts = [str(p) for p in budget.get("beat_parts") or []] if len(budget.get("beat_parts") or []) == len(roles) else []
+    if parts and draft_text:
+        slices = fight_slices(draft_text, parts, player_input)
+    else:
+        slices = draft_slices(draft_text, len(roles)) if draft_text else [""] * len(roles)
     quotes = player_quotes(player_input)
     real_input = bool(player_input) and not str(player_input).startswith("__")
+    # An event turn hands the event to one beat (Stell, 2026-12-15); a fight's attempt is told in its own beat.
+    event_index = event_beat_index(roles, parts) if is_event_turn(player_input) else None
+    attempt_index = parts.index("attempt") if "attempt" in parts else None
+    if parts:
+        from app import turn_ledger
+
+        turn_ledger.note("narration", "fight_beats", parts=parts,
+                         slices=[len(s) for s in slices], why="one paragraph per event, attempt and reaction")
     # The beat that answers the player: the first slice where someone other
     # than the player speaks, else the first beat.
     answer_index = 0
-    if real_input:
+    if attempt_index is not None:
+        answer_index = attempt_index
+    elif real_input:
         npc_lines = [i for i, piece in enumerate(slices) if _slice_has_npc_speech(piece, quotes)]
         player_line = [i for i, piece in enumerate(slices) if any(_is_player_line(s, quotes) for s in quoted_spans(piece))]
         if npc_lines:
@@ -3877,6 +4033,20 @@ def build_paragraph_briefs(
         if spoke and index > answer_index:
             brief["reply_status"] = REPLY_GIVEN_NOTE
             brief["player_intent"] = "Already answered above: " + _trim(player_input, 200)
+        # The one beat that tells the event or the attempt; the others are handed only their own part.
+        told_index = event_index if event_index is not None else attempt_index
+        if told_index is not None and index != told_index:
+            if index < told_index:
+                # Before it: the lead-up. The event has not happened yet in this paragraph.
+                brief["player_intent"] = ""
+            else:
+                brief["reply_status"] = REPLY_GIVEN_NOTE
+                brief["player_intent"] = "Already answered above: " + _trim(player_input, 200)
+            if attempt_index is not None:
+                for key in ("player_act", "act_outcome", "previous_act"):
+                    brief.pop(key, None)
+                brief["must_cover"] = [c for c in brief.get("must_cover") or []
+                                       if not str(c).startswith("Respond to player intent")]
         briefs.append(brief)
     # An unnamed figure is shown as what it is, not by its number (app/unnamed.py).
     from app.unnamed import story_names, story_view

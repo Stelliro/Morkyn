@@ -1834,18 +1834,19 @@ def apply_event_help_reputation(
     location_id: int | None,
     helper_npc_code: str = "",
     helped_player: bool = True,
+    reason: str = "helped_player_in_event",
 ) -> dict[str, Any]:
-    """Helping the player during an event can repair area rep and helper trust."""
+    """Helping the player during an event, or telling them the way, can repair area rep and helper trust."""
     out: dict[str, Any] = {"area": None, "npc": None, "association_repair": []}
     if not helped_player:
         return out
     if location_id:
         # Someone else's help: the area's goodwill moves, the player's karma does not (row 183).
         out["area"] = adjust_area_reputation(
-            conn, location_id=location_id, delta=3, reason="helped_player_in_event", player_act=False
+            conn, location_id=location_id, delta=3, reason=reason, player_act=False
         )
     if helper_npc_code:
-        out["npc"] = adjust_npc_trust(conn, helper_npc_code, 8, reason="helped_player_in_event")
+        out["npc"] = adjust_npc_trust(conn, helper_npc_code, 8, reason=reason)
         # Soften association: small trust to other locals
         others = conn.execute(
             "SELECT code FROM npcs WHERE location_id = ? AND code != ? LIMIT 6",
@@ -15493,10 +15494,13 @@ def resolve_turn_naming(state: dict[str, Any], player_input: str) -> dict[str, A
                 conn, player_input, known_names=known, turn=turn, player_name=player_name
             )
         if resolved.get("kind") == "self":
-            goes_by = str(player.get("public_name") or "").strip()
+            # Order (Stell, 2026-12-15: "yes an alias should take priority in introductions"): an active alias,
+            # then the public name, then the name.
+            alias = state.get("active_player_alias") if isinstance(state.get("active_player_alias"), dict) else {}
+            active_alias = str(alias.get("alias") or "").strip() if int(alias.get("active", 1) or 0) else ""
+            goes_by = active_alias or str(player.get("public_name") or "").strip()
             if goes_by and resolved.get("source") == "player":
                 resolved["name"] = goes_by
-            alias = state.get("active_player_alias") if isinstance(state.get("active_player_alias"), dict) else {}
             resolved["also"] = [str(v) for v in (player.get("name"), player.get("public_name"),
                                                  alias.get("alias")) if str(v or "").strip()]
             resolved["player_line"] = str(player_input or "").split("\n\n", 1)[0]
@@ -39401,9 +39405,15 @@ def _maybe_apply_event_help_reputation(
                 helper = str(s.get("code"))
                 break
     hostile_default = bool(payload.get("hostile_default"))
-    # Travel traveler / civilian base / quests: help is plausible
+    if kind == "travel_traveler":
+        # Meeting a traveller is not help (Stell, 2026-12-15: "no, it should not, however directions should
+        # count"). Play1 T5: the traveller event alone wrote area +3 and the traveller's trust +8. A direction
+        # the traveller (or anyone) tells the player is counted where it is told (local_intel._count_direction_help).
+        turn_ledger.note("reputation", "event_meeting_not_help", kind=kind, helper=helper or "",
+                         why="meeting someone is not help; a told direction is")
+        return None
+    # Civilian base / quests: help is plausible
     friendly_kinds = {
-        "travel_traveler",
         "travel_hidden_base",
         "quest_portal",
         "quest_force",

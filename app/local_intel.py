@@ -643,6 +643,8 @@ def resolve_direction(
         "reason": reason if chosen is not None or reason == "nobody" else reason,
         "wording": "",
         "place": chosen,
+        # Who answered: a told direction is that person's help (Stell, 2026-12-15: "directions should count").
+        "teller": str((npc or {}).get("code") or "").strip(),
     }
     if not hint["told"]:
         hint["wording"] = ""
@@ -1794,6 +1796,7 @@ def _record_hint(conn, hint: dict[str, Any] | None, turn: int, *, chart: dict[st
         f"Heard about {hint.get('label') or 'a place'}, {where}. "
         f"The map marks ({hint.get('x')}, {hint.get('y')})."
     )
+    _count_direction_help(conn, hint)
     if hint.get("reason") == "bribe" and _play_flag_on(conn, "economy_enabled"):
         # The prompt already told the direction; a purse emptied during the
         # turn pays nothing rather than going below zero. In base units (m1).
@@ -1805,6 +1808,33 @@ def _record_hint(conn, hint: dict[str, Any] | None, turn: int, *, chart: dict[st
             purse.add_units(conn, -price, cset)
             notes.append(f"You paid {currency.format_amount(price, cset)} for the direction.")
     return notes
+
+
+def _count_direction_help(conn, hint: dict[str, Any]) -> dict[str, Any] | None:
+    """A person who told the player the way helped them: the event-help effect, once per answer.
+
+    Stell (2026-12-15), asked whether meeting a traveller counts as help: "no, it should not, however directions
+    should count". The teller's trust and the area's standing move as for help in an event; karma does not (the
+    player did not act, row 183). Called only for a new mark (a repeat of a held mark returns before this), so
+    asking the same way again is not counted again.
+    """
+    teller = str(hint.get("teller") or "").strip()
+    if not teller:
+        return None
+    from app import turn_ledger
+
+    try:
+        from app.world import apply_event_help_reputation
+
+        row = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+        loc_id = int(row["current_location_id"]) if row and row["current_location_id"] else None
+        rep = apply_event_help_reputation(conn, location_id=loc_id, helper_npc_code=teller, helped_player=True,
+                                          reason="gave_directions")
+    except Exception as exc:
+        turn_ledger.note("reputation", "direction_help_failed", teller=teller, error=f"{type(exc).__name__}: {exc}"[:200])
+        return None
+    turn_ledger.note("reputation", "direction_help_counted", teller=teller, label=str(hint.get("label") or "")[:80])
+    return rep
 
 
 def _journal_map(conn, text: str) -> None:

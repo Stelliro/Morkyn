@@ -329,13 +329,14 @@ class Row183EventKarma(unittest.TestCase):
     def _karma(self) -> int:
         return int(S._scalar("SELECT karma FROM player WHERE id = 1") or 0)
 
-    def test_an_event_travellers_help_moves_the_area_not_karma(self):
+    def test_an_events_help_moves_the_area_not_karma(self):
         """T2, world event travel_traveler with no player line: 'UPDATE player SET karma = 3', reason
-        'area:L3:helped_player_in_event'."""
+        'area:L3:helped_player_in_event'. Since Stell's answer of 2026-12-15 a traveller event is no help at all
+        (tests/test_play1_answers.py); an event kind still counted as help (a hidden base) keeps karma still."""
         from app import world
 
         with S._notes() as notes:
-            rep = world._maybe_apply_event_help_reputation(kind="travel_traveler", payload={})
+            rep = world._maybe_apply_event_help_reputation(kind="travel_hidden_base", payload={})
         self.assertIsNotNone(rep)
         self.assertEqual(rep["area"]["delta"], 3)
         self.assertEqual(self._karma(), 0)
