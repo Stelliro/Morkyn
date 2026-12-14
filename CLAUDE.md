@@ -203,6 +203,10 @@ belong to, with the date).
     hide it"); where the sentence already describes the person the label is not printed again ("yes, drop
     the label"); the code letter is not always shown ("no, just show 'a woman'"; Claude's reading: the
     letter stays only when two at one place would look alike).
+  - Three more, same day (questions 36-38): talking with a stranger is not enough to show their trade by
+    itself: "no, talking is enough to roll a low level perception check in which you may get some simple
+    information like a job". What a stranger is doing ("at the door of the bakery") stays shown: "keep it".
+    A move prompt left unanswered when the player presses Continue or waits is withdrawn: "go away".
   - A held move is offered on screen: "yes, add a prompt on screen for held moves" ("Walk to the ruined
     tower? Yes / No"). Yes sends an ordinary turn asking for the move; the engine never moves the player
     from the prompt itself.
