@@ -157,6 +157,45 @@ belong to, with the date).
 
 ## Design decisions
 
+- **Answers to the census questions** (2026-12-14; Stell's own words are the fourth column of
+  QUESTIONS_FOR_STELL.md, the work items are q1-q16 in docs/TODO_NEXT.md):
+  - The census gets a switch in the settings UI: "we need to integrate it directly into the settings ui".
+  - "Traveller 1" and "Bandit 1" are handles, never names: "supposed to be placeholders ... for the llm to
+    reference, not so those labels stopped them from getting names". Outsiders and hostiles get real names
+    from the engine; the numbered label is only the reference.
+  - Strangers come on a plain street too: "their relation to the palyer should determine how likely they are
+    to walk up to the player (or chance)".
+  - A fight is not left for free: "a player should not be able to escape a fight without rolling agility or
+    some kind of strategic stat like throwing a smoke bomb and rolling stealth".
+  - What the narrator is handed follows the scene. In a fight a crowd is "combined into one fighting force
+    unless one stands out among the others" ("crowd of 15 individuals"); in a bar of 30, only "the individuals
+    the character is interacting with and or the individuals in the room, not all their details".
+  - People and towns are referenced by id (`@C1192`, `@T1`): "there is only 1 @C1192". Names on record go
+    behind the blinders so a new person or town cannot be given one already taken; someone of a family on
+    record is given only a first name. (Claude's reading, to confirm before building: the model is shown and
+    writes the ids, the engine writes the names into the story. It replaces renaming the map's start town.)
+  - Not every resident outdoors is handed to the narrator: "make npcs visible on the map within a certain
+    radius of the player ... maybe only 1 individual calls out to the player or none". Building insides get
+    maps of their own, so people inside are seen "without their presece being announced".
+  - Ageing is applied "when referenced or met", also "when an individual paths near the player".
+  - "each save should have its own database of names as long as we dont bloat the saves exponentially."
+  - Purchases: one small ask ("is this turn a purchase? if so communicate with database, how much currency
+    and the item"); the amount becomes its true value in the engine, out of the player's sight; barter goes
+    through "barter math"; a shop UI lists what the merchant sells and "add to cart" writes `@Iclothx15`
+    (15 cloth) into the text field.
+  - Prices: hidden benchmark items set the scale ("if this is down here and that costs more than that, this
+    should sit closer to this in value"), "possibly with the llms assistance on startup"; the engine still
+    moves the price around that base rate.
+  - Travel: "a week to a capital, but 2-3 days on foot between villages"; transport such as a horse; straight
+    to a town when the player has the resources, "stopped if they are attacked along the path"; road tiles to
+    follow, traders met along them.
+  - Contested job endings: "we eventually do need to add this in and soon". Rulers and officers from the
+    census: "yes". Era keywords ("frontier" says what level the "space" is at). Odd names stay: "just because
+    a name reads oddly should not determine if it should be kept or not". Names per people follow the theme,
+    "test this more". Plague, war and raid states are later features. Fallback maps: yes.
+  - Still open: 6 (totals after 400 days away) and 24 (a knock at a named person's house), explained to
+    Stell the same day; 4 (growing the name lists from Wikidata): "not sure, might be a good idea".
+
 - **Models sit in an `LLM` folder the player can find** (2026-12-07): "default install location for
   models is in the root folder as LLM or somewhere else easily accessable". `LLM` beside the exe or in
   the checkout; `~/Morkyn/LLM` for a Linux install (its home is hidden). Settings can point elsewhere
