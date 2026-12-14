@@ -360,7 +360,7 @@ Go top-down after c1. Each row is one job; the order is the recommended one.
 | q3 | Strangers on plain streets | Chance of walking up to the player follows their relation to the player (question 11). |
 | q4 | Leaving a fight takes a roll | Agility, or a strategic act such as a smoke bomb plus stealth (question 12). |
 | q5 | What the narrator is handed follows the scene | A fighting crowd as one force unless one stands out; in a busy room only the people being dealt with, the rest without detail (question 13). |
-| q6 | People and towns by id (`@C1192`, `@T1`) | One id per person and town; names on record behind the blinders; family members get a first name only. Confirm the reading with Stell before building (questions 14, 15). |
+| q6 | People and towns by id (`@C1192`, `@T1`) | One id per person and town; names on record behind the blinders; family members get a first name only. Confirmed by Stell 2026-12-14: the narrator writes the id, the engine or UI shows the name (questions 14, 15). |
 | q7 | People on the map within a radius; maps inside buildings | Residents outdoors are seen on the map and not all handed to the narrator; interiors get their own maps (question 17). Play-screen UI: Stell guides it. |
 | q8 | Ageing when referenced, met or passing near | No yearly sweep; a person's age is brought up to date when they come up (question 7). |
 | q9 | Each save keeps its own names | Without growing the save much (question 18; the name-list version stamp). |
@@ -371,3 +371,4 @@ Go top-down after c1. Each row is one job; the order is the recommended one.
 | q14 | Rulers and officers from the census | The town's highest household and its guard captain, from who lives there (question 22). |
 | q15 | Era keywords | "frontier", "medieval" and the like set the tech level of a style such as "space frontier salvage" (question 9). |
 | q16 | Plague, war and raid states | Later features feeding the death rolls (question 3). |
+| q17 | A knock that names a known person goes to their home | Walks to that person's own house; their household answers; only for people the player has met or been told about (question 24). |

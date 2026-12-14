@@ -158,7 +158,7 @@ belong to, with the date).
 ## Design decisions
 
 - **Answers to the census questions** (2026-12-14; Stell's own words are the fourth column of
-  QUESTIONS_FOR_STELL.md, the work items are q1-q16 in docs/TODO_NEXT.md):
+  QUESTIONS_FOR_STELL.md, the work items are q1-q17 in docs/TODO_NEXT.md):
   - The census gets a switch in the settings UI: "we need to integrate it directly into the settings ui".
   - "Traveller 1" and "Bandit 1" are handles, never names: "supposed to be placeholders ... for the llm to
     reference, not so those labels stopped them from getting names". Outsiders and hostiles get real names
@@ -172,8 +172,9 @@ belong to, with the date).
     the character is interacting with and or the individuals in the room, not all their details".
   - People and towns are referenced by id (`@C1192`, `@T1`): "there is only 1 @C1192". Names on record go
     behind the blinders so a new person or town cannot be given one already taken; someone of a family on
-    record is given only a first name. (Claude's reading, to confirm before building: the model is shown and
-    writes the ids, the engine writes the names into the story. It replaces renaming the map's start town.)
+    record is given only a first name. The model is shown and writes the ids and the names are put in for
+    the player (Stell, same day: "yes, an @id should be used to reference a character in which the game
+    engine/ui replaces it for the name"). It replaces renaming the map's start town.
   - Not every resident outdoors is handed to the narrator: "make npcs visible on the map within a certain
     radius of the player ... maybe only 1 individual calls out to the player or none". Building insides get
     maps of their own, so people inside are seen "without their presece being announced".
@@ -193,8 +194,10 @@ belong to, with the date).
     census: "yes". Era keywords ("frontier" says what level the "space" is at). Odd names stay: "just because
     a name reads oddly should not determine if it should be kept or not". Names per people follow the theme,
     "test this more". Plague, war and raid states are later features. Fallback maps: yes.
-  - Still open: 6 (totals after 400 days away) and 24 (a knock at a named person's house), explained to
-    Stell the same day; 4 (growing the name lists from Wikidata): "not sure, might be a good idea".
+  - Days more than 400 behind on a tile stay applied as totals: "q6 keep totals". A knock that names a
+    known person walks to that person's own home: "q24 yes" (Claude's limit, told to Stell: only for people
+    the player has met or been told about).
+  - Still open: 4 (growing the name lists from Wikidata): "not sure, might be a good idea".
 
 - **Models sit in an `LLM` folder the player can find** (2026-12-07): "default install location for
   models is in the root folder as LLM or somewhere else easily accessable". `LLM` beside the exe or in
