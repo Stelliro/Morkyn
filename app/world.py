@@ -38390,6 +38390,22 @@ def play_turn(
                 census_play._flush_report()
         except Exception as exc:
             turn_ledger.note("census", "death_sync_crashed", error=f"{type(exc).__name__}: {exc}"[:200])
+    # Talking with a stranger rolls a low perception check that may show their job (app/notice_job.py, Stell
+    # 2026-12-15). After the prose: the narrator is never handed it; a success shows in this response's rolls only.
+    notice_checks: list[dict[str, Any]] = []
+    if census_on and input_kind == "player" and not used_fallback:
+        try:
+            from app import notice_job
+
+            with connect().closing() as c_notice:
+                notice_checks = notice_job.after_turn(
+                    c_notice, context=context,
+                    conversation_turn=(prompt_context or {}).get("conversation_turn")
+                    if isinstance(prompt_context, dict) else context.get("conversation_turn"),
+                    player_input=actual_player_input, turn=_turn_value(c_notice))
+                c_notice.commit()
+        except Exception as exc:
+            turn_ledger.note("notice", "job_roll_crashed", error=f"{type(exc).__name__}: {exc}"[:200])
     # People this turn created did not exist when the pin above ran, so their
     # first scene never pinned them (7B run 7: Oriel was "his voice" on T1 and
     # "she" from T2). Pin them from the prose that shipped.
@@ -38629,7 +38645,8 @@ def play_turn(
         "input_kind": input_kind,
         "debug_trace_path": debug_trace_path or "",
         "debug": debug_bundle,
-        "skill_checks": skill_check_results or result.get("skill_checks") or [],
+        # The engine's passive notice roll (app/notice_job.py) is shown after the turn's own checks, here only.
+        "skill_checks": [*(skill_check_results or result.get("skill_checks") or []), *notice_checks],
         # Amounts the server rolled this turn, alongside skill_checks so the UI
         # can show both kinds of dice in one place.
         "dice_rolls": (state or {}).get("dice_rolls") or {},

@@ -33,6 +33,10 @@ Two more rules (Stell, 2026-12-15):
     dropped where the sentence already describes her?" "yes, drop the label." When the words just before an
     unknown person's ``[[B]]`` already describe a person (``described_span``), the text is sent as
     ``the [[B|woman at the counter]]``: the page links the description itself and prints no label.
+
+And one more (Stell, 2026-12-15): "talking is enough to roll a low level perception check in which you may get some
+simple information like a job". A success of that roll (app/notice_job.py) keeps ``SEEN_JOB_FIELDS`` of the person;
+the name stays unknown, the label unchanged, everything else hidden.
 """
 from __future__ import annotations
 
@@ -118,6 +122,9 @@ def people(conn) -> dict[int, dict[str, Any]]:
     state = census_play.load_state(conn)
     known = {str(c) for c in state.get("known") or []}
     known_out = {str(i) for i in state.get(census_play.KNOWN_OUTSIDERS_KEY) or []}
+    from app.notice_job import job_noticed
+
+    job_seen = job_noticed(state)
     board = load_encounter(conn)
     fighting = {str(f.get("code") or "").upper() for f in (board.get("foes") or []) if isinstance(f, dict)} \
         if board.get("active") else set()
@@ -140,7 +147,7 @@ def people(conn) -> dict[int, dict[str, Any]]:
         code = str(row.get("code") or "").upper()
         entry = {"id": rid, "name": name, "code": code, "location_id": int(row.get("location_id") or 0),
                  "known": name_known(row, known, known_out), "shown_as": name, "role": str(row.get("role") or ""),
-                 "foe_word": ""}
+                 "foe_word": "", "job_seen": str(rid) in job_seen}
         if not entry["known"]:
             word = _foe_word(row) if code in fighting else ""
             entry["foe_word"] = word
@@ -230,6 +237,9 @@ HIDDEN_FIELDS = (
     "principles", "rank", "power_rank", "known_facts", "workplace", "workplace_id", "workplace_plot", "duty",
     "stat_profile", "skill_profile", "kind",
 )
+# What a job noticed in talk shows again (Stell, 2026-12-15: "talking is enough to roll a low level perception check
+# in which you may get some simple information like a job"; app/notice_job.py rolls it). Only these of HIDDEN_FIELDS.
+SEEN_JOB_FIELDS = ("role", "trade", "job", "occupation")
 # A fact the engine filed as told to the player is theirs to see (world.py, the kinship bond).
 _TOLD_PREFIX = "To the player:"
 # "6 others working: 1 cutpurse's lookout, 1 drover" -> "6 others working": who the unseated are is not seen.
@@ -255,8 +265,10 @@ def hide_unmet(record: dict[str, Any], person: dict[str, Any]) -> dict[str, Any]
     if person.get("known"):
         return record
     foe = str(person.get("foe_word") or "")
+    # A job noticed by the talk's perception roll (app/notice_job.py): what they do for a living shows, nothing else.
+    job = SEEN_JOB_FIELDS if person.get("job_seen") and not foe else ()
     for key in HIDDEN_FIELDS:
-        if key not in record:
+        if key not in record or key in job:
             continue
         if foe and key == "kind":
             continue  # a foe of the open fight: its kind is plain to see

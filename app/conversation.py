@@ -707,6 +707,17 @@ def venue_entry_kind(player_input: str) -> str:
     return str(venues.venue_kind_from_name(text.lower()) or "")
 
 
+def talks(player_input: str) -> bool:
+    """The player's line deals with someone: speech, a "you", a question, a name called, or a word of talking,
+    trading or greeting (``resolve``'s own test, less the bare commands such as "Look around"). "I look at @B" and
+    "I watch the woman across the street" are not talk."""
+    text = own_text(player_input)
+    if not text:
+        return False
+    return bool(is_speech(player_input) or _SECOND_PERSON_RE.search(text) or _TALK_VERB_RE.search(text)
+                or "?" in text or _VOCATIVE_START_RE.search(text))
+
+
 def resolve(context: dict[str, Any], player_input: str, state: dict[str, Any] | None = None) -> dict[str, Any]:
     """
     Who this line is said to. Deterministic; no model call.
