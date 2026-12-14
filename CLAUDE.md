@@ -171,6 +171,9 @@ belong to, with the date).
     appear." The screen shows what can be seen; the label becomes the name when it is learned; on the map a
     label shows only on hover.
   - The cart code is `@BIclothx15`, not `@Iclothx15`: "BI meaning 'buy item'".
+  - A held move is offered on screen: "yes, add a prompt on screen for held moves" ("Walk to the ruined
+    tower? Yes / No"). Yes sends an ordinary turn asking for the move; the engine never moves the player
+    from the prompt itself.
 
 - **Answers to the census questions** (2026-12-14; Stell's own words are the fourth column of
   QUESTIONS_FOR_STELL.md, the work items are q1-q17 in docs/TODO_NEXT.md):
