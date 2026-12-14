@@ -4,7 +4,7 @@
   <img src="Media/morkyn-cover.png" alt="Mørkyn: the model narrates, the game decides what is true" width="72%" />
 </p>
 
-**Version `0.11.8`** (work in progress) · the 0.11 batch after the `0.10.0-dev` pre-releases; each push is the next patch, `0.11.9`, `0.11.10` (see [CHANGELOG](CHANGELOG.md)). Last stable: [`0.11.4`](https://github.com/Stelliro/Morkyn/releases/tag/v0.11.4). Previous stable: [`0.9.12`](https://github.com/Stelliro/Morkyn/releases/tag/v0.9.12).
+**Version `0.11.9`** (work in progress) · the 0.11 batch after the `0.10.0-dev` pre-releases; each push is the next patch, `0.11.10`, `0.11.11` (see [CHANGELOG](CHANGELOG.md)). Last stable: [`0.11.4`](https://github.com/Stelliro/Morkyn/releases/tag/v0.11.4). Previous stable: [`0.9.12`](https://github.com/Stelliro/Morkyn/releases/tag/v0.9.12).
 
 ## This is not the usual AI RPG
 
@@ -374,6 +374,7 @@ Further reading: [docs/NarrationPipeline.md](docs/NarrationPipeline.md) · [docs
 
 ### Latest
 
+- **0.11.9 (work in progress):** fixes from the first playtest of the pre-made people (still behind `AI_RPG_CENSUS`, off by default): an ambush is a real fight before the story is written, the story can no longer move you on a turn you did not write, people met on the road keep one name, and job offers post only where their giver is. A move the game held is offered on screen (Yes / No), and a person whose name you have not learned is shown as what you can see. The Linux build no longer hides AMD and Intel cards from the Vulkan engine. Notes: [changelogs/0.11.md](changelogs/0.11.md).
 - **0.11.8 (work in progress):** a Vulkan engine for AMD and Intel GPUs on Windows and Linux (the Windows one has not run on a real card yet); a model bigger than such a card's memory is split between the card and the processor instead of failing to load. Notes: [changelogs/0.11.md](changelogs/0.11.md).
 - **0.11.7 (work in progress):** running your own model is easier. The game says where to get a model and downloads one for you (the download waits out a cut connection); models live in an `LLM` folder, typed or browsed in Settings; an AMD or Intel GPU gets the CPU engine instead of none; KoboldCpp or LM Studio connect with no API key; the Linux window no longer opens black; saves are backed up before an update changes them. Notes: [changelogs/0.11.md](changelogs/0.11.md).
 - **0.11.6 (work in progress):** bug fixes. The Linux window holds about 600 MB instead of growing until the system kills it, and Pop out floats the panel on Linux; the default model is found among several; job pay follows the giver's means; Go in takes the turn; companions stay through quiet turns; checks roll only for your own acts. Notes: [changelogs/0.11.md](changelogs/0.11.md).

@@ -178,6 +178,10 @@ belong to, with the date).
     appear." The screen shows what can be seen; the label becomes the name when it is learned; on the map a
     label shows only on hover.
   - The cart code is `@BIclothx15`, not `@Iclothx15`: "BI meaning 'buy item'".
+  - Three follow-ups on those labels, same day: a stranger's trade and summary are hidden until met ("yes,
+    hide it"); where the sentence already describes the person the label is not printed again ("yes, drop
+    the label"); the code letter is not always shown ("no, just show 'a woman'"; Claude's reading: the
+    letter stays only when two at one place would look alike).
   - A held move is offered on screen: "yes, add a prompt on screen for held moves" ("Walk to the ruined
     tower? Yes / No"). Yes sends an ordinary turn asking for the move; the engine never moves the player
     from the prompt itself.

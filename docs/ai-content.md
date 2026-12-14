@@ -62,6 +62,8 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 | `app/name_registry.py`, `app/names/` | Used by app/cast.py (`naming_plan`: registry by culture, era, setup style and the tile's peoples; `family_key` per household) and app/census.py (newborns). Name registries by culture and era: one JSON file each (given names per sex, family names or the culture's second-name rule, name order, `source`, `licence`) plus syllable tables in the module for invented fantasy and far-future peoples. `registry_for(culture, era)`, `given_names`, `family_names`, `render`, `draw_full_name(rand, culture, era, sex, used, family=None)`. The older pools in app/example_pools.py are unchanged |
 | `app/day_plan.py` | Where a census person is, from the clock (behind `AI_RPG_CENSUS`; not wired to turns yet). `plan_for(person, tile_plots, seed, day)` (stops with minutes: home, work by app/shifts.py, meal, evening place, walking legs by the town's roads), `where(person, plan, minute, day)`, `who_is_at`, `who_is_on_street`, `meetings_on_walk` (seeded roll, `meet_chance(affinity)`), `mark_elsewhere` / `away_ids` (settings row `census_away`). app/census.py adds `export_slot` / `import_slot` (a slot carries the changes since creation), `rewind_to_day` / `on_rewind` |
 | `app/census_play.py` | The census in play (behind `AI_RPG_CENSUS`). `spot_of` maps the player's place row to a tile and plot or street point; seating makes `npcs` rows from census people who are here by app/day_plan.py (`npcs.cast_id`, `cast.npc_id`; eight in detail, `others_here` for the rest), moves seated people by their day unless held, binds a model-proposed person to a census person or a numbered outsider, resolves venue keepers. The trigger `npcs_identity_lock` (app/db.py) restores name, pronouns, role and workplace of a census person and logs to `npc_identity_refusals`; `refusals_to_ledger` notes them. Context keys: `doing`, `passing`, `name_known`, `others_here` |
+| `app/shown_as.py` | What the page is shown of a person (census on): `page_view` (the JSON response class set in `app/main.py`) gives every person record `shown_as`, the name once known, else a sight label; an unknown person's real name is swapped out of every response the page reads. |
+| `app/move_offer.py` | The move the engine held, kept as one offer (`settings.held_move_offer`): `after_turn` reads the movement report's `held_offer`, the state carries `move_offer`, and it ends on an answer, the player's own turn or a change of place. |
 | `app/name_repair.py` | After the draft (census on): finds name words by lookup (registries, census) that belong to nobody handed to the narrator, asks once per sentence which listed person it is about (phase `name_repair`), writes that person's name in, or cuts the sentence and notes it. Real people elsewhere are left. At most 3 a turn |
 | `app/check_outcome.py` | Holds the prose to a non-attack check's roll. `tells_opposite(draft, check, ask, report)` says whether the draft tells the opposite outcome (two opposite yes/no asks, then one per sentence) and which sentences; `world.hold_prose_to_checks` (called in play_turn) cuts a failed or partial check's success sentences, keeps the first sentence and the player's quotes, and marks the roll `unrepaired` below the floor. Attacks are app/attack_line.py's; social checks are not read |
 | `app/kind_acts.py` | Kind acts with no check: thanks, friendship or offered help in the player's line, a help act, or a gift the Clerk applied, to the one person addressed, raise affinity and trust a little through relationships.RELATIONSHIP_EVENTS (kind_word_npc, small_help_npc, gift_npc), capped, one per person per turn; called from world.apply_turn, no model call |
@@ -106,7 +108,10 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 
 Newest first. One line per release; the full record is CHANGELOG.md.
 
-**Unreleased (next: 0.11.9)**
+**Unreleased (next: 0.11.10)**
+- Nothing yet.
+
+**0.11.9 (2026-12-15, work in progress)**
 - packaging/morkyn.spec drops libstdc++ and libgcc_s from a Linux build (SYSTEM_ONLY_LIBS): the bundled, older
   copy stopped Mesa's Vulkan drivers loading, so the Vulkan pack saw no AMD or Intel card. package.yml fails a
   Linux build that carries either.
@@ -124,6 +129,16 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   name_registry.second_name_for_sex; narration_pipeline.keep_beat_order / typed_act / act_told_in;
   adjust_area_reputation(player_act=False); turn_ledger._is_game_file (code sites in a frozen build).
   tests/test_play1_road.py, test_play1_prose.py, test_play1_engine.py.
+- Play1 answers (Stell, 2026-12-15): world.resolve_turn_naming gives an active alias first;
+  narration_pipeline.event_beat_index (an event to one beat), fight_beat_parts / fight_slices (event, attempt,
+  reaction), clean_draft_engine_text (#184); a traveller event is not help, local_intel teller +
+  world._count_direction_help; tests/test_play1_answers.py.
+- app/move_offer.py: a held move kept as settings.held_move_offer (in the rewind snapshot), state.move_offer,
+  POST /api/move-offer/dismiss, static/app.js renderHeldMoveOffer (Yes sends a turn); tests/test_play1_move_offer.py.
+- app/shown_as.py: census on, every JSON response goes through main's page_view; shown_as per person (name once
+  known, else a sight label; a code letter only when two look alike), the real name of an unknown person does not
+  leave the server; static/app.js entityLabel reads shown_as; a typed code tag no longer teaches a name;
+  tests/test_play1_shown_as.py.
 
 **0.11.8 (2026-12-13, work in progress)**
 - The Vulkan engine pack is built by .github/workflows/vulkan-pack.yml (by hand; attach=true uploads) and checked
