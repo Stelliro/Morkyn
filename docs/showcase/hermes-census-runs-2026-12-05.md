@@ -288,3 +288,7 @@ quoted at the engine's 50 silver and bought at it; holds ended 4 times on walks.
 | N4 | A met person's pronoun in someone else's mouth | T8: the drover on the water carrier (she): "I've seen him around". |
 | N5 | The engine's quote beside the story's own price | T3: "A loaf ranges from 500 to 1000 silver pieces" then the engine's "asks 50 silver". The save follows the engine. |
 | N6 | Prose | The story speaks the player's lines in half the turns; the keeper's looks change turn to turn; "You have a copper in your pocket, and not even that." against a purse of 11 gold. Older classes. |
+
+N1 to N4 were fixed on 2026-12-14 (tests/test_census_run12.py); N5 and N6 are open. None of the run 12
+fixes has run on the 8B: Stell stopped the agent-played loop here ("dont run the playtest loop again
+ill run the game next time for a playtest"), so the next live check is Stell's own playtest.

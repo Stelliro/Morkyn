@@ -67,6 +67,11 @@ belong to, with the date).
 - **Playtests: log only.** While Stell is playtesting, log each reported issue in
   docs/PLAYTEST_ISSUES.md (where, what, evidence, first guess at cause) and acknowledge. No fixes
   until Stell says testing is done (2026-10-05).
+- **The agent-played playtest loop is off; Stell plays the next one** (2026-12-14): "dont run the
+  playtest loop again ill run the game next time for a playtest". No agent-played 8B run (short
+  stage or long) is started until Stell asks; the census fix/re-run loop ended at run 12
+  (docs/showcase/hermes-census-runs-2026-12-05.md). Unit tests and the full suite still run. Same
+  day: "please ensure all sub agents are using opus 5.5" (every sub-agent, `model: "opus"`).
 - **Issue log: no duplicates.** One row per root cause; a recurrence gets a dated "Reopened ..."
   note on the existing row (2026-10-13).
 - **Report my own mistakes plainly**, with the facts and what I did instead. Say when something
