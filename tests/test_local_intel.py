@@ -479,9 +479,26 @@ class LocalIntelTests(unittest.TestCase):
 
     def test_day_tick_posts_and_lapses_without_touching_an_accepted_job(self):
         conn = self._conn()
+        # A person's offer posts only while the player is with someone they have
+        # dealt with (row 177), so the givers stand here and have spoken with the player.
+        here = int(conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()[0])
+        for npc_id in (9, 10, 11, 12):
+            conn.execute(
+                "INSERT INTO npcs (id, code, location_id, name, role) VALUES (?, ?, ?, ?, 'baker')",
+                (npc_id, f"Z{npc_id}", here, f"Giver {npc_id}"),
+            )
+            conn.execute(
+                "INSERT INTO conversations (turn, npc_id, summary) VALUES (1, ?, 'spoke')", (npc_id,),
+            )
+            # A quiet clock until the test sets each one, so meeting them rolls nothing of its own.
+            conn.execute(
+                "INSERT INTO quest_clocks (subject_key, offers, chance, phase, phase_day, quest_id, last_day) "
+                "VALUES (?, 0, 0, 'waiting', 1, 0, 1)",
+                (f"npc:{npc_id}",),
+            )
         conn.execute(
             """
-            INSERT INTO quest_clocks (subject_key, offers, chance, phase, phase_day, quest_id, last_day)
+            INSERT OR REPLACE INTO quest_clocks (subject_key, offers, chance, phase, phase_day, quest_id, last_day)
             VALUES ('npc:9', 1, 100, 'waiting', 1, 0, 1)
             """
         )
@@ -501,7 +518,7 @@ class LocalIntelTests(unittest.TestCase):
         )
         conn.execute(
             """
-            INSERT INTO quest_clocks (subject_key, offers, chance, phase, phase_day, quest_id, last_day)
+            INSERT OR REPLACE INTO quest_clocks (subject_key, offers, chance, phase, phase_day, quest_id, last_day)
             VALUES ('npc:10', 1, 100, 'waiting', 1, 0, 1)
             """
         )
@@ -514,21 +531,24 @@ class LocalIntelTests(unittest.TestCase):
         clock = conn.execute("SELECT phase, quest_id FROM quest_clocks WHERE subject_key = 'npc:10'").fetchone()
         self.assertEqual(clock["phase"], "waiting")
         self.assertEqual(int(clock["quest_id"]), 0)
+        before = int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM quests").fetchone()[0])
         conn.execute(
             """
-            INSERT INTO quest_clocks (subject_key, offers, chance, phase, phase_day, quest_id, last_day)
+            INSERT OR REPLACE INTO quest_clocks (subject_key, offers, chance, phase, phase_day, quest_id, last_day)
             VALUES ('npc:11', 1, 100, 'waiting', 1, 0, 1)
             """
         )
         tick_quest_clocks(conn, from_day=1, to_day=5)
-        rows = conn.execute("SELECT status FROM quests WHERE notes = 'clock:npc:11'").fetchall()
+        rows = conn.execute(
+            "SELECT status FROM quests WHERE notes = 'clock:npc:11' AND id > ?", (before,),
+        ).fetchall()
         self.assertEqual(len(rows), 2)
         self.assertTrue(all(item["status"] == "expired" for item in rows))
         fresh = {"offers": 1, "chance": 100, "phase": "waiting", "phase_day": 5, "quest_id": 0, "last_day": 4}
         # The day a month starts does not post.
         conn.execute(
             """
-            INSERT INTO quest_clocks (subject_key, offers, chance, phase, phase_day, quest_id, last_day)
+            INSERT OR REPLACE INTO quest_clocks (subject_key, offers, chance, phase, phase_day, quest_id, last_day)
             VALUES ('npc:12', ?, ?, ?, ?, 0, ?)
             """,
             (fresh["offers"], fresh["chance"], fresh["phase"], fresh["phase_day"], fresh["last_day"]),

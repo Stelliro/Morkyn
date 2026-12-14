@@ -281,8 +281,11 @@ class StartWithAMap(unittest.TestCase):
         self.assertLessEqual(len(seated), 8)
         view = prompts._place_view(seen["context"]) or {}
         names = [p.get("name") for p in view.get("people") or []]
-        for row in seated:
-            self.assertIn(row["name"], names)
+        # Outdoors the narrator reads the first STREET_HANDED_MAX of them; the rest are the counted line (row 182).
+        from app import census_play
+
+        seated = seated[:census_play.STREET_HANDED_MAX]
+        self.assertEqual(sorted(names), sorted(row["name"] for row in seated))
         people = {p["name"]: p for p in view.get("people") or []}
         first = people[seated[0]["name"]]
         # An open shop's keeper or staff first, then people in the street, then people passing. A keeper seen
@@ -323,7 +326,10 @@ class StartWithAMap(unittest.TestCase):
             seated = [r["cast_id"] for r in conn.execute(
                 "SELECT cast_id FROM npcs WHERE COALESCE(cast_id, '') != '' ORDER BY id").fetchall()]
             self.assertEqual(seated, [p["id"] for p in ordered[:census_play.SEAT_MAX]])
-            self.assertEqual(state["others"], census_play.others_line(ordered[census_play.SEAT_MAX:]))
+            # Outdoors, with nobody dealt with yet, only STREET_HANDED_MAX are handed in detail (row 182).
+            cap = census_play.STREET_HANDED_MAX
+            self.assertEqual(len(state["doing"]), cap)
+            self.assertEqual(state["others"], census_play.others_line(ordered[cap:]))
             # Twenty minutes on: whoever of them is still in view comes before anyone not yet met.
             later = census_play._order(conn, census_play.people_at(conn, spot, minute + 20), spot)
             met = [i for i, p in enumerate(later) if int(p.get("npc_id") or 0)]

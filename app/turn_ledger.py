@@ -377,7 +377,7 @@ _MON_LOCK = threading.Lock()
 
 def _on_handled(code, _offset, exc):
     filename = code.co_filename.replace("\\", "/")
-    if "/app/" not in filename or filename.endswith("turn_ledger.py"):
+    if not _is_game_file(filename) or filename.endswith("turn_ledger.py"):
         return None
     ledger = current()
     if ledger is not None:
@@ -551,12 +551,24 @@ def _short_file(name: str) -> str:
     return name.replace("\\", "/").rsplit("/", 1)[-1]
 
 
+def _is_game_file(name: str, dirs: tuple[str, ...] = ("app",)) -> bool:
+    """True when a code object's file is one of the game's own modules.
+
+    From source the file is absolute (/home/.../app/world.py); in a PyInstaller
+    build a module from the PYZ archive is relative (app/world.py, or
+    app\\world.py on Windows), so the folder is matched as a path part, with or
+    without anything before it (row 180).
+    """
+    path = "/" + name.replace("\\", "/").lstrip("/")
+    return any(f"/{d}/" in path for d in dirs)
+
+
 def _app_frames(limit: int = FRAMES, skip_files: tuple[str, ...] = _SKIP_FILES) -> list[str]:
     frames: list[str] = []
     frame = sys._getframe(2)
     while frame is not None and len(frames) < limit:
         name = frame.f_code.co_filename.replace("\\", "/")
-        if ("/app/" in name or "/tools/" in name) and not name.endswith(skip_files):
+        if _is_game_file(name, ("app", "tools")) and not name.endswith(skip_files):
             frames.append(f"{_short_file(name)}:{frame.f_lineno} {frame.f_code.co_name}")
         frame = frame.f_back
     return frames

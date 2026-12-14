@@ -12,7 +12,8 @@ nothing here is called.
     the player's street (day_plan.street_view), now. Up to SEAT_MAX of them are seated: each gets an
     ``npcs`` row made by the engine from the census record (``npcs.cast_id``
     and ``cast.npc_id`` point at each other), chosen keeper and staff first,
-    then people the player has met, then by seed. The rest are a count by
+    then people the player has met, then by seed; on a street only the people the
+    player is dealing with and STREET_HANDED_MAX others are handed in detail. The rest are a count by
     trade for the narrator ("11 others drinking: 3 carters, 2 masons"). A
     seated person whose day takes them elsewhere is moved where their day
     says, unless they are held (the player spoke with or fought them last
@@ -54,6 +55,9 @@ from app import turn_ledger
 from app.rng import seed_from
 
 SEAT_MAX = 8
+# Outdoors (a street, a square), beyond the people the player is dealing with, at most this many others are
+# handed in detail; the rest are the counted others line (row 182, Stell 2026-12-14).
+STREET_HANDED_MAX = 2
 SEATING_KEY = "census_seating"
 # How long the story keeps a person it moved before their day takes them back (minutes).
 STORY_AWAY_MINUTES = 240
@@ -972,12 +976,53 @@ def note_story_venues(conn, here: int, narration: str, turn: int) -> list[int]:
     return found[:3]
 
 
-def seat_turn(conn, *, pre_rows: dict | None = None, reason: str = "turn") -> dict[str, Any] | None:
+def _named_in(line: str, person: dict[str, Any], code: str = "") -> bool:
+    """The player's line names this person: their full or first name, or their row's code (@A, [[A]])."""
+    text = str(line or "")
+    if not text.strip():
+        return False
+    if code and re.search(r"(?:@|\[\[)" + re.escape(code) + r"(?![A-Za-z0-9])", text, re.I):
+        return True
+    name = str(person.get("name") or "").strip()
+    forms = [name] + [w for w in name.split()[:1] if len(w) >= 3 and w != name]
+    return any(form and re.search(r"(?<![\w'])" + re.escape(form) + r"(?![\w'])", text, re.I) for form in forms)
+
+
+def _dealing_with(conn, people: list[dict[str, Any]], state: dict[str, Any], here: int, minute: int,
+                  line: str = "") -> set[str]:
+    """Census ids of the people in view the player is dealing with: always handed in detail on a street.
+
+    The keeper of a shop the story walked the player to (at hand), someone held with the player (spoken with or
+    fought and not left), someone the story or a binding took out of their day to be with the player, a party
+    member, and anyone the player's line names.
+    """
+    from app import day_plan
+
+    away = day_plan.away_ids(conn, minute)
+    party = _party_cast_ids(conn)
+    out: set[str] = set()
+    for p in people:
+        cid = str(p["id"])
+        npc_id = int(p.get("npc_id") or 0)
+        row = npc_row_of(conn, p) if (npc_id or line) else None
+        code = str(row["code"] or "") if row is not None else ""
+        if (p.get("at_hand") or cid in away or cid in party
+                or (npc_id and _hold_ok(state, npc_id, here)) or _named_in(line, p, code)):
+            out.add(cid)
+    return out
+
+
+def seat_turn(conn, *, pre_rows: dict | None = None, reason: str = "turn", line: str = "") -> dict[str, Any] | None:
     """Seat the people at the player's place now; move those whose day took them away. Never raises.
 
     ``pre_rows`` (play_turn's pre-snapshot rows) gets every row this changes
     before it changes it, and the npcs id before the first new row, so a rewind
     takes the seating back.
+
+    On a street (row 182, Stell 2026-12-14: outdoors "maybe only 1 individual calls out to the player or none")
+    the people the player is dealing with (``_dealing_with``; ``line`` is the player's words) are handed in
+    detail, and at most STREET_HANDED_MAX others; the rest seated still get their rows (the engine binds, repairs
+    and picks by them) but are the counted others line, out of the place's people. Indoors is unchanged.
     """
     from app import census, day_plan
     from app import world as W
@@ -1020,6 +1065,11 @@ def seat_turn(conn, *, pre_rows: dict | None = None, reason: str = "turn") -> di
         doing: dict[str, str] = {}
         passing: dict[str, str] = {}
         rest: list[dict[str, Any]] = []
+        street = spot.get("plot") is None and spot.get("point") is not None
+        dealing = _dealing_with(conn, ordered, state, here, minute, line) if street else set()
+        if dealing:
+            ordered = [p for p in ordered if str(p["id"]) in dealing] + [p for p in ordered if str(p["id"]) not in dealing]
+        others_handed = 0
         for p in ordered:
             if len(seated_ids) >= SEAT_MAX:
                 rest.append(p)
@@ -1029,6 +1079,13 @@ def seat_turn(conn, *, pre_rows: dict | None = None, reason: str = "turn") -> di
                 rest.append(p)
                 continue
             seated_ids.add(npc_id)
+            if street and str(p["id"]) not in dealing:
+                if others_handed >= STREET_HANDED_MAX:
+                    # Seated (a row, a code: the engine can bind, repair and pick them) but not handed in detail:
+                    # counted in the others line and kept out of the place's people (out_of_view_ids).
+                    rest.append(p)
+                    continue
+                others_handed += 1
             doing[str(npc_id)] = str(p.get("doing") or "")
             if spot.get("point") is not None and p.get("heading_name"):
                 passing[str(npc_id)] = str(p.get("heading_name") or "")
@@ -1073,8 +1130,12 @@ def seat_turn(conn, *, pre_rows: dict | None = None, reason: str = "turn") -> di
         held = state.get("held") if isinstance(state.get("held"), dict) else {}
         state["held"] = {k: v for k, v in held.items() if int(v or 0) == here}
         save_state(conn, state)
+        if street and rest:
+            turn_ledger.note("census", "street_others_counted", handed=len(doing), counted=len(rest),
+                             dealing=len(dealing), others_max=STREET_HANDED_MAX,
+                             why="outdoors only the people dealt with and a few others are handed in detail")
         if reason == "opening":
-            _start_note(conn, spot, len(seated_ids), len(rest))
+            _start_note(conn, spot, len(doing), len(rest))  # handed in detail, and counted
         return {"spot": {k: spot[k] for k in ("city_id", "cx", "cy", "plot", "kind")}, "seated": sorted(seated_ids),
                 "others": len(rest), "reason": reason}
     except Exception as exc:
@@ -1237,7 +1298,8 @@ def _venue_name(conn, spot: dict[str, Any]) -> str:
     return str(plot.get("name") or "").strip()
 
 
-def walk_end_people(conn, spot: dict[str, Any], left_plot: int | None = None) -> tuple[list[dict[str, Any]], str]:
+def walk_end_people(conn, spot: dict[str, Any], left_plot: int | None = None,
+                    line: str = "") -> tuple[list[dict[str, Any]], str]:
     """(the people at the walk's end, shaped as the narrator's people rows; the count line of the rest).
 
     Nobody is seated or moved: a person with a row keeps its code, one not yet met has none until the seating
@@ -1258,6 +1320,7 @@ def walk_end_people(conn, spot: dict[str, Any], left_plot: int | None = None) ->
         report["held"] = held_before  # a look ahead, not this turn's seating
     living = [p for p in people if _alive(conn, p)]
     ordered = _order(conn, living, spot)
+    behind: list[dict[str, Any]] = []
     if spot.get("point") is not None and left_plot is not None:
         tile = _tile_map(conn, spot)
         behind = [p for p in ordered if p.get("view") == "venue" and p.get("plot") is not None
@@ -1265,7 +1328,20 @@ def walk_end_people(conn, spot: dict[str, Any], left_plot: int | None = None) ->
         for p in behind:
             p["doing"] = f"inside {_door_label(conn, spot, tile, int(left_plot))}{INSIDE_LEFT}"
         ordered = [p for p in ordered if p not in behind] + behind
-    shown, rest = ordered[:SEAT_MAX], ordered[SEAT_MAX:]
+    if spot.get("plot") is None and spot.get("point") is not None:
+        # Outdoors: the people dealt with (and the keeper just left behind), at most STREET_HANDED_MAX others (row 182).
+        dealing = _dealing_with(conn, ordered, state, int(spot.get("location_id") or 0), minute, line)
+        dealing |= {str(p["id"]) for p in behind}
+        shown, rest, others_handed = [], [], 0
+        for p in ordered:
+            other = str(p["id"]) not in dealing
+            if len(shown) >= SEAT_MAX or (other and others_handed >= STREET_HANDED_MAX):
+                rest.append(p)
+                continue
+            others_handed += 1 if other else 0
+            shown.append(p)
+    else:
+        shown, rest = ordered[:SEAT_MAX], ordered[SEAT_MAX:]
     have = {str(p["id"]) for p in shown}
     for cid in sorted(_party_cast_ids(conn)):
         if cid in have:

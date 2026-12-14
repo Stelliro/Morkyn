@@ -19,6 +19,9 @@ Personal quests are rolled when a person is met. The chance is not the same
 for everyone. An offer does not appear on the day its month starts. Each later
 day of a 30-day month can post it. Once posted, each day can take it down
 again, and that lapse does nothing to a quest the player already accepted.
+An offer is posted only while the player is with its giver: at a person's place,
+someone the player has dealt with; in a board's own settlement. No two open jobs
+share a title.
 Guild halls and boards are a separate percent, placed only on settlement cells.
 """
 from __future__ import annotations
@@ -1018,9 +1021,25 @@ def expire_offered_quest(conn, quest_id: int) -> None:
 
 
 def _post_offer(conn, key: str, *, day: int, npc_id: int | None, place: str, x: int | None, y: int | None) -> int:
+    """File a clock's offer. 0 when every title is already an open job (never two at once, row 177)."""
     from app.quests import create_quest
 
-    title, description = _OFFERS[mix_hash(_text_salt(key), int(day), 4) % len(_OFFERS)]
+    open_titles = {
+        str(row["title"] or "").strip().lower()
+        for row in conn.execute("SELECT title FROM quests WHERE status IN ('offered', 'active')").fetchall()
+    }
+    start = mix_hash(_text_salt(key), int(day), 4) % len(_OFFERS)
+    free = [
+        _OFFERS[(start + step) % len(_OFFERS)]
+        for step in range(len(_OFFERS))
+        if _OFFERS[(start + step) % len(_OFFERS)][0].lower() not in open_titles
+    ]
+    if not free:
+        from app import turn_ledger
+
+        turn_ledger.note("quest", "clock_offer_title_taken", subject=key)
+        return 0
+    title, description = free[0]
     step: dict[str, Any] = {"title": title, "description": description, "location_name": place or ""}
     if x is not None and y is not None:
         step["location_coords"] = {"x": int(x), "y": int(y)}
@@ -1122,8 +1141,51 @@ def _notice_lookup(chart: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
             if isinstance(notice, dict):
                 item = dict(notice)
                 item["city_name"] = str(city.get("name") or "")
+                item["city_id"] = str(city.get("id") or "")
                 found[f"notice:{notice.get('id')}"] = item
     return found
+
+
+def _dealt_with(conn, npc_id: int) -> bool:
+    """The player has spoken with or dealt with this person: a conversation or a relationship on record."""
+    for sql in (
+        "SELECT 1 FROM conversations WHERE npc_id = ? LIMIT 1",
+        "SELECT 1 FROM npc_player_relationships WHERE npc_id = ? LIMIT 1",
+    ):
+        try:
+            if conn.execute(sql, (int(npc_id),)).fetchone():
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _giver_at_hand(
+    conn,
+    key: str,
+    notice: dict[str, Any] | None,
+    player_loc: int,
+    player_city: str,
+) -> bool:
+    """A clock offer may be posted only while the player is with its giver (row 177).
+
+    A person's offer needs the player at that person's place and someone they have
+    dealt with, not merely someone seated in view. A board's offer needs the player
+    in the board's own settlement. Anything else (no such person, no board, the map
+    unread) is not at hand.
+    """
+    if key.startswith("npc:"):
+        try:
+            npc_id = int(key.split(":", 1)[1])
+        except ValueError:
+            return False
+        row = conn.execute("SELECT location_id FROM npcs WHERE id = ?", (npc_id,)).fetchone()
+        if not row or not player_loc or int(row["location_id"] or 0) != int(player_loc):
+            return False
+        return _dealt_with(conn, npc_id)
+    if key.startswith("notice:"):
+        return bool(notice) and bool(player_city) and str(notice.get("city_id") or "") == player_city
+    return True
 
 
 def tick_quest_clocks(conn, *, from_day: int, to_day: int) -> list[int]:
@@ -1141,7 +1203,18 @@ def tick_quest_clocks(conn, *, from_day: int, to_day: int) -> list[int]:
     _ensure_notice_clocks(conn, chart, int(from_day))
     _ensure_met_npcs(conn, int(to_day))
     notices = _notice_lookup(chart)
+    loc = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+    player_loc = int(loc["current_location_id"] or 0) if loc else 0
+    player_city = ""
+    if chart:
+        try:
+            px, py = _player_cell(chart, None)
+            here = _city_at(chart, px, py)
+            player_city = str((here or {}).get("id") or "")
+        except Exception:
+            player_city = ""
     posted: list[int] = []
+    held: list[str] = []
     notes = 0
     rows = conn.execute("SELECT * FROM quest_clocks").fetchall()
     for row in rows:
@@ -1149,6 +1222,19 @@ def tick_quest_clocks(conn, *, from_day: int, to_day: int) -> list[int]:
             state = _clock_row(row)
             start = int(state["last_day"] or from_day)
             if int(to_day) <= start:
+                continue
+            key = state["subject_key"]
+            if (
+                state["phase"] == "waiting"
+                and state["offers"] > 0
+                and state["chance"] > 0
+                and not _giver_at_hand(conn, key, notices.get(key), player_loc, player_city)
+            ):
+                # The giver is not where the player is: no offer is rolled into the
+                # player's job list from afar (row 177). The clock waits, untouched.
+                state["last_day"] = int(to_day)
+                _save_clock(conn, state)
+                held.append(key)
                 continue
             state["taken"] = _quest_is_taken(conn, int(state["quest_id"]))
             rng = random.Random(mix_hash(_text_salt(state["subject_key"]), start, int(to_day)))
@@ -1178,8 +1264,11 @@ def tick_quest_clocks(conn, *, from_day: int, to_day: int) -> list[int]:
                         y=notice.get("y") if notice else None,
                     )
                     state["quest_id"] = quest_id
-                    posted.append(quest_id)
-                    offered_now = True
+                    if quest_id:
+                        posted.append(quest_id)
+                        offered_now = True
+            if str(state.get("phase") or "") == "offered" and not int(state.get("quest_id") or 0):
+                state["phase"] = "waiting"  # nothing was filed (every title already open)
             if offered_now and notes < 6 and str(state.get("phase") or "") == "offered":
                 title = conn.execute(
                     "SELECT title FROM quests WHERE id = ?",
@@ -1197,6 +1286,11 @@ def tick_quest_clocks(conn, *, from_day: int, to_day: int) -> list[int]:
             _save_clock(conn, state)
         except Exception:
             continue
+    if held:
+        from app import turn_ledger
+
+        turn_ledger.note("quest", "clock_offers_held_giver_away", held=len(held),
+                         player_location=player_loc, player_city=player_city or "none")
     return posted
 
 

@@ -87,7 +87,8 @@ class L1PeopleElsewhereAreNotHere(unittest.TestCase):
         known = [r["code"] for r in conversation.known_elsewhere(seen["context"], set(here))]
         self.assertIn(code, known, "still known: a line can name them")
         moved = [n for n in notes if n[:2] == ("census", "out_of_view_not_handed")]
-        self.assertTrue(moved and row["name"] in moved[0][2]["people"], [n for n in notes if n[0] == "census"])
+        # The opening's own note lists the street's counted people (row 182); this person is in the turn's note.
+        self.assertTrue(moved and row["name"] in moved[-1][2]["people"], [n for n in notes if n[0] == "census"])
         # The save is not changed: the row stays filed where it was.
         self.assertEqual(S._rows("SELECT location_id FROM npcs WHERE id = ?", row["id"])[0]["location_id"],
                          S._here()["id"])

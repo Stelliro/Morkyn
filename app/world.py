@@ -1684,7 +1684,13 @@ def adjust_area_reputation(
     delta: int,
     reason: str = "",
     location_code: str = "",
+    player_act: bool = True,
 ) -> dict[str, Any]:
+    """Move the area's reputation; a big swing also nudges karma, but only for the player's own act.
+
+    ``player_act`` False: the swing comes from what someone else did (a traveller of a world event "helped" the
+    player, row 183: karma 0 -> 3 on an event turn with no player line); the area moves, karma does not.
+    """
     reps = _settings(conn).get("area_reputation")
     if not isinstance(reps, dict):
         reps = {}
@@ -1697,7 +1703,10 @@ def adjust_area_reputation(
     after = max(-100, min(100, before + int(delta)))
     reps[key] = after
     _set_setting(conn, "area_reputation", reps)
-    if delta:
+    if delta and abs(int(delta)) >= 3 and not player_act:
+        turn_ledger.note("karma", "area_swing_not_player_act", location=key, delta=int(delta), reason=reason,
+                         why="karma follows only the player's own act")
+    if delta and player_act:
         try:
             # Optional global karma nudge for big area swings only
             if abs(int(delta)) >= 3:
@@ -1828,8 +1837,9 @@ def apply_event_help_reputation(
     if not helped_player:
         return out
     if location_id:
+        # Someone else's help: the area's goodwill moves, the player's karma does not (row 183).
         out["area"] = adjust_area_reputation(
-            conn, location_id=location_id, delta=3, reason="helped_player_in_event"
+            conn, location_id=location_id, delta=3, reason="helped_player_in_event", player_act=False
         )
     if helper_npc_code:
         out["npc"] = adjust_npc_trust(conn, helper_npc_code, 8, reason="helped_player_in_event")
@@ -7576,7 +7586,7 @@ def _census_hand_in_view(context: dict[str, Any]) -> list[str]:
         ]
     names = [str(n.get("name") or "") for n in moved]
     turn_ledger.note("census", "out_of_view_not_handed", people=names[:12], codes=sorted(codes)[:12],
-                     why="filed at the town's street row, not in view of the player's spot")
+                     why="filed at the town's street row, not in view of the player's spot or only counted there")
     return names
 
 
@@ -7605,7 +7615,7 @@ def _census_hand_walk_end(context: dict[str, Any], player_input: str) -> dict[st
         if spot is None:
             return None
         left_plot = here_spot.get("plot") if spot.get("point") is not None else None
-        people, others = census_play.walk_end_people(conn, spot, left_plot)
+        people, others = census_play.walk_end_people(conn, spot, left_plot, line=player_input)
     current = context.get("current_location") if isinstance(context.get("current_location"), dict) else None
     if current is None:
         return None
@@ -36819,7 +36829,8 @@ def play_turn(
             with connect().closing() as c_seat:
                 seated_now = census_play.seat_turn(
                     c_seat, pre_rows=pre_snapshot_rows,
-                    reason=input_kind if input_kind in {"opening", "wait"} else "turn")
+                    reason=input_kind if input_kind in {"opening", "wait"} else "turn",
+                    line=player_input if input_kind == "player" else "")
                 # The names kept for bound figures (app/name_repair.py) go back with a rewind.
                 from app import name_repair as _name_repair
 
