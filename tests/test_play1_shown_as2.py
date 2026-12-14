@@ -84,7 +84,7 @@ class HideUntilMet(_Checks):
         others = str((view.get("current_location") or {}).get("others_here") or "")
         self.assertNotIn(":", others)
         with S._census_on():
-            S._play(f"I wave to {first['name']}.")
+            S._learn(first["name"])  # a name the player writes is no longer learned by being written
             view, raw = A._page()
         shown = A._people_by_code(view)[first["code"].upper()]
         self.assertNotIn("name_known", shown)
@@ -216,7 +216,7 @@ class DropTheLabel(unittest.TestCase):
         self.assertIn(f"The [[{second['code']}|man by the door]] coughs.", got)
         self.assertIn(f"[[{first['code']}]] smiles.", got)
         with S._census_on():
-            S._play(f"I wave to {first['name']}.")
+            S._learn(first["name"])  # a name the player writes is no longer learned by being written
             view, _raw = A._page({"history": [{"content": text}]})
         got = view["history"][0]["content"]
         self.assertIn(f"The woman at the counter [[{first['code']}]] looks up.", got)
