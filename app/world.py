@@ -38335,7 +38335,17 @@ def play_turn(
         result["_town_turn"] = town_turn
     if quest_step_attempt and isinstance(result, dict):
         result["_quest_step_attempt"] = quest_step_attempt
+    # A direction bought with a bribe gets a roll of its own (Stell, 2026-12-15): the player's check, made now, after
+    # the draft, so the narrator never sees it; its step decides the connection the bribe makes when the turn is
+    # applied (local_intel._count_bribed_direction), and it is shown in this response's rolls only.
+    bribe_check: dict[str, Any] | None = None
     if isinstance(direction_resolved, dict) and isinstance(result, dict):
+        try:
+            from app.local_intel import prepare_bribe_roll
+
+            bribe_check = prepare_bribe_roll(context, direction_resolved.get("hint"), _player_line(player_input))
+        except Exception as exc:
+            turn_ledger.note("reputation", "bribe_roll_crashed", error=f"{type(exc).__name__}: {exc}"[:200])
         result["_direction_hint"] = direction_resolved
     actual_player_input = journal_input if journal_input is not None else player_input
     # Person or place (#155), who says an unclaimed line, and the place the
@@ -38392,6 +38402,14 @@ def play_turn(
         input_kind=input_kind,
         prompt_context=prompt_context,
     )
+    # The bribe's roll, when the turn counted it (the bribe was taken and the direction marked).
+    bribe_checks: list[dict[str, Any]] = []
+    if bribe_check is not None:
+        from app.local_intel import bribe_shown_check
+
+        shown_bribe = bribe_shown_check(bribe_check)
+        if shown_bribe is not None:
+            bribe_checks.append(shown_bribe)
     # The census after the turn (app/census_play.py): who the player is with stays,
     # names told are known, a move seats the new place, and one ledger note.
     if census_on and input_kind in _CENSUS_SEAT_KINDS:
@@ -38675,8 +38693,9 @@ def play_turn(
         "input_kind": input_kind,
         "debug_trace_path": debug_trace_path or "",
         "debug": debug_bundle,
-        # The engine's passive notice roll (app/notice_job.py) is shown after the turn's own checks, here only.
-        "skill_checks": [*(skill_check_results or result.get("skill_checks") or []), *notice_checks],
+        # A bribe's own roll (app/local_intel.py) and the engine's passive notice roll (app/notice_job.py) are shown
+        # after the turn's own checks, here only.
+        "skill_checks": [*(skill_check_results or result.get("skill_checks") or []), *bribe_checks, *notice_checks],
         # Amounts the server rolled this turn, alongside skill_checks so the UI
         # can show both kinds of dice in one place.
         "dice_rolls": (state or {}).get("dice_rolls") or {},

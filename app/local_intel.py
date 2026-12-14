@@ -617,8 +617,8 @@ def resolve_direction(
         d20, bonus = stand_in_roll(npc_id, day, question_key, int((npc or {}).get("trust") or 0))
         margin = d20 + bonus - STAND_IN_DC
         check_success = margin >= 0
-        # The ask's own check, kept on the hint: a direction bought with a bribe is a connection made or soured by
-        # it (Stell, 2026-12-15), counted in _count_direction_help.
+        # The ask's own check, kept on the hint for the record. It decides whether the person answers; a bribe's
+        # good or bad connection is the bribe's own roll (prepare_bribe_roll, Stell 2026-12-15).
         check = {"roll": d20, "bonus": bonus, "dc": STAND_IN_DC, "margin": margin, "step": check_step(margin)}
     bribe = bool(spec["bribe"]) and int(gold) >= BRIBE_GOLD
     told, reason = will_tell(
@@ -1834,7 +1834,7 @@ def _record_hint(conn, hint: dict[str, Any] | None, turn: int, *, chart: dict[st
         f"Heard about {hint.get('label') or 'a place'}, {where}. "
         f"The map marks ({hint.get('x')}, {hint.get('y')})."
     )
-    _count_direction_help(conn, hint)
+    _count_direction_help(conn, hint, turn=turn)
     if hint.get("reason") == "bribe" and _play_flag_on(conn, "economy_enabled"):
         # The prompt already told the direction; a purse emptied during the
         # turn pays nothing rather than going below zero. In base units (m1).
@@ -1848,7 +1848,7 @@ def _record_hint(conn, hint: dict[str, Any] | None, turn: int, *, chart: dict[st
     return notes
 
 
-def _count_direction_help(conn, hint: dict[str, Any]) -> dict[str, Any] | None:
+def _count_direction_help(conn, hint: dict[str, Any], *, turn: int | None = None) -> dict[str, Any] | None:
     """A person who told the player the way helped them: the event-help effect, once per answer.
 
     Stell (2026-12-15), asked whether meeting a traveller counts as help: "no, it should not, however directions
@@ -1862,7 +1862,7 @@ def _count_direction_help(conn, hint: dict[str, Any]) -> dict[str, Any] | None:
     from app import turn_ledger
 
     if hint.get("reason") == "bribe":
-        return _count_bribed_direction(conn, hint, teller)
+        return _count_bribed_direction(conn, hint, teller, turn=turn)
     try:
         from app.world import apply_event_help_reputation
 
@@ -1889,19 +1889,135 @@ BRIBE_STEP_EFFECT: dict[str, tuple[int, int]] = {
 }
 
 
-def _count_bribed_direction(conn, hint: dict[str, Any], teller: str) -> dict[str, Any] | None:
-    """The bribed direction's effect on the teller and the area, by the ask's own check (resolve_direction's
-    stand-in d20, kept on the hint). No check on the hint (a caller passed its own success): counted as any told
-    direction, and noted."""
+# The bribe's own roll (Stell, 2026-12-15, asked whether a bribe should get a roll of its own: "a bribe should get its
+# own roll."). Whether the bribe buys the answer is will_tell's, as before; this roll only decides whether the
+# connection it makes is a good or a bad one (BRIBE_STEP_EFFECT, by check_step of its margin). The skill: the
+# engine ties no skill of app/skill_checks.py to bribery or paying for information, so it is persuasion, at the
+# skill's own base difficulty ("normal": no shift).
+BRIBE_SKILL = "persuasion"
+BRIBE_DIFFICULTY = "normal"
+BRIBE_ROLL_SOURCE = "bribe_direction"
+# The stand-in's lane for the bribe (stand_in_roll's ask uses 3), so the two d20s are separate dice.
+_BRIBE_STAND_IN_LANE = 11
+_BRIBE_FLAVOR = {
+    True: "Your coin buys goodwill as well as the way.",
+    False: "Your coin buys the way, but not their goodwill.",
+}
+
+
+def bribe_stand_in_roll(npc_id: int, day: int, question: str, trust: int) -> dict[str, Any]:
+    """The bribe's own d20 when the save rolls no checks: stand_in_roll's machinery on a separate lane."""
+    roll = mix_hash(int(day), int(npc_id), _text_salt(question), _BRIBE_STAND_IN_LANE) % 20 + 1
+    bonus = max(-2, min(6, int(trust) // 10))
+    margin = roll + bonus - STAND_IN_DC
+    return {"source": "stand_in", "skill": "", "natural": roll, "modifier": bonus, "total": roll + bonus,
+            "dc": STAND_IN_DC, "margin": margin, "step": check_step(margin), "check": None}
+
+
+def bribe_roll(*, kit: dict[str, Any] | None, npc_id: int, turn: int, seed: int, day: int, question: str,
+               trust: int, label: str = "") -> dict[str, Any]:
+    """The bribe's own roll: the player's persuasion check (``kit``: the player's stats, skills, gear and check
+    settings, as notice_job._kit gives them), seeded by turn, campaign seed and person so a rewind rolls the same;
+    with ``kit`` None (skills or dice off) the stand-in d20 on its own lane. Returns {source, skill, natural,
+    modifier, total, dc, margin, step, check}."""
+    if kit is None:
+        return {**bribe_stand_in_roll(npc_id, day, question, trust), "why": "checks are switched off in this save"}
+    from app import rng as rng_mod
+    from app.skill_checks import resolve_check
+
+    check = resolve_check(
+        skill_code=BRIBE_SKILL,
+        difficulty=BRIBE_DIFFICULTY,
+        player_stats=kit.get("player_stats") or {},
+        player_skills=kit.get("player_skills") or [],
+        inventory=kit.get("inventory"),
+        abilities=kit.get("abilities"),
+        settings=kit.get("check_settings"),
+        context_note=f"Bribing {label or 'someone'} for directions: whether the coin makes a connection.",
+        rng=rng_mod.rng_for(BRIBE_ROLL_SOURCE, turn=int(turn), seed=int(seed), salt=str(int(npc_id))),
+    )
+    if check.get("enabled") is False or check.get("natural") is None:
+        return {**bribe_stand_in_roll(npc_id, day, question, trust), "why": "the check was not rolled"}
+    margin = int(check.get("margin") or 0)
+    return {"source": "check", "skill": BRIBE_SKILL, "natural": int(check["natural"]),
+            "modifier": int(check.get("modifier") or 0), "total": int(check.get("total") or 0),
+            "dc": int(check.get("dc") or 0), "margin": margin, "step": check_step(margin), "check": check}
+
+
+def prepare_bribe_roll(context: dict[str, Any], hint: dict[str, Any] | None, player_input: str) -> dict[str, Any] | None:
+    """Roll the bribe of a bought direction before the turn is applied and keep it on the hint (``bribe_check``),
+    where _count_bribed_direction reads it. Called after the draft (world.play_turn), so the narrator never sees it.
+    None when the hint is no told, bribed direction with a teller on record. Never raises."""
+    from app import turn_ledger
+
+    if not isinstance(hint, dict) or not hint.get("told") or hint.get("reason") != "bribe":
+        return None
+    teller = str(hint.get("teller") or "").strip()
+    if not teller:
+        return None
+    try:
+        from app import world as W
+        from app.db import connect
+        from app.notice_job import _kit
+
+        with connect().closing() as conn:
+            row = conn.execute("SELECT id, name, trust FROM npcs WHERE UPPER(code) = ?", (teller.upper(),)).fetchone()
+            if row is None:
+                return None
+            day = _world_day(conn)
+        turn, seed = W._skill_check_seed()
+        out = bribe_roll(kit=_kit(context if isinstance(context, dict) else {}), npc_id=int(row["id"]), turn=turn,
+                         seed=int(seed), day=day,
+                         question=str(player_input or hint.get("label") or ""), trust=int(row["trust"] or 0))
+        out.update({"teller": teller, "npc_id": int(row["id"]), "turn": int(turn)})
+        hint["bribe_check"] = out
+        return out
+    except Exception as exc:
+        turn_ledger.note("reputation", "bribe_roll_failed", teller=teller, error=f"{type(exc).__name__}: {exc}"[:200])
+        return None
+
+
+def bribe_shown_check(bribe: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The bribe's roll as the page's roll banner shows a check, success or failure, with a short plain line; None
+    for a stand-in (no checks in the save) or a roll not counted. For the response's ``skill_checks`` only."""
+    if not isinstance(bribe, dict) or not bribe.get("counted") or not isinstance(bribe.get("check"), dict):
+        return None
+    check = bribe["check"]
+    flavor = _BRIBE_FLAVOR[str(bribe.get("step") or "").endswith("success")]
+    lines = list(check.get("lines") or [])
+    if lines:
+        lines[-1] = flavor
+    return {**check, "flavor": flavor, "guidance": flavor, "lines": lines, "display_block": "\n".join(lines),
+            "bribe": {"code": str(bribe.get("teller") or ""), "step": str(bribe.get("step") or "")}}
+
+
+def _count_bribed_direction(conn, hint: dict[str, Any], teller: str, *, turn: int | None = None) -> dict[str, Any] | None:
+    """The bribed direction's effect on the teller and the area, by the bribe's own roll (``hint["bribe_check"]``,
+    made by prepare_bribe_roll before the turn was applied). Not the ask's check: that decided only whether the
+    person answered. No roll on the hint (the direction was read here, not handed from the turn): the stand-in d20 on
+    the bribe's own lane, noted. The roll goes to the dice audit and a ledger note."""
     from app import turn_ledger
     from app.world import adjust_npc_trust, apply_event_help_reputation
 
-    check = hint.get("check") if isinstance(hint.get("check"), dict) else None
-    step = str((check or {}).get("step") or "")
+    bribe = hint.get("bribe_check") if isinstance(hint.get("bribe_check"), dict) else None
+    row = conn.execute("SELECT id, trust FROM npcs WHERE UPPER(code) = ?", (teller.upper(),)).fetchone()
+    if bribe is None:
+        npc_id = int(row["id"]) if row is not None else _text_salt(teller)
+        bribe = {**bribe_stand_in_roll(npc_id, _world_day(conn), str(hint.get("label") or ""),
+                                       int(row["trust"] or 0) if row is not None else 0),
+                 "why": "no bribe roll was made before the turn", "teller": teller, "npc_id": npc_id}
+        hint["bribe_check"] = bribe
+    step = str(bribe.get("step") or "")
     trust_delta, area_delta = BRIBE_STEP_EFFECT.get(step, (8, 3))
-    if not step:
-        turn_ledger.note("reputation", "bribe_direction_no_check", teller=teller,
-                         why="no check on the hint; counted as a told direction")
+    if bribe.get("source") != "check":
+        turn_ledger.note("reputation", "bribe_roll_stand_in", teller=teller,
+                         why=str(bribe.get("why") or "no check was rolled"))
+    if turn is None:
+        try:
+            t = conn.execute("SELECT value FROM pacing WHERE key = 'turn'").fetchone()
+            turn = int(float(t[0])) if t else 0
+        except Exception:
+            turn = 0
     try:
         row = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
         loc_id = int(row["current_location_id"]) if row and row["current_location_id"] else None
@@ -1915,8 +2031,23 @@ def _count_bribed_direction(conn, hint: dict[str, Any], teller: str) -> dict[str
     except Exception as exc:
         turn_ledger.note("reputation", "direction_help_failed", teller=teller, error=f"{type(exc).__name__}: {exc}"[:200])
         return None
-    turn_ledger.note("reputation", "bribed_direction_counted", teller=teller, step=step or "none",
-                     margin=(check or {}).get("margin"), trust=trust_delta, area_standing=area_delta,
+    from app import rng as rng_mod
+
+    skill = str(bribe.get("skill") or "") or "stand_in"
+    rng_mod.record_roll(
+        conn,
+        {"turn": turn, "tag": f"check:{skill}", "kind": "check", "notation": "1d20",
+         "rolls": [int(bribe.get("natural") or 0)], "modifier": int(bribe.get("modifier") or 0),
+         "raw_total": int(bribe.get("natural") or 0), "value": int(bribe.get("total") or 0), "band": step},
+        turn=int(turn or 0), source=BRIBE_ROLL_SOURCE,
+        inputs={"dc": bribe.get("dc"), "margin": bribe.get("margin"), "step": step, "code": teller,
+                "npc_id": bribe.get("npc_id"), "roll": bribe.get("source"), "trust": trust_delta,
+                "area_standing": area_delta},
+    )
+    bribe["counted"] = True
+    turn_ledger.note("reputation", "bribed_direction_counted", teller=teller, skill=skill, dc=bribe.get("dc"),
+                     natural=bribe.get("natural"), total=bribe.get("total"), margin=bribe.get("margin"),
+                     step=step or "none", roll=bribe.get("source"), trust=trust_delta, area_standing=area_delta,
                      label=str(hint.get("label") or "")[:80])
     return rep
 

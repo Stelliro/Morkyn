@@ -246,9 +246,11 @@ class NoTurnIsPlayed(unittest.TestCase):
             S._play("I ask the nearest person their name.", f'"{self.one["given"]}," comes the reply.')
             self.assertIsNone(_check(f"I thank {self.one['given']}."))
         other = _street()[0]
-        with S._census_on():
-            S._play("I look around.", f'"{other["given"]}," someone calls.')
-            self.assertIsNotNone(_check(f"I wave to {other['name']}."), "no name was asked: not an answer")
+        # No name was asked: a quoted reply is no answer to one (a name the story writes out for someone in view is
+        # told by its own rule since Stell's "yes" of 2026-12-15, tests/test_play1_answers3.py).
+        from app import census_play
+
+        self.assertFalse(census_play.name_told(f'"{other["given"]}," someone calls.', other["name"], "I look around."))
 
     def test_the_census_off_checks_nothing(self):
         from app import unmet_names
@@ -388,7 +390,8 @@ class BribedDirections(unittest.TestCase):
         with connect().closing() as conn:
             area = dict(world._settings(conn).get("area_reputation") or {})
         hint = {"told": True, "teller": self.code, "reason": "bribe", "label": "black market",
-                "check": {"step": step, "margin": 0} if step else None}
+                # The bribe's own roll sets the step now (Stell, 2026-12-15: "a bribe should get its own roll").
+                "bribe_check": {"source": "check", "skill": "persuasion", "step": step, "margin": 0} if step else None}
         with S._notes():
             with connect().closing() as conn:
                 _count_direction_help(conn, hint)

@@ -3658,8 +3658,10 @@ def note_met_names_told(conn, player_input: str = "", narration: str = "") -> li
     """Engine-made outsiders at the player's place whose name the prose told are known now.
 
     A name the player writes is not learned by being written (Stell, 2026-12-15): with the census on, a line naming
-    someone not yet met plays no turn (app/unmet_names.py). ``player_input`` is kept for the callers.
+    someone not yet met plays no turn (app/unmet_names.py). A name the story itself wrote out for someone in view
+    is (note_names_written, run first, for residents and outsiders alike).
     """
+    note_names_written(conn, player_input, narration)
     try:
         here_row = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
         here = int((here_row[0] if here_row else 0) or 0)
@@ -4040,6 +4042,173 @@ def name_told(text: str, person_name: str, asked_line: str = "") -> bool:
                 if any(re.match(re.escape(form) + r"(?:[\s.,!?;:…-]|$)", head, re.I) for form in forms):
                     return True
     return False
+
+
+# A name the story wrote out counts as told (Stell, 2026-12-15, asked "Should a name the story wrote out count as
+# told?": "yes"). After a played turn, the narration the player is shown is read for the real name of someone in
+# view whose name the player has not learned, bound narrowly:
+#   (a) "full_name": their full name anywhere in the narration;
+#   (b) "beside_code": their given name or surname alone, in a sentence that also holds their own code ([[B]]);
+#   (c) "only_one_in_view": their given name or surname alone, when they are the only one in view carrying that
+#       word, nobody the player knows carries it, and it is no ordinary word (app/name_repair's word lists).
+# "In view": the living people at the player's place now and at the place the turn began (the ones the narrator was
+# handed), not the census rows filed at a street row out of view, plus anyone the turn's talk was with. A name that
+# could be two of them tells nothing; a name a known person also carries tells nothing; a place's or the player's
+# own name tells nothing; a name only inside the player's own quoted words, as typed, tells nothing (the player
+# cannot teach themselves a name), while a name another person speaks in the prose does. Someone not in view (a far
+# person the narrator mentions) is not made known here. Marked in the census's own records (``known`` /
+# ``known_outsiders``), so the page's label, the hidden fields, the notice roll and the unmet-name check follow.
+
+_CODE_IN_RE = r"\[\[{code}(?:\|[^\]]*)?\]\]"
+_QUOTED_RE = re.compile(r"[\"“]([^\"”]{1,400})[\"”]")
+
+
+def _written_people(conn, here: int, place: int, known: set[str], known_out: set[str]) -> list[dict[str, Any]]:
+    """The living people in view at ``here`` and ``place`` and this turn's talk partners:
+    {id, code, cast_id, outsider, name, parts, known}."""
+    from app import world as W
+    from app.unmet_names import _base
+
+    out: dict[int, dict[str, Any]] = {}
+    rows: list[Any] = []
+    for loc in {int(here or 0), int(place or 0)} - {0}:
+        unseen = out_of_view_ids(conn, loc)
+        rows += [r for r in conn.execute("SELECT * FROM npcs WHERE location_id = ?", (loc,)).fetchall()
+                 if int(r["id"]) not in unseen]
+    try:
+        talked = [int(r[0]) for r in conn.execute(
+            "SELECT npc_id FROM conversations WHERE turn = ? AND npc_id IS NOT NULL", (_turn_now(conn),))]
+    except Exception:
+        talked = []
+    for rid in talked:
+        r = conn.execute("SELECT * FROM npcs WHERE id = ?", (rid,)).fetchone()
+        if r is not None:
+            rows.append(r)
+    for r in rows:
+        rid = int(r["id"])
+        if rid in out or W._dead_row(r):
+            continue
+        name = " ".join(str(r["name"] or "").split())
+        if not name:
+            continue
+        cast_id = str(r["cast_id"] or "") if "cast_id" in r.keys() else ""
+        outsider = bool(int(r["outsider"] or 0) and int(r["kind_number"] or 0))
+        parts: list[str] = []
+        if cast_id:
+            c = conn.execute("SELECT given, family FROM cast WHERE id = ?", (cast_id,)).fetchone()
+            if c is not None:
+                parts = [p for p in (str(c[0] or ""), str(c[1] or "")) if p.strip()]
+        if not parts:
+            bits = name.split()
+            parts = [bits[0], bits[-1]] if len(bits) > 1 else bits
+        known_now = (cast_id in known) if cast_id else ((str(rid) in known_out) if outsider else True)
+        out[rid] = {"id": rid, "code": str(r["code"] or "").strip().upper(), "cast_id": cast_id, "outsider": outsider,
+                    "name": name, "parts": {_base(w) for p in parts for w in p.split() if len(w) >= 2},
+                    "known": known_now}
+    return list(out.values())
+
+
+def names_written(conn, player_input: str, narration: str) -> list[dict[str, Any]]:
+    """The people in view whose name the narration wrote out, by the bindings above: [{person, form, binding}].
+    Reads only; empty when nothing binds."""
+    from app import unmet_names as U
+
+    text = str(narration or "")
+    if not text.strip():
+        return []
+    # The player's own quoted words, as typed, are not the story telling a name.
+    for quote in _QUOTED_RE.findall(str(player_input or "")):
+        quote = quote.strip()
+        if len(quote) >= 2:
+            text = text.replace(quote, " " * len(quote))
+    text = U._blank(text, U._place_names(conn) + U._player_names(conn))
+    state = load_state(conn)
+    known = {str(c) for c in state.get("known") or []}
+    known_out = _known_outsiders(state)
+    here_row = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+    here = int((here_row[0] if here_row else 0) or 0)
+    folk = _written_people(conn, here, int(state.get("place") or 0), known, known_out)
+    strangers = [p for p in folk if not p["known"]]
+    if not strangers:
+        return []
+    known_full, known_words = U._known_names(conn, known, known_out)
+    ordinary = U._ordinary()
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+|\n+", text) if s.strip()]
+    found: list[dict[str, Any]] = []
+    for person in strangers:
+        full = person["name"]
+        same_full = [p for p in folk if p["name"].lower() == full.lower()]
+        if " " in full and len(same_full) == 1 and full.lower() not in known_full:
+            full_re = r"(?<![\w'’])" + r"\s+".join(re.escape(w) for w in full.split()) + r"(?:['’]s)?(?![\w'’])"
+            m = next((m for m in re.finditer(full_re, text, re.I) if m.group(0)[:1].isupper()), None)
+            if m:
+                found.append({"person": person, "form": m.group(0), "binding": "full_name"})
+                continue
+        hit = None
+        for word in sorted(person["parts"]):
+            if word in known_words:
+                continue
+            word_re = re.compile(r"(?<![\w'’])(" + re.escape(word) + r")(?:['’]s)?(?![\w'’])", re.I)
+            # (b) beside their own code in one sentence; no one else in that sentence by their code carries the word.
+            code = person["code"]
+            if code:
+                own = re.compile(_CODE_IN_RE.format(code=re.escape(code)))
+                for sent in sentences:
+                    m = word_re.search(sent)
+                    if not m or not m.group(1)[:1].isupper() or not own.search(sent):
+                        continue
+                    rivals = [p for p in folk if p is not person and word in p["parts"] and p["code"]
+                              and re.search(_CODE_IN_RE.format(code=re.escape(p["code"])), sent)]
+                    if not rivals:
+                        hit = {"person": person, "form": m.group(1), "binding": "beside_code"}
+                        break
+            if hit:
+                break
+            # (c) the only one in view carrying the word, and the word is no ordinary word.
+            if word in ordinary or len([p for p in folk if word in p["parts"]]) != 1:
+                continue
+            m = next((m for m in word_re.finditer(text) if m.group(1)[:1].isupper()), None)
+            if m:
+                hit = {"person": person, "form": m.group(1), "binding": "only_one_in_view"}
+                break
+        if hit:
+            found.append(hit)
+    return found
+
+
+def note_names_written(conn, player_input: str = "", narration: str = "") -> list[str]:
+    """Mark known every person in view whose name the turn's narration wrote out (names_written); one ledger note
+    each. Returns the names learned. Never raises; nothing off the census."""
+    try:
+        if not active():
+            return []
+        found = names_written(conn, player_input, narration)
+        if not found:
+            return []
+        state = load_state(conn)
+        known = {str(c) for c in state.get("known") or []}
+        known_out = _known_outsiders(state)
+        told: list[str] = []
+        for hit in found:
+            person = hit["person"]
+            if person["cast_id"]:
+                known.add(person["cast_id"])
+            elif person["outsider"]:
+                known_out.add(str(person["id"]))
+            else:
+                continue
+            told.append(person["name"])
+            turn_ledger.note("census", "name_written_known", person=person["code"], npc_id=person["id"],
+                             form=str(hit["form"])[:60], binding=hit["binding"],
+                             outsider=bool(person["outsider"]))
+        state["known"] = sorted(known)
+        state[KNOWN_OUTSIDERS_KEY] = sorted(known_out)
+        save_state(conn, state)
+        _report()["named"].extend(told)
+        return told
+    except Exception as exc:
+        turn_ledger.note("census", "names_written_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+        return []
 
 
 def refusals_to_ledger(conn) -> list[dict[str, Any]]:
