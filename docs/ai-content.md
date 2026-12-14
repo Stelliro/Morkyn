@@ -114,6 +114,16 @@ Newest first. One line per release; the full record is CHANGELOG.md.
   note time/waited_before_seating), clerk_read.service_after (a venue service at a stated sum is a pay),
   llm._repair_entity_names_in_turn keeps names on record, name_repair.swap_wrong_given + player speech never cut,
   prose_state mends the next quote's pronoun; tests/test_census_run12.py.
+- Play1 fixes (Stell's census playtest, 2026-12-14; PLAYTEST_ISSUES rows 170-183): ambush foes made and the fight
+  opened before the draft (world._open_event_fight, encounter_board.open_encounter, attack_intent.fight_foe_by_kind);
+  silent turns (event, wait, continue, opening) hold a draft's place move (world._hold_silent_turn_move);
+  mechanics_context.fight_open; road outsiders named by the engine (census_play.make_outsider key,
+  bind_met_outsider, name_known); job clocks post only with the giver at hand (local_intel._giver_at_hand);
+  census_play.STREET_HANDED_MAX = 2; beat briefs carry facts, no "Honor state ops" label, no ops_summary field;
+  llm place-code repair keeps one reference; llm.player_name_subjects_to_you; naming gives the public name;
+  name_registry.second_name_for_sex; narration_pipeline.keep_beat_order / typed_act / act_told_in;
+  adjust_area_reputation(player_act=False); turn_ledger._is_game_file (code sites in a frozen build).
+  tests/test_play1_road.py, test_play1_prose.py, test_play1_engine.py.
 
 **0.11.8 (2026-12-13, work in progress)**
 - The Vulkan engine pack is built by .github/workflows/vulkan-pack.yml (by hand; attach=true uploads) and checked
