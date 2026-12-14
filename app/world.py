@@ -295,6 +295,9 @@ SNAPSHOT_SETTING_KEYS = (
     # The tile each person met on open ground was met on (whereabouts.py),
     # written after the snapshot by the turn's map walk.
     "open_ground_tiles",
+    # The move the engine held, offered on screen (app/move_offer.py, #46/#76):
+    # a rewind of the turn that held it takes the offer back.
+    "held_move_offer",
 )
 RESTORE_ORDER = [
     "turn_snapshots",
@@ -5640,6 +5643,15 @@ def get_state(include_hidden: bool = False) -> dict[str, Any]:
         except Exception:
             state["prompts"] = []
             state["travel_destination"] = None
+        # The held move's Yes / No prompt (app/move_offer.py): label, place and the line Yes sends.
+        try:
+            from app import move_offer
+
+            state["move_offer"] = move_offer.state_view(conn)
+        except Exception:
+            state["move_offer"] = None
+        if isinstance(state.get("settings"), dict):
+            state["settings"].pop("held_move_offer", None)
         try:
             from app.relationships import all_relationships_for_llm
             state["npc_player_relationships"] = all_relationships_for_llm(conn)
@@ -32897,6 +32909,15 @@ def apply_turn(
             )
         except Exception as exc:
             result["_turn_prompts"] = {"error": f"{type(exc).__name__}: {exc}"[:200]}
+        # The move the engine held this turn is offered on screen (app/move_offer.py,
+        # #46/#76); an older offer ends on the player's own turn or a change of place.
+        try:
+            from app import move_offer
+
+            result["_move_offer"] = move_offer.after_turn(
+                conn, movement_report, input_kind=input_kind, turn=turn)
+        except Exception as exc:
+            turn_ledger.note("movement", "held_move_offer_error", error=f"{type(exc).__name__}: {exc}"[:200])
         if gear_report.get("status") == "unequipped" and gear_report.get("items"):
             conn.execute(
                 "INSERT INTO journal (turn, kind, content) VALUES (?, ?, ?)",

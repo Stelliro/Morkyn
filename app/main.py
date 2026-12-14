@@ -5564,6 +5564,27 @@ def api_decline_quest_offer(quest_id: int):
     return _answer_offer(quest_id, "decline")
 
 
+@app.post("/api/move-offer/dismiss")
+def api_dismiss_move_offer():
+    """No on the held move's prompt (app/move_offer.py): the offer ends, nobody moves. 409 when none is open.
+
+    Yes is not an endpoint: the page sends the offer's line as an ordinary turn, so the engine's own move
+    resolution decides where the player ends.
+    """
+    from app import move_offer
+    from app.db import connect
+
+    with connect().closing() as conn:
+        if move_offer.current(conn) is None:
+            raise HTTPException(status_code=409, detail="That offer is no longer open.")
+        move_offer.end(conn, "dismissed")
+    try:
+        autosave_campaign()
+    except Exception:
+        pass
+    return {"ok": True, "state": get_state()}
+
+
 class QuestCreateRequest(BaseModel):
     title: str = Field(max_length=120)
     description: str = Field(default="", max_length=800)

@@ -13749,7 +13749,7 @@ function renderMovePrompt() {
           </div>
         </article>`
     : "";
-  const html = cards + destCard;
+  const html = renderHeldMoveOffer() + cards + destCard;
   if (!html.trim()) {
     host.hidden = true;
     host.innerHTML = "";
@@ -13758,9 +13758,71 @@ function renderMovePrompt() {
   host.innerHTML = html;
   host.hidden = false;
   host.querySelectorAll("button").forEach((b) => {
-    b.disabled = moveBusy;
+    b.disabled = moveBusy || (aiBusy && b.hasAttribute("data-held-move"));
   });
 }
+
+// The move the engine held (app/move_offer.py, #46/#76): "Walk to the Ruined Tower?" Yes / No.
+// Drawn from state.move_offer in the same strip. Yes sends the offer's line as an ordinary
+// turn (the engine resolves the move as if typed); No asks the server to drop the offer.
+function renderHeldMoveOffer() {
+  const offer = state?.move_offer;
+  if (!offer || !offer.label || !offer.line) return "";
+  return `
+        <article class="pendingChoiceCard" data-held-move-card="1">
+          <p class="pendingChoiceKicker">The story points there</p>
+          <p class="pendingChoiceTitle">${escapeHtml(offer.label)}</p>
+          <div class="pendingChoiceActions">
+            <button type="button" class="chipBtn" data-held-move="yes">Yes</button>
+            <button type="button" class="chipBtn secondaryButton" data-held-move="no">No</button>
+          </div>
+        </article>`;
+}
+
+document.querySelector("#movePrompt")?.addEventListener("click", async (event) => {
+  const button = event.target.closest?.("[data-held-move]");
+  const offer = state?.move_offer;
+  if (!button || !offer) return;
+  event.preventDefault();
+  if (aiBusy || moveBusy) {
+    showAmbientMoveLine("Wait for the scene to finish first.");
+    return;
+  }
+  if (button.getAttribute("data-held-move") === "yes") {
+    // An ordinary turn: the input box keeps whatever the player was typing.
+    state.move_offer = null;
+    renderMovePrompt();
+    await enqueueAiTask(async () => {
+      try {
+        await requestTurn(String(offer.line), { keepInput: true, displayText: String(offer.label).replace(/\?$/, "") });
+      } catch (error) {
+        latestOutput.innerHTML = `<p class="bad">${escapeHtml(error.message || String(error))}</p>`;
+      }
+    }, "AI is writing the turn...");
+    return;
+  }
+  moveBusy = true;
+  renderMovePrompt();
+  try {
+    const response = await fetch("/api/move-offer/dismiss", { method: "POST" });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok && response.status !== 409) throw new Error(apiErrorMessage(data, response.status));
+    if (data.state) renderShell(data.state);
+    else if (state) state.move_offer = null;
+  } catch (error) {
+    showAmbientMoveLine(error?.message || String(error || "That offer is no longer open."));
+  } finally {
+    moveBusy = false;
+    renderMovePrompt();
+  }
+});
+
+// Yes / No are off while a turn runs (setAiBusy toggles body.aiBusy).
+new MutationObserver(() => {
+  document.querySelectorAll("#movePrompt [data-held-move]").forEach((b) => {
+    b.disabled = aiBusy || moveBusy;
+  });
+}).observe(document.body, { attributes: true, attributeFilter: ["class"] });
 
 async function postMoveChoice(url, body) {
   if (aiBusy || moveBusy) {
