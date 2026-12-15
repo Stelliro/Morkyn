@@ -27,8 +27,8 @@ Identity is locked (4.2): name, sex, pronouns, trade, workplace and home are
 written here once and nothing in this module changes them afterwards; a death
 only sets died_day.
 
-Behind a switch: ``AI_RPG_CENSUS`` = ``off`` (default) / ``on``. Off, nothing
-calls this module. Nothing here reaches the narrator, the people context or the
+Behind a switch: the save's own ``census_enabled`` (the new-game toggle; absent is
+off), overridden by ``AI_RPG_CENSUS`` = ``on`` / ``off``. Off, nothing calls this module. Nothing here reaches the narrator, the people context or the
 ``npcs`` table.
 """
 from __future__ import annotations
@@ -107,9 +107,123 @@ _PERSON_COLS = ("id", "city_id", "cx", "cy", "home", "workplace", "name", "given
 # ---------------------------------------------------------------------------
 
 
+# The save's own choice (Stell, 2026-12-15: a new-game toggle, on by default): the key in
+# settings.playthrough_options Start writes from the setup payload. Absent is off, so an
+# old save, or one made with the env switch and no key, plays as it did.
+SAVE_FLAG_KEY = "census_enabled"
+
+# The open save's answer, keyed by the database path and the file's identity (device,
+# inode), so another AI_RPG_DB, or a file replaced at the same path, is read afresh.
+# enabled() runs many times a turn; this keeps it to one read per save. Refreshed where
+# the open save changes: Start (remember_save_flag), a restore or load, a rewind and
+# init_db (refresh_save_flag / forget_save_flag).
+_SAVE_FLAG: dict[tuple[str, int, int], bool] = {}
+
+
+def _env_choice() -> bool | None:
+    """AI_RPG_CENSUS set to on or off overrides the save; anything else leaves it to the save."""
+    raw = str(os.getenv(SWITCH_ENV) or "").strip().lower()
+    if raw == "on":
+        return True
+    if raw == "off":
+        return False
+    return None
+
+
+def _db_key() -> tuple[str, int, int] | None:
+    from app.db import db_path
+
+    path = db_path()
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (str(path), int(st.st_dev), int(st.st_ino))
+
+
+def flag_from_options(options: Any) -> bool:
+    """census_enabled from a playthrough_options dict (or its JSON text); absent or unreadable is off."""
+    if isinstance(options, str):
+        try:
+            options = json.loads(options)
+        except (TypeError, ValueError):
+            return False
+    if not isinstance(options, dict):
+        return False
+    value = options.get(SAVE_FLAG_KEY)
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
+
+
+def _read_save_flag(path: str) -> bool | None:
+    """The flag as the file holds it, on a read-only connection of its own; None when it cannot be read."""
+    import sqlite3
+    from pathlib import Path
+
+    try:
+        uri = Path(path).resolve().as_uri() + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=1.0)
+    except Exception:
+        return None
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE key = 'playthrough_options'").fetchone()
+    except sqlite3.OperationalError as exc:
+        # No settings table yet is a save with no options: off. A locked file is unknown.
+        return False if "no such table" in str(exc) else None
+    except Exception:
+        return None
+    finally:
+        conn.close()
+    return flag_from_options(row[0]) if row else False
+
+
+def save_flag() -> bool:
+    """The open save's census_enabled, cached per database file."""
+    key = _db_key()
+    if key is None:
+        return False
+    if key in _SAVE_FLAG:
+        return _SAVE_FLAG[key]
+    value = _read_save_flag(key[0])
+    if value is None:
+        # Not cached, so the next call reads again (a write in progress held the file).
+        try:
+            from app import turn_ledger
+
+            turn_ledger.note("census", "census_save_flag_unread", path=key[0][-120:])
+        except Exception:
+            pass
+        return False
+    _SAVE_FLAG[key] = value
+    return value
+
+
+def remember_save_flag(value: bool) -> None:
+    """Start chose: the open save's answer is this, before and after it is written."""
+    key = _db_key()
+    if key is not None:
+        _SAVE_FLAG[key] = bool(value)
+
+
+def forget_save_flag() -> None:
+    """Drop every cached answer; the next call reads the save."""
+    _SAVE_FLAG.clear()
+
+
+def refresh_save_flag() -> bool:
+    """Forget and read the open save again (after a restore, a load or a rewind)."""
+    forget_save_flag()
+    return save_flag()
+
+
 def enabled() -> bool:
-    """The census runs only with AI_RPG_CENSUS=on."""
-    return str(os.getenv(SWITCH_ENV, DEFAULT_SWITCH) or DEFAULT_SWITCH).strip().lower() == "on"
+    """The census runs when AI_RPG_CENSUS says on; off when it says off; otherwise when the
+    open save was started with it (playthrough_options.census_enabled, absent = off)."""
+    forced = _env_choice()
+    if forced is not None:
+        return forced
+    return save_flag()
 
 
 # ---------------------------------------------------------------------------

@@ -6294,6 +6294,17 @@ def _player_chose_backstory_mode(mode: Any) -> bool:
 
 
 def start_playthrough(options: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return _start_playthrough(options)
+    except BaseException:
+        # Start set the census answer for the new save; a failed Start may leave the old one.
+        from app import census
+
+        census.forget_save_flag()
+        raise
+
+
+def _start_playthrough(options: dict[str, Any]) -> dict[str, Any]:
     # The form snapshot is for the preset menu. It is not a play rule.
     setup_form = options.pop("setup_form", None) if isinstance(options, dict) else None
     player_name = norm_name(str(options.get("player_name") or "Wanderer"))
@@ -6476,8 +6487,13 @@ def start_playthrough(options: dict[str, Any]) -> dict[str, Any]:
             }
         )
 
+    # The pre-made people (the new-game toggle): this Start's choice is the save's from here on.
+    census_choice = _setup_flag_enabled(options, "census_enabled", False)
     with connect().closing() as conn:
         _clear_playthrough(conn)
+        from app import census as _census_switch
+
+        _census_switch.remember_save_flag(census_choice)
         # The map was rolled before Start and is the active one; every other
         # stored map is a reroll or an earlier game (playtest #25). Saved slots
         # carry their own maps in world.json, so none of theirs is lost.
@@ -6873,6 +6889,8 @@ def start_playthrough(options: dict[str, Any]) -> dict[str, Any]:
             # Ironman: health 0 is death, and the character's saves go with
             # them (a copy is kept in data/graveyard; the screen does not say so).
             "ironman_mode": _setup_flag_enabled(options, "ironman_mode", False),
+            # The pre-made people (app/census.py): absent is off, so API starts play as before.
+            "census_enabled": census_choice,
             "economy": options.get("economy") or "scarce",
             # Same reasoning as tech_level below: "rare" is what this field
             # holds when nobody picked, and a world set up for "open magic"
@@ -7145,9 +7163,11 @@ def start_playthrough(options: dict[str, Any]) -> dict[str, Any]:
         pass
 
     # The census: everyone in every house and shop of this world (docs/PremadePeople.md 4.1),
-    # only with AI_RPG_CENSUS=on. Never raises; a failure is a turn-ledger note.
+    # when this Start chose it (census_enabled) or AI_RPG_CENSUS=on. Never raises; a failure
+    # is a turn-ledger note.
     from app import census
 
+    census.remember_save_flag(census_choice)
     if census.enabled():
         census.on_new_game()
 
@@ -7367,6 +7387,8 @@ def _restore_world(data: dict[str, Any]) -> None:
     # The census the slot carried (app/census.py import_slot), after the map it names is back.
     from app import census
 
+    # The restored settings carry the save's own census_enabled: read it again.
+    census.refresh_save_flag()
     if census.enabled() and isinstance(data.get("census"), dict):
         with connect().closing() as conn:
             census.import_slot(conn, data["census"])
@@ -16202,6 +16224,10 @@ def rewind_last_turn(snapshot_id: int | None = None) -> dict[str, Any]:
                         "UPDATE pacing SET value = ? WHERE key = 'turn'",
                         (str(max(0, rewound_turn - 1)),),
                     )
+    # The rewound rows may include the settings: the census answer is read again.
+    from app import census as _census_switch
+
+    _census_switch.refresh_save_flag()
     state = _state_with_refreshed_source_index()
     # UI needs last narration/input after undo (not a blank “Rewound one turn.” shell)
     state["resume"] = resume_snapshot(state)
@@ -33863,14 +33889,14 @@ def _model_attack_ask(usage: list[dict[str, Any]], trace: list[dict[str, Any]]) 
 
 
 def _clerk_mode() -> str:
-    """AI_RPG_CLERK: off (nothing read), shadow (read, checked, logged; the default), on (applied, the
-    narrator told). docs/Clerk.md stage 2."""
-    raw = str(os.environ.get("AI_RPG_CLERK", "shadow") or "shadow").strip().lower()
+    """AI_RPG_CLERK: off (nothing read), shadow (read, checked, logged, not applied), on (applied, the
+    narrator told; the default since 2026-12-15, Stell: "On by default"). docs/Clerk.md stage 2."""
+    raw = str(os.environ.get("AI_RPG_CLERK", "on") or "on").strip().lower()
     if raw in {"0", "false", "no", "off"}:
         return "off"
-    if raw in {"on", "1", "true", "yes", "apply"}:
-        return "on"
-    return "shadow"
+    if raw == "shadow":
+        return "shadow"
+    return "on"
 
 
 def _model_clerk_ask(usage: list[dict[str, Any]], trace: list[dict[str, Any]]) -> Any:
@@ -34050,7 +34076,7 @@ def _clerk_requests_for_line(
     """The clerk's pre-draft read of the player's line (docs/Clerk.md stage 2; app/clerk_read.py).
 
     Candidates by keyword and record, one yes/no each, then clerk.check on every form. Shadow mode
-    (the default) writes nothing and notes ``clerk_shadow`` with the forms and verdicts; on mode
+    writes nothing and notes ``clerk_shadow`` with the forms and verdicts; on mode (the default)
     applies each ok form through clerk.apply and returns the ``done`` and ``refused`` lines for the
     narrator's packet. None when the clerk is off or the line is empty.
     """
@@ -36832,6 +36858,10 @@ def play_turn(
             player_input = in_fiction
             if journal_input is None:
                 journal_input = in_fiction
+    # The save's census answer is read here, outside any write, so the turn's many calls hit the cache.
+    from app import census as _census_prime
+
+    _census_prime.enabled()
     context = get_state(include_hidden=True)
     # The story ended (playtest #88): no turn after the death. The browser
     # shows the You died screen from this; a new game or a loaded save plays on.

@@ -305,6 +305,8 @@ class ShadowMode(_TurnCase):
     def test_shadow_checks_notes_and_writes_nothing(self):
         from app import clerk_read
 
+        # Shadow is no longer the default (on since 2026-12-15): this test names it.
+        os.environ["AI_RPG_CLERK"] = "shadow"
         clerk_read.ASK_OVERRIDE[0] = Scripted("yes")
         purse_before, _ = self._state()
         trace, seen = self._play("I give Rosa the circuit board.")

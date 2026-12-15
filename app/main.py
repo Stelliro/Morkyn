@@ -439,6 +439,8 @@ SETUP_BOOL_DEFAULTS = {
     "leveling_system": True,
     "game_system": False,
     "ironman_mode": False,
+    # Pre-made people (app/census.py): the page sends it (default on); not sent is off.
+    "census_enabled": False,
     "special_ability": False,
     "special_ability_locked": False,
     "skill_levels_enabled": True,
@@ -532,6 +534,7 @@ class SetupRequest(BaseModel):
     game_system: bool = False
     # Ironman: health 0 is death and the character's saves are removed (playtest #88).
     ironman_mode: bool = False
+    census_enabled: bool = False
     system_style: str = Field(default="subtle blue-window system", max_length=120)
     special_ability_origin: str = Field(default="none", max_length=40)
     special_ability: bool = False

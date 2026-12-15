@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -264,9 +265,11 @@ class EveryCoinOfTheSetIsRead(unittest.TestCase):
 
         line ="I sell my scanner to @A for 40 credits; he transfers the credits to me and takes the scanner."
         prose = "Bartholomew nods and hands you 40 credits, then takes the scanner."
-        units, gold, held, _out = _play(line, prose, [("scanner", 1)], {"gold_band": "small"},
-                                        options={"world_style": "space frontier salvage",
-                                                 "tech_level": "spacefaring salvage"})
+        # The prose readers' sale, as written: the Clerk (on by default since 2026-12-15) in shadow.
+        with mock.patch.dict(os.environ, {"AI_RPG_CLERK": "shadow"}):
+            units, gold, held, _out = _play(line, prose, [("scanner", 1)], {"gold_band": "small"},
+                                            options={"world_style": "space frontier salvage",
+                                                     "tech_level": "spacefaring salvage"})
         self.assertEqual((units, held.get("scanner", 0)), (160, 0))
         self.assertEqual(world.get_state()["purse"]["long"], "160 credits")
         self.assertEqual(purse.legacy_value(160, currency.theme_set("credits")), 16)

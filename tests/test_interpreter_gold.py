@@ -317,6 +317,11 @@ def _notes(decision: str) -> list[dict]:
 
 class TestTheEngineTakesOnlyShownGold(unittest.TestCase):
     def setUp(self):
+        # These hold the interpreter's gold readers, which the Clerk (on by default since 2026-12-15) stands
+        # in for on a buy or pay line: the Clerk in shadow, as these were written.
+        patcher = mock.patch.dict(os.environ, {"AI_RPG_CLERK": "shadow"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         _fresh_world()
 
     def test_baseline_t2_shooting_takes_no_gold(self):

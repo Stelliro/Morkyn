@@ -123,6 +123,10 @@ def _backup_before_first_alter(conn: sqlite3.Connection) -> None:
 
 
 def init_db() -> None:
+    # The census answer is per save (app/census.py): a database (re)made here is read afresh.
+    from app import census
+
+    census.forget_save_flag()
     conn = connect()
     try:
         # executescript commits on its own; a ``with conn:`` here would close

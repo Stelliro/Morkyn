@@ -1252,6 +1252,9 @@ const SETTING_INFO = {
   ironman_mode: {
     description: "One life. When health reaches 0 the character dies, whatever Death says, and their saves are gone with them.",
   },
+  census_enabled: {
+    description: "Everyone in the world is made when the game starts, so nobody's name, sex or trade can change mid-story. Adds about half a minute to starting a game and makes the save larger.",
+  },
   xp_growth_speed: {
     description: "Controls how quickly XP is awarded when leveling is enabled.",
     customPlaceholder: "Example: XP only from major completed goals",
@@ -4047,7 +4050,7 @@ function setupSnapshotValue(formData, name) {
   if (setupForm.querySelector(`[data-list-setting="${name}"]`)) return readListSetting(formData, name, "");
   if (name === "special_abilities") return collectAbilities();
   if (name === "starter_gear") return collectGearItems();
-  if (["race_magic_enabled", "proficiency_system", "skill_levels_enabled", "leveling_system", "game_system", "ironman_mode"].includes(name)) return boolField(formData, name);
+  if (["race_magic_enabled", "proficiency_system", "skill_levels_enabled", "leveling_system", "game_system", "ironman_mode", "census_enabled"].includes(name)) return boolField(formData, name);
   if (["player_name", "player_public_name", "player_title", "player_age", "previous_life_age", "character_backstory", "hair", "facial_features", "appearance", "starter_equipment", "start_location", "custom_style", "race_magic_rules", "race_ability_rules", "custom_skills", "inventory_rules"].includes(name)) {
     return formData.get(name) || "";
   }
@@ -21580,6 +21583,8 @@ async function startGame(event) {
       death_rules: setupValueText(formData, "death_rules", "downed, not deleted", 80),
       // Ironman (playtest #88): health 0 is death and the saves go with the character.
       ironman_mode: boolField(formData, "ironman_mode"),
+      // Pre-made people (app/census.py): the save keeps this choice; the page's default is on.
+      census_enabled: boolField(formData, "census_enabled"),
       npc_stat_scaling: setupValueText(formData, "npc_stat_scaling", "relative ranks", 80),
       npc_skill_frequency: setupValueText(formData, "npc_skill_frequency", "some trained NPCs", 100),
       rank_scale: setupValueText(formData, "rank_scale", "F,E,D,C,B,A,S,SS,SSS", 100),
