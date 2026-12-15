@@ -300,8 +300,10 @@ class ANameTheStoryInvents(unittest.TestCase):
 
     def test_an_introduction_the_engine_cannot_tie_to_anyone_is_left_and_nothing_is_learned(self):
         prose = 'Someone nearby wipes her hands on her apron. "I\'m Maren," she says. "What can I do?"'
+        # The line points at nobody: a line that tags one stranger settles it (the one pointed at answers,
+        # tests/test_play1_narrator_view2.py TheOnePointedAtIntroducesThemselves).
         with S._census_on(), S._notes() as notes:
-            S._play(f"I greet @{self.code}.", prose)
+            S._play("I look around.", prose)
         text = _prose()
         self.assertIn("I'm Maren", text, "the prose is left alone")
         for row in self.view:
