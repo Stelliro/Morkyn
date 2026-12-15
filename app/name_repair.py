@@ -109,6 +109,9 @@ from app import turn_ledger
 PHASE = "name_repair"
 MAX_REPAIRS = 3
 MAX_TOKENS = 6
+# The introduction pick offers people by what can be seen ("an old man (A)"), and the 8B then answers in a sentence
+# ("The sentence is about number 5"): six tokens cut it before the number (controlled run b-202 T5, 2026-12-15).
+INTRO_PICK_TOKENS = 16
 ALIAS_KEY = "name_aliases"
 
 Ask = Callable[[str, str, int], Any]
@@ -1305,7 +1308,7 @@ def _ask_intro_pick(conn, text: str, alias: str, quotes: list[tuple[int, int]]) 
     sentence = plain(_quote_window(text, start, end)).strip().lstrip(".!? ").strip()
     started = time.time()
     try:
-        reply = ask(PHASE, ask_pick(sentence, alias, people), MAX_TOKENS)
+        reply = ask(PHASE, ask_pick(sentence, alias, people), INTRO_PICK_TOKENS)
     except Exception as exc:
         turn_ledger.note("name_repair", "intro_pick_failed", name=alias, error=f"{type(exc).__name__}: {exc}"[:200])
         return None
@@ -1314,6 +1317,39 @@ def _ask_intro_pick(conn, text: str, alias: str, quotes: list[tuple[int, int]]) 
                      picked=(people[picked - 1]["code"] if picked else picked), offered=[p["name"] for p in people][:8],
                      seconds=round(time.time() - started, 3))
     return people[picked - 1] if picked else None
+
+
+_HE_RE = re.compile(r"\b(?:he|him|his|himself)\b", re.IGNORECASE)
+_SHE_RE = re.compile(r"\b(?:she|her|hers|herself)\b", re.IGNORECASE)
+
+
+def _pointed_stranger(conn, text: str, quotes: list[tuple[int, int]]) -> dict[str, Any] | None:
+    """The stranger in view the player's line pointed at this turn (narrator_view.addressed_code), when the words
+    beside the introduction do not say the other sex; else None."""
+    try:
+        from app.narrator_view import addressed_code
+
+        code = addressed_code()
+    except Exception:
+        code = ""
+    if not code:
+        return None
+    found = [p for p in _strangers_in_view(conn) if str(p.get("code") or "").upper() == code]
+    if not found:
+        return None
+    row = _stranger(conn, int(found[0]["id"]))
+    if row is None:
+        return None
+    pronoun = _pronoun(_person_row(conn, npc_id=int(row["id"])) or {})
+    start, end = quotes[0]
+    around = _quote_window(text, start, end)
+    around = around.replace(text[start:end], " ")  # what the narration says of the speaker, not the speech itself
+    he, she = bool(_HE_RE.search(around)), bool(_SHE_RE.search(around))
+    if (pronoun == "he" and she and not he) or (pronoun == "she" and he and not she):
+        turn_ledger.note("census", "pointed_not_the_speaker", code=code, pronoun=pronoun,
+                         why="the words beside the introduction are of the other sex")
+        return None
+    return row
 
 
 def unknown_swap_allowed(conn, text: str, alias: str, person: dict[str, Any], decision: str,
@@ -1361,6 +1397,17 @@ def _swap_target(conn, text: str, alias: str, person: dict[str, Any], decision: 
                          path=decision)
         return person
     if quotes:
+        # The engine's own record first: the one stranger the player's line pointed at (a typed @code or a name) is
+        # the one the narrator was told answers, so an introduction in that turn is theirs (controlled run b-202 T5:
+        # "I study @A", the old man answers "I'm Thackeray", the binder had guessed a pie seller out of view). Not
+        # when the words beside the quote are plainly of the other sex.
+        pointed = _pointed_stranger(conn, text, quotes)
+        if pointed is not None:
+            _mark_known(conn, pointed)
+            turn_ledger.note("census", "invented_name_repaired", was=alias, code=str(pointed["code"] or "").upper(),
+                             npc_id=int(pointed["id"]), how="addressed", path=decision,
+                             **({"bound_to": code} if int(pointed["id"]) != int(row["id"]) else {}))
+            return person if int(pointed["id"]) == int(row["id"]) else _person_row(conn, npc_id=int(pointed["id"]))
         # Stell's standing rule for a name written without its code: one sentence, the people present, a pick, the
         # engine writes the name in (a-101 T1: "He introduces himself as Elric", two strangers in view).
         chosen = _ask_intro_pick(conn, text, alias, quotes)

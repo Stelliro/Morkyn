@@ -296,5 +296,67 @@ class AnIntroductionIsPicked(Setup):
                          and n[2]["how"] == "picked"], notes)
 
 
+# b-202 T5 (controlled run, 2026-12-15): "I study @A closely ..." and the old man answers "I'm Thackeray, the town's
+# finest tailor."; the binder had guessed someone else and the pick ask's reply was cut before its number.
+B202_T5 = ('{who} looks up at you and smiles slightly. "I\'m Thackeray, the town\'s finest tailor. What brings you to '
+           'my humble workshop?"')
+
+
+class TheOnePointedAtIntroducesThemselves(Setup):
+    def _pronoun(self, row: dict) -> str:
+        return str(S._rows("SELECT pronouns FROM npcs WHERE id = ?", row["id"])[0]["pronouns"] or "").split("/")[0]
+
+    def _play(self, row: dict, who: str, reply: str = "0") -> tuple[list, list]:
+        from app import name_repair
+
+        asked: list = []
+        previous = name_repair.set_pick_ask(lambda phase, prompt, n: asked.append((prompt, n)) or reply)
+        try:
+            with S._census_on(), S._notes() as notes:
+                S._play(f"I study @{row['code']} closely to work out what they do for a living.",
+                        B202_T5.format(who=who), npcs=[{"name": "Thackeray", "role": "", "location": "here"}])
+        finally:
+            name_repair.set_pick_ask(previous)
+        return asked, notes
+
+    def test_the_person_the_line_pointed_at_wears_their_own_name_with_no_ask(self):
+        row = self.view[0]
+        asked, notes = self._play(row, "The figure")
+        text = NV._prose()
+        fixed = [n[2] for n in notes if n[:2] == ("census", "invented_name_repaired")]
+        self.assertTrue(fixed and fixed[0]["how"] == "addressed" and fixed[0]["code"] == row["code"].upper(),
+                        (fixed, notes))
+        self.assertEqual(asked, [], "the engine's own record settles it: no ask")
+        self.assertNotIn("Thackeray", text)
+        self.assertIn(f"I'm {row['name']}", text)
+        self.assertTrue(A3._known(row))
+        for other in self.view[1:]:
+            self.assertFalse(A3._known(other))
+        self.assertEqual(S._rows("SELECT name FROM npcs WHERE id = ?", row["id"])[0]["name"], row["name"])
+
+    def test_words_of_the_other_sex_beside_the_quote_are_not_the_one_pointed_at(self):
+        row = next((r for r in self.view if self._pronoun(r) in ("he", "she")), None)
+        if row is None:
+            self.skipTest("nobody in view with he or she")
+        who = "She" if self._pronoun(row) == "he" else "He"
+        asked, notes = self._play(row, who)
+        self.assertTrue([n for n in notes if n[:2] == ("census", "pointed_not_the_speaker")], notes)
+        self.assertFalse([n for n in notes if n[:2] == ("census", "invented_name_repaired")
+                          and n[2]["how"] == "addressed"], notes)
+        self.assertFalse(A3._known(row))
+
+    def test_the_introduction_pick_has_room_for_a_sentence_answer(self):
+        from app import name_repair
+
+        self.assertGreaterEqual(name_repair.INTRO_PICK_TOKENS, 12)
+        self.assertEqual(name_repair.read_pick("The sentence is about number 2.", 5), 2)
+        row = next((r for r in self.view if self._pronoun(r) in ("he", "she")), None)
+        if row is None:
+            self.skipTest("nobody in view with he or she")
+        who = "She" if self._pronoun(row) == "he" else "He"
+        asked, _notes = self._play(row, who)  # the pointed-at rule steps aside, so the ask is made
+        self.assertTrue(asked and asked[0][1] == name_repair.INTRO_PICK_TOKENS, asked)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -134,6 +134,25 @@ _STORY: ContextVar[str | None] = ContextVar("morkyn_narrator_story", default=Non
 _OFFERED: ContextVar[dict[str, str]] = ContextVar("morkyn_narrator_offered", default={})
 
 
+# The one person the player's own line pointed at this turn (a typed @code or a name: the talk resolution's "tag" or
+# "name" rule), for the readers after the draft. The engine told the narrator only they answer.
+_ADDRESSED: ContextVar[str] = ContextVar("morkyn_narrator_addressed", default="")
+
+
+def pointed_at(context: dict[str, Any] | None) -> str:
+    """The code of the one person the player's line pointed at, by the turn's talk resolution; "" for none or more."""
+    conv = (context or {}).get("conversation_turn") if isinstance(context, dict) else None
+    if not isinstance(conv, dict) or str(conv.get("rule") or "") not in ("tag", "name"):
+        return ""
+    codes = [str(c).upper() for c in conv.get("addressed") or [] if str(c or "").strip()]
+    return codes[0] if len(codes) == 1 else ""
+
+
+def addressed_code() -> str:
+    """The one person the last narrator scope's player line pointed at ("" for none)."""
+    return str(_ADDRESSED.get() or "")
+
+
 def offered_codes() -> dict[str, str]:
     """{code: why} of the people whose name the last turn's narrator was handed because it was asked or offered."""
     return dict(_OFFERED.get() or {})
@@ -321,6 +340,7 @@ def scope(view: View | None) -> Iterator[View | None]:
     token = _VIEW.set(view)
     _STORY.set(None)
     _OFFERED.set(dict(view.offered) if view is not None else {})
+    _ADDRESSED.set(str(getattr(view, "addressed", "") or "") if view is not None else "")
     try:
         yield view
     finally:

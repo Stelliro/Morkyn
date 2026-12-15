@@ -38076,6 +38076,8 @@ def play_turn(
             with connect().closing() as c_view:
                 offered = narrator_view.offered_people(c_view, prompt_context, model_input)
                 turn_view = narrator_view.build(c_view, offered)
+                if turn_view is not None:
+                    turn_view.addressed = narrator_view.pointed_at(prompt_context)
         except Exception as exc:
             turn_ledger.note("census", "narrator_view_failed", error=f"{type(exc).__name__}: {exc}"[:200])
         narrator_scope = narrator_view.scope(turn_view)
