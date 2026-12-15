@@ -144,7 +144,12 @@ def _fill(template: str, *, I: str = "", O: str = "", C: str = "") -> str:
         text = re.sub(r"\{I\}\s+is\b", "{I} are", text)
         text = re.sub(r"\{I\}\s+goes\b", "{I} go", text)
         text = re.sub(r"\{I\}\s+has\b", "{I} have", text)
-    return text.format(I=I, O=O, C=C)
+    out = text.format(I=I, O=O, C=C)
+    if O[:2] in ("a ", "an") and "[[" in O:
+        from app.narrator_view import sentence_caps
+
+        out = sentence_caps(out)  # "a woman [[J]] has no ..." opens its sentence with a capital
+    return out
 
 
 _POOLS: dict[str, tuple[str, ...]] = {
@@ -239,7 +244,13 @@ def _label(request: dict[str, Any], facts: dict[str, Any], names: dict[str, str]
         return ""
     if code and other.get("kind") == "place":
         return f"{name} [[{code}]]".strip() if name else f"[[{code}]]"
-    return f"{name} [[{code}]]".strip() if code else name
+    if code:
+        # Someone whose name the player does not know is named by what can be seen ("a woman [[J]]"; Stell,
+        # 2026-12-15, app/narrator_view.py).
+        from app.narrator_view import engine_ref
+
+        return engine_ref(name, code)
+    return name
 
 
 def _item_name(request: dict[str, Any], facts: dict[str, Any]) -> str:

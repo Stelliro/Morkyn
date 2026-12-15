@@ -10965,6 +10965,9 @@ def _chat_content(
             try:
                 from app import narrator_view
 
+                if isinstance(reply, str):
+                    # The handle the view handed out ("a woman (D)") comes back as that person's code form.
+                    reply = narrator_view.read_back(reply)
                 narrator_view.heard(reply)
             except Exception:
                 pass
@@ -12394,6 +12397,15 @@ def _repair_entity_names_in_turn(result: dict[str, Any], context: dict[str, Any]
         if isinstance(ch, dict) and ch.get("name"):
             inv_names.append(str(ch.get("name")))
 
+    # The people whose name the player does not know (census on; app/narrator_view.py). The narrator is handed them
+    # as "a man (A)"; that handle written back is their reference, never a bad name to replace.
+    try:
+        from app.narrator_view import stranger_codes
+
+        strangers = stranger_codes()
+    except Exception:
+        strangers = set()
+
     # Ensure draft NPCs always have a non-empty *plausible* person name.
     # Strip location/item codes (L1/I1) — those must never be people.
     cleaned_npcs: list[dict[str, Any]] = []
@@ -12403,6 +12415,28 @@ def _repair_entity_names_in_turn(result: dict[str, Any], context: dict[str, Any]
         npc = dict(npc)
         name = str(npc.get("name") or "").strip()
         code = str(npc.get("code") or "").strip().upper()
+        handle = re.fullmatch(r"(?:(?:an?|the)\s+)?[A-Za-z][\w'’ -]*?\s*(?:\(([A-Z]{1,3})\)|\[\[([A-Z]{1,3})\]\])",
+                              name) if strangers and name else None
+        handle_code = (handle.group(1) or handle.group(2)) if handle else ""
+        if handle_code in strangers and (not code or code == handle_code):
+            # a-101 T1: NPC "a man (A)" was read as a non-person label, renamed to a drawn "Emery" and every "a man
+            # (A)" in the prose became "Emery". It is the stranger A: the op refers to them, the prose keeps it.
+            npc["code"] = handle_code
+            npc["name"] = record_map.get(handle_code) or code_map.get(handle_code) or name
+            try:
+                from app import turn_ledger as _tl
+
+                _tl.note("census", "handle_as_reference", code=handle_code, was=name[:60],
+                         why="the op named a stranger by the handle the narrator was handed")
+            except Exception:
+                pass
+            cleaned_npcs.append(npc)
+            continue
+        if strangers and code in strangers and name and not is_plausible_person_name(name):
+            # Any other wording for a stranger the op carries by code ("the shopkeeper"): their own row, no rename.
+            npc["name"] = record_map.get(code) or code_map.get(code) or name
+            cleaned_npcs.append(npc)
+            continue
         role = str(npc.get("role") or "").strip().lower()
         # Misfiled place rows (common 8B bug: place lands in npcs[])
         if re.fullmatch(r"L\d+|I\d+|E\d+", code) and (
@@ -12532,13 +12566,7 @@ def _repair_entity_names_in_turn(result: dict[str, Any], context: dict[str, Any]
     # The repairs below write a person's name into the prose. Someone whose name the player does not know is never
     # named by them (Stell, 2026-12-15: the name comes out when the person gives it; app/narrator_view.py): "a woman
     # [[B]]" stays the narrator's words, a bare [[B]] stays a tag the page shows as what can be seen. With the census
-    # off nobody is left out.
-    try:
-        from app.narrator_view import stranger_codes
-
-        strangers = stranger_codes()
-    except Exception:
-        strangers = set()
+    # off nobody is left out (``strangers`` above).
     prose_map = {c: n for c, n in code_map.items() if c not in strangers} if strangers else code_map
 
     def rewrite_names(text: str) -> str:

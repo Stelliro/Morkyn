@@ -51,8 +51,11 @@ AMBIGUOUS = "someone"
 class View:
     """The swaps for one turn: name forms of unknown people -> their label; known names and places kept as they are."""
 
-    def __init__(self, entries: list[tuple[str, str | None, tuple[str, ...]]], offered: dict[str, str] | None = None):
+    def __init__(self, entries: list[tuple[str, str | None, tuple[str, ...]]], offered: dict[str, str] | None = None,
+                 codes: set[str] | None = None):
         # entries: (form, replacement or None to keep, codes it stands for)
+        # codes: every person whose name is held back this turn (their handle "<label> (<CODE>)" reads back as theirs)
+        self.codes = {str(c).upper() for c in codes or () if str(c).strip()}
         self.by_first: dict[str, list[tuple[str, str | None, tuple[str, ...]]]] = {}
         for form, label, codes in entries:
             self._add(form, label, codes)
@@ -61,7 +64,8 @@ class View:
                 self._add(escaped, label, codes)  # the same name inside a JSON packet sent with ensure_ascii
         for forms in self.by_first.values():
             forms.sort(key=lambda f: -len(f[0]))
-        self.active = any(label is not None for forms in self.by_first.values() for _f, label, _c in forms)
+        self.active = any(label is not None for forms in self.by_first.values() for _f, label, _c in forms) \
+            or bool(self.codes)
         self.held: set[str] = set()
         self.offered = dict(offered or {})
         self.calls = 0
@@ -149,6 +153,131 @@ def heard(reply: str) -> None:
 def story_text() -> str | None:
     """Everything the model wrote in the last turn's narrator scope; None when it wrote nothing (no model call)."""
     return _STORY.get()
+
+
+# The handle the view hands out, "<label> (<CODE>)", as the model writes it back: the "(CODE)" after a word, with or
+# without the code form the narrator's rule adds after it ("a woman (D) [[D]]").
+_HANDLE_BACK_RE = re.compile(r"(?<=[\w’'])\s*\(([A-Z]{1,3})\)(\s*\[\[\1\]\])?")
+
+
+def read_back(reply: str, codes: set[str] | None = None) -> str:
+    """The inverse of the view where a reply comes back (app/llm.py ``_chat_content``): the handle of a person whose
+    name is held back ("a woman (D)") is that person's reference and becomes the code form the engine binds and the
+    page links ("a woman [[D]]", shown as a linked "woman"). Only codes of people held back this turn; the case of
+    the words before it is kept."""
+    if codes is None:
+        view = _VIEW.get()
+        codes = view.codes if view is not None else set()
+    if not codes or "(" not in str(reply or ""):
+        return reply
+    done: list[str] = []
+
+    def swap(m: re.Match[str]) -> str:
+        if m.group(1) not in codes:
+            return m.group(0)
+        done.append(m.group(1))
+        return f" [[{m.group(1)}]]"
+
+    out = _HANDLE_BACK_RE.sub(swap, str(reply))
+    if done:
+        turn_ledger.note("census", "handle_read_back", codes=sorted(set(done))[:20],
+                         why="the narrator wrote the handle it was handed; read as the person's code")
+    return out
+
+
+def _bare_label(label: str, code: str = "") -> str:
+    return re.sub(r"\s*\([A-Z]{1,3}\)$", "", str(label or "")).strip()
+
+
+def seen_labels(conn, *, with_names: bool = False) -> dict[str, Any]:
+    """{code: what can be seen ("a man")} of every person whose name the player does not know; {} with the census
+    off. The letter the page adds for two who look alike is left off: the code beside it tells them apart.
+    ``with_names``: {code: (label, stored name)}."""
+    from app import shown_as
+
+    if not shown_as._active():
+        return {}
+    return {p["code"]: ((_bare_label(p["shown_as"]), p["name"]) if with_names else _bare_label(p["shown_as"]))
+            for p in shown_as.people(conn).values() if not p["known"] and p["code"] and p["shown_as"]}
+
+
+def engine_ref(name: str, code: str, conn=None) -> str:
+    """How an engine line (the Clerk's, an attack's) names someone: "Rosa Jansen [[J]]" when the player knows the
+    name, else what can be seen, "a woman [[J]]" (the page shows a linked "woman"). Never raises."""
+    code = str(code or "").strip().upper()
+    plain = f"{name} [[{code}]]".strip() if code and name else (f"[[{code}]]" if code else str(name or ""))
+    if not code:
+        return plain
+    try:
+        if conn is None:
+            from app import shown_as
+            from app.db import connect
+
+            if not shown_as._active():
+                return plain
+            with connect().closing() as own:
+                labels = seen_labels(own, with_names=True)
+        else:
+            labels = seen_labels(conn, with_names=True)
+    except Exception:
+        return plain
+    label, stored = labels.get(code) or ("", "")
+    # Only a line that would carry their name changes: "the bandit [[B]]" is already what can be seen.
+    said = {w.lower() for w in re.findall(r"[\w'’-]+", str(name or ""))}
+    if not label or not said & {w.lower() for w in str(stored).split() if len(w) > 1}:
+        return plain
+    turn_ledger.note("census", "engine_line_label", code=code, why="an engine line names someone not yet known")
+    return f"{label} [[{code}]]"
+
+
+def sentence_caps(text: str) -> str:
+    """An engine line that opens a sentence on a label ("a man [[B]] has no ...") opens with a capital."""
+    return re.sub(r"(^|[.!?]\s+)(a|an|the)(?= )", lambda m: m.group(1) + m.group(2).capitalize(), str(text or ""))
+
+
+def _cased_at(label: str, text: str, start: int) -> str:
+    head = text[:start].rstrip(" \t")
+    if not head or head[-1] in ".!?\n\"“":
+        return label[:1].upper() + label[1:]
+    return label
+
+
+def hide_engine_names(conn, text: str) -> tuple[str, list[str]]:
+    """The one gate over the story the player is shown: the full name of someone the player does not know, which the
+    model never wrote this turn, came from an engine line or repair; it becomes what can be seen, bound by code
+    ("the innkeeper, Cormac Coulter" -> "the innkeeper [[B]]"; "Cormac Coulter [[B]]" -> "a man [[B]]"). A name the
+    model wrote (the person gave it) stays. Census off, or no model call on record this turn: unchanged."""
+    story = story_text()
+    if story is None or not text:
+        return text, []
+    from app import shown_as
+
+    if not shown_as._active():
+        return text, []
+    folk = shown_as.people(conn)
+    hits: list[str] = []
+    out = str(text)
+    for p in sorted(folk.values(), key=lambda q: -len(q["name"])):
+        name, code = p["name"], p["code"]
+        if p["known"] or not code or len(name.split()) < 2 or name not in out:
+            continue
+        if re.search(r"(?<![\w'’])" + re.escape(name) + r"(?![\w])", story):
+            continue
+        label = _bare_label(p["shown_as"])
+        n = re.escape(name)
+        tag = rf"(?:\s*\[\[{re.escape(code)}\]\])?"
+        before = out
+        # "the innkeeper, Cormac Coulter" -> "the innkeeper [[B]]": the description already says who.
+        out = re.sub(rf"\b((?:the|a|an)\s+(?:[a-z][\w'’-]*\s+){{0,2}}?[a-z][\w'’-]*),\s+{n}{tag}(?![\w])",
+                     lambda m: f"{m.group(1)} [[{code}]]", out)
+        out = re.sub(rf"(?<![\w'’]){n}{tag}(?![\w])",
+                     lambda m: f"{_cased_at(label, m.string, m.start())} [[{code}]]", out)
+        if out != before:
+            hits.append(code)
+    if hits:
+        turn_ledger.note("census", "hidden_name_caught", codes=hits[:20],
+                         why="an engine line or repair wrote the name of someone the player does not know")
+    return out, hits
 
 
 def stranger_codes(conn=None) -> set[str]:
@@ -312,7 +441,7 @@ def build(conn, offered: dict[str, str] | None = None) -> View | None:
         entries.append((word, next(iter(by_label)) if len(by_label) == 1 else AMBIGUOUS, codes))
     for name in keep:
         entries.append((name, None, ()))
-    view = View(entries, offered)
+    view = View(entries, offered, {str(p["code"]) for p in unknown if p["code"]})
     return view
 
 

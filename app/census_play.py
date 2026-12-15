@@ -109,6 +109,17 @@ def bound_this_turn() -> list[tuple[str, str]]:
     return [(m.group(1), m.group(2)) for m in found if m]
 
 
+# Binder rungs that, with one candidate, are the engine's own records saying who: the staff of the venue the prose
+# places the figure at, or of the venue the player is in.
+SURE_RULES = frozenset({"venue", "v"})
+
+
+def bound_sure_this_turn() -> set[str]:
+    """The names the model gave whose bind this turn had one candidate on a venue rung (SURE_RULES)."""
+    rep = getattr(_REPORT, "value", None) or {}
+    return {str(x) for x in rep.get("sure") or []}
+
+
 def bound_this_turn_by(source: str) -> set[str]:
     """The names the model gave that were bound this turn by one source ("knock": the one the engine had open a
     house door, app/name_repair.py swap_bound reads it as the engine's own pick)."""
@@ -2444,6 +2455,10 @@ def bind_figure(conn, location_id: int, *, role: str = "", kind: str = "", sex: 
         if fig["head"] and fig["head"] not in binds.setdefault("heads", {}):
             binds["heads"][fig["head"]] = {"npc": int(npc_id), "desc": list(fig["desc"])}
         _report()["bound"].append(f"{label} -> {person['name']} ({source})")
+        if rule in SURE_RULES and len(considered) == 1:
+            # The prose put the figure at a venue whose one person there now is them: the engine's own records
+            # say who (a-101 T1, "Elric, the shopkeeper of Silver Fiddle Chandler"; name_repair reads it).
+            _report().setdefault("sure", []).append(str(label))
         turn_ledger.note("census", "figure_bound", rule=rule, figure=str(label)[:60], words=words[:6],
                          head=fig["head"], desc=fig["desc"][:6], sex=fig["sex"], sex_from=fig["sex_from"],
                          age=fig["age"], person=str(person["name"]), person_sex=str(person.get("sex") or ""),

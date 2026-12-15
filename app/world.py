@@ -17908,6 +17908,24 @@ _NAME_THEN_ROLE_RE = re.compile(rf"\b(?P<name>{_DRIFT_NAME}),\s+the\s+(?P<role>[
 _TITLE_NAME_RE = re.compile(rf"\b(?P<title>[A-Z][a-z]+)\s+(?P<name>{_DRIFT_NAME})\b")
 
 
+def _holder_hidden_code(conn, holder: str, places: Any) -> str | None:
+    """The code of the job holder ``holder`` when the player does not know their name (census on), else None."""
+    try:
+        from app.narrator_view import stranger_codes
+
+        strangers = stranger_codes(conn)
+        if not strangers:
+            return None
+        row = conn.execute(
+            "SELECT code FROM npcs WHERE name = ? AND location_id IN (%s)" % ",".join("?" * len(places)),
+            (holder, *places),
+        ).fetchone()
+        code = str((row[0] if row else "") or "").strip().upper()
+        return code if code and code in strangers else None
+    except Exception:
+        return None
+
+
 def _repair_role_name_drift(conn, text: str) -> tuple[str, list[dict[str, Any]]]:
     """
     Keep a job's known holder under their own name (7B run 13, #135).
@@ -17982,6 +18000,21 @@ def _repair_role_name_drift(conn, text: str) -> tuple[str, list[dict[str, Any]]]
                     continue
             except Exception:
                 pass
+            # A holder whose name the player does not know is not named by the engine (Stell, 2026-12-15; run1 T3:
+            # "You wave at the innkeeper, Beatrix Fletcher." became "..., Cormac Coulter." with B a stranger). The
+            # role already says who: "the innkeeper [[B]]", which the page shows as a linked "innkeeper". The other
+            # form ("Beatrix, the innkeeper") cannot be cut cleanly: left as written.
+            hidden = _holder_hidden_code(conn, holder, places)
+            if hidden is not None:
+                if rx is _ROLE_THEN_NAME_RE:
+                    out = out.replace(match.group(0), f"the {role} [[{hidden}]]", 1)
+                    changes.append({"why": "role_name_drift", "from": given, "to": f"[[{hidden}]]", "role": role})
+                    turn_ledger.note("census", "engine_line_label", code=hidden, path="role_name_drift",
+                                     why="the job's holder is someone not yet known: the role and their code")
+                else:
+                    turn_ledger.note("census", "invented_name_unbound", was=given, code=hidden,
+                                     path="role_name_drift", why="the holder is not yet known; no clean place for a code")
+                continue
             out = re.sub(rf"\b{re.escape(given)}\b", holder, out)
             parts = given.split()
             if len(parts) > 1:
@@ -32553,6 +32586,17 @@ def apply_turn(
                     narration = _narration_text(result)
         except Exception as exc:
             turn_ledger.note("name_repair", "bound_swap_crashed", error=f"{type(exc).__name__}: {exc}"[:200])
+        # The one gate over the story as saved and shown (app/narrator_view.py, Stell 2026-12-15): a name of someone
+        # the player does not know that an engine line or repair wrote (the model never did) becomes what can be seen.
+        try:
+            from app import narrator_view as _seen
+
+            hidden_text, hidden_codes = _seen.hide_engine_names(conn, _narration_text(result))
+            if hidden_codes:
+                _set_narration_text(result, hidden_text)
+                narration = _narration_text(result)
+        except Exception as exc:
+            turn_ledger.note("census", "hide_engine_names_failed", error=f"{type(exc).__name__}: {exc}"[:200])
 
         conn.execute("INSERT INTO journal (turn, kind, content) VALUES (?, ?, ?)", (turn, input_kind[:40] or "player", shown_input[:2000]))
         conn.execute(

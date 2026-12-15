@@ -1639,8 +1639,13 @@ def show_attacks(
                     _note("attack_result_moved", was=was_on, now=code, outcome=outcome,
                           damage=resolution.get("damage"))
         name = called(row, prose=True)
-        beat = attack_line.line_for(check, f"{name} [[{code}]]" if name else f"[[{code}]]", attack_weapon(check, turn_result),
-                                    attack_line.blow_word(str((records or {}).get("player_line") or "")))
+        # Someone whose name the player does not know is the target by what can be seen ("a man [[B]]"; Stell,
+        # 2026-12-15, app/narrator_view.py).
+        from app.narrator_view import engine_ref, sentence_caps
+
+        beat = sentence_caps(attack_line.line_for(check, engine_ref(name, code) if name else f"[[{code}]]",
+                                                  attack_weapon(check, turn_result),
+                                                  attack_line.blow_word(str((records or {}).get("player_line") or ""))))
         if not beat:
             continue
         # A death of the target that stands (the roll allowed it) is the blow shown landing.
