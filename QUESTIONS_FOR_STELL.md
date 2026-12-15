@@ -54,5 +54,6 @@ tell me where you would have chosen differently and I will change it.
 | 47 | **A failed bribe roll.** It only lowers that person's trust; you still get the directions and the coin is still spent. Should a bad roll also mean no answer, or the coin kept? | Trust only. | (i guess it would depend on the context.) |
 | 48 | **A bribe that was not paid.** The trust effect is applied before the coin is taken; with the economy switched off, or an empty purse, nothing is charged and the bribe still counts. Should it count only when the coin is actually paid? | Counts either way. | (yes.) |
 | 49 | **The save's difficulty setting and the bribe roll.** The bribe roll uses persuasion's own base difficulty and ignores the save's global check difficulty. Should that setting apply to it? | Ignored. | (yes.) |
+| 50 | **Which checks count as trying to work a stranger out.** A perception check you make on purpose at a stranger can now show their job. But "I study @B" rolls investigation and "I read her" rolls insight; only "search", "look for", "scan" and "look around" roll perception. Should investigation and insight aimed at a stranger show the job too? | Perception only. | |
 
 More are added below as they come up.

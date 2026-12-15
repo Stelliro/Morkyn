@@ -21,7 +21,19 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
-> New entries go here. The next push is `0.11.11`.
+> New entries go here. The next push is `0.11.12`.
+
+## [0.11.11] - 2026-12-15
+
+> A work-in-progress build, the same day as 0.11.10: Stell's answers to the questions that build raised, again for the pre-made people (the census, still behind `AI_RPG_CENSUS`, off by default). A failed notice roll is shown. A perception check the player makes on purpose at a stranger can show their job whatever the day's automatic roll did. A bribe that is not paid is no bribe, and the bribe's roll follows the save's difficulty setting. None of it has run on the 8B or been opened in a window yet.
+
+### Added
+- [CLAUDE] **A perception check made on purpose can show a stranger's job** (census on; Stell, 2026-12-15, on one automatic roll a day: "without actually attempting a perception check, yes"; `notice_job.own_check`, the hook in `world.play_turn`, tests/test_play1_answers4.py). When the turn's own check is perception and it succeeds, and the line is aimed by a typed tag (`@B`) or a name at exactly one living person here whose name is not known and who is not a foe of the open fight, that person's job is noticed (`census_seating["noticed"]`, `by: "own_check"`), also after the day's automatic roll failed. A failed try writes nothing and does not use up the day's automatic roll; that person gets no automatic roll the same turn (`job_roll_skipped`). Two people or nobody resolves to nothing (`own_check_no_target`). The response shows a marked copy of the check; the turn's own result and the narrator's packet are unchanged. Only a perception check counts: "I study @B" rolls investigation and "read her" rolls insight, so those do not notice a job (question 50).
+
+### Changed
+- [CLAUDE] **A failed notice roll is shown** (Stell, 2026-12-15: "show"; app/notice_job.py). The automatic perception roll of a talk with a stranger now shows in the turn's roll banner when it fails too, with the line "You cannot tell what they do for a living." (`notice: {"code", "what": ""}`). It still reveals nothing and is never handed to the narrator. The roll is now one step easier than the save's check difficulty (`notice_job.difficulty_for`: "easy" on a save set to normal, "normal" on hard, "trivial" on easy) where it was a fixed "easy".
+- [CLAUDE] **A bribe counts only when the coin is paid** (Stell, 2026-12-15: "yes"; app/local_intel.py `bribe_payable`, `_record_hint`). Before the draft the engine checks that the save has money switched on and the purse holds the price, in base units; when it does not, the ask is resolved as the same ask without a bribe: no bought directions, no bribe roll, no trust or area change, no help, no map mark (`bribe_not_taken`). After the draft the coin is charged first, then the effect, then the map mark, where the effect and the mark used to come before the charge; a purse emptied during the turn or no teller means no mark, no effect and no charge (`bribe_not_paid`), and an effect that is not applied gives the coin back (`bribe_refunded`). A save with money switched off can no longer get bribed directions.
+- [CLAUDE] **The bribe's roll follows the save's difficulty setting** (Stell, 2026-12-15: "yes"; `local_intel.BRIBE_DIFFICULTY` is now `None`). The bribe's persuasion roll no longer forces "normal": `resolve_check` takes the save's `check_difficulty`, as an ordinary persuasion check does when its ask has no rating.
 
 ## [0.11.10] - 2026-12-15
 

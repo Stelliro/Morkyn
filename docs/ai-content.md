@@ -64,7 +64,7 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 | `app/census_play.py` | The census in play (behind `AI_RPG_CENSUS`). `spot_of` maps the player's place row to a tile and plot or street point; seating makes `npcs` rows from census people who are here by app/day_plan.py (`npcs.cast_id`, `cast.npc_id`; eight in detail, `others_here` for the rest), moves seated people by their day unless held, binds a model-proposed person to a census person or a numbered outsider, resolves venue keepers. The trigger `npcs_identity_lock` (app/db.py) restores name, pronouns, role and workplace of a census person and logs to `npc_identity_refusals`; `refusals_to_ledger` notes them. Context keys: `doing`, `passing`, `name_known`, `others_here` |
 | `app/shown_as.py` | What the page is shown of a person (census on): `page_view` (the JSON response class set in `app/main.py`) gives every person record `shown_as`, the name once known, else a sight label; an unknown person's real name is swapped out of every response the page reads. |
 | `app/unmet_names.py` | The no-turn check (census on): finds in the player's line the name of a person whose name is not known (full name anywhere, a single name for someone in view) and holds the engine's reply text; `world.play_turn` returns it without playing a turn. |
-| `app/notice_job.py` | The notice roll (census on): after a played turn in which the player talked with a person whose name is not known, an easy perception check; a success is stored (`census_seating["noticed"]`) and lets `shown_as` keep that person's job fields. |
+| `app/notice_job.py` | The notice roll (census on): after a played turn in which the player talked with a person whose name is not known, an easy perception check (one step easier than the save's setting), shown whether it passes or fails; a success is stored (`census_seating["noticed"]`) and lets `shown_as` keep that person's job fields. `own_check` does the same for a perception check the player made on purpose at one stranger. |
 | `app/move_offer.py` | The move the engine held, kept as one offer (`settings.held_move_offer`): `after_turn` reads the movement report's `held_offer`, the state carries `move_offer`, and it ends on an answer, the player's own turn or a change of place. |
 | `app/name_repair.py` | After the draft (census on): finds name words by lookup (registries, census) that belong to nobody handed to the narrator, asks once per sentence which listed person it is about (phase `name_repair`), writes that person's name in, or cuts the sentence and notes it. Real people elsewhere are left. At most 3 a turn |
 | `app/check_outcome.py` | Holds the prose to a non-attack check's roll. `tells_opposite(draft, check, ask, report)` says whether the draft tells the opposite outcome (two opposite yes/no asks, then one per sentence) and which sentences; `world.hold_prose_to_checks` (called in play_turn) cuts a failed or partial check's success sentences, keeps the first sentence and the player's quotes, and marks the roll `unrepaired` below the floor. Attacks are app/attack_line.py's; social checks are not read |
@@ -110,8 +110,18 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 
 Newest first. One line per release; the full record is CHANGELOG.md.
 
-**Unreleased (next: 0.11.11)**
+**Unreleased (next: 0.11.12)**
 - Nothing yet.
+
+**0.11.11 (2026-12-15, work in progress)**
+- app/notice_job.py: a failed automatic notice roll is returned for the response too (notice.what "");
+  difficulty_for makes the roll one step easier than the save's check_difficulty; own_check: the turn's own
+  successful perception check aimed by tag or name at exactly one stranger notices the job past the day's limit
+  (by "own_check"; notes job_roll_skipped, own_check_no_target).
+- app/local_intel.py: bribe_payable (money on, purse holds the price) decides before the draft whether an ask is a
+  bribe; _record_hint charges, then applies the effect, then marks the map (notes bribe_not_taken, bribe_not_paid,
+  bribe_refunded); BRIBE_DIFFICULTY None, so the bribe roll takes the save's check_difficulty.
+  tests/test_play1_answers4.py.
 
 **0.11.10 (2026-12-15, work in progress)**
 - app/unmet_names.py: before a player turn (census on) unmet_name_in_line finds the name of a person not yet
