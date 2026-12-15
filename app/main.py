@@ -3110,6 +3110,22 @@ def api_town_view(city_id: str = "", cx: int | None = None, cy: int | None = Non
         conn.close()
 
 
+@app.get("/api/town/people")
+def api_town_people():
+    """The people in view of the player on the Settlement map's streets (app/map_people.py). Read-only; the
+    response passes through shown_as.page_view like every route, so an unknown person is sent under their label.
+    Census off: nothing."""
+    from app.db import connect as _connect
+    from app.map_people import people_on_map
+
+    try:
+        with _connect().closing() as conn:
+            return people_on_map(conn)
+    except Exception as exc:  # the map draws without people rather than failing
+        print(f"[map_people] failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return {"available": False, "reason": "error", "people": []}
+
+
 class TownWalkRequest(BaseModel):
     """A click-walk in town: a plot's door, or the road nearest a clicked fine tile."""
     plot_id: str = Field(default="", max_length=80)

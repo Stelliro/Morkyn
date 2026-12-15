@@ -27345,12 +27345,14 @@ async function refreshTownView() {
     params.set("cy", String(townFocus.cy));
   }
   let data = null;
+  const peopleLoaded = refreshTownPeople();
   try {
     const res = await fetch(`/api/town/view?${params.toString()}`, { cache: "no-store" });
     data = res.ok ? await res.json() : null;
   } catch (_) {
     data = null;
   }
+  await peopleLoaded;
   townData = await townAttachMasks(data || { available: false, reason: "The streets could not be loaded.", cells: [] });
   if (townData?.available && !townFocus) townFocus = { cityId, cx: townData.center.cx, cy: townData.center.cy, follow: true };
   if (townSelected && !townFindSelected()) {
@@ -27461,6 +27463,139 @@ function townHitTest(cssX, cssY) {
   return null;
 }
 
+// People in view on the streets (Stell, 2026-12-15: "the player should never need
+// to type the @B call ... select them on the map, maybe putting it in the text
+// input for them"). GET /api/town/people sends the census's in-view people with
+// the label the player may see; each is a small line diamond with no label (the
+// label shows only in the hover tip). A click or tap puts their @code in the
+// player's line through insertRef, the same path a story link takes; it never
+// sends a turn. Several at one spot fan out on a ring so each stays selectable;
+// people with the player ring the player's own marker.
+let townPeople = null; // {city_id, cx, cy, people: [...]} from /api/town/people
+let townPersonHover = "";
+const TOWN_PERSON_RADIUS = 4; // half the diamond, CSS px
+const TOWN_PERSON_HIT = 8; // pick distance, CSS px
+const TOWN_PERSON_RING = 8; // markers on one ring of a fan
+
+// The offset of the i-th of n markers that share one spot: the first ring holds
+// up to TOWN_PERSON_RING, each further ring sits one step out and turned half a
+// slot. A lone marker sits on the spot unless `around` (the player's own tile).
+function townFanOffset(i, n, step, around = false) {
+  if (n <= 1 && !around) return { dx: 0, dy: 0 };
+  const ring = Math.floor(i / TOWN_PERSON_RING);
+  const onRing = Math.min(TOWN_PERSON_RING, n - ring * TOWN_PERSON_RING);
+  const slot = i % TOWN_PERSON_RING;
+  const angle = -Math.PI / 2 + (slot * 2 * Math.PI) / Math.max(1, onRing) + (ring % 2 ? Math.PI / TOWN_PERSON_RING : 0);
+  const radius = step * (ring + 1);
+  return { dx: Math.round(Math.cos(angle) * radius * 100) / 100, dy: Math.round(Math.sin(angle) * radius * 100) / 100 };
+}
+
+// The person whose marker is nearest (x, y) within `reach` CSS px, or null.
+function townPersonAt(points, x, y, reach = TOWN_PERSON_HIT) {
+  let best = null;
+  let bestDist = Infinity;
+  for (const point of points || []) {
+    const dist = Math.hypot(Number(point.x) - x, Number(point.y) - y);
+    if (dist <= reach && dist < bestDist) {
+      best = point.person;
+      bestDist = dist;
+    }
+  }
+  return best;
+}
+
+// The hover tip: the label the server sent (the name only when known), the
+// trade when the player may know it, and what they are seen doing.
+function townPersonTip(person) {
+  if (!person) return "";
+  const parts = [String(person.shown_as || person.name || "Someone")];
+  const role = String(person.role || "").replace(/_/g, " ").trim();
+  if (role) parts.push(role);
+  const doing = String(person.doing || "").trim();
+  if (doing) parts.push(doing);
+  return parts.join(" · ");
+}
+
+// Each in-view person's marker centre on the canvas, fanned per shared spot.
+function townPeoplePoints(geo) {
+  const people = townPeople?.people;
+  if (!Array.isArray(people) || !people.length || !townData?.available) return [];
+  if (String(townPeople.city_id || "") !== String(townData.city_id || "")) return [];
+  const you = townData.player;
+  const groups = new Map();
+  for (const person of people) {
+    const key = `${person.cx}:${person.cy}:${person.fx}:${person.fy}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(person);
+  }
+  const points = [];
+  const step = Math.max(TOWN_PERSON_RADIUS * 2.5, 10);
+  for (const group of groups.values()) {
+    const first = group[0];
+    const cell = townCellAt(first.cx, first.cy);
+    if (!cell?.known) continue;
+    const box = townCellBox(geo, cell);
+    const sx = box.x0 + (Number(first.fx) + 0.5) * box.tile;
+    const sy = box.y0 + (Number(first.fy) + 0.5) * box.tile;
+    const onYou = Boolean(you) && Number(you.cx) === Number(first.cx) && Number(you.cy) === Number(first.cy)
+      && Math.abs(Number(you.fx) - Number(first.fx)) < 1 && Math.abs(Number(you.fy) - Number(first.fy)) < 1;
+    group.forEach((person, i) => {
+      const off = townFanOffset(i, group.length, onYou ? step * 1.4 : step, onYou);
+      points.push({ person, x: sx + off.dx, y: sy + off.dy });
+    });
+  }
+  return points;
+}
+
+function townPersonUnder(cssX, cssY) {
+  const canvas = document.querySelector("#settlementCanvas");
+  if (!canvas || !townStreetsActive()) return null;
+  return townPersonAt(townPeoplePoints(townGeometry(canvas)), cssX, cssY);
+}
+
+async function refreshTownPeople() {
+  try {
+    const res = await fetch("/api/town/people", { cache: "no-store" });
+    townPeople = res.ok ? await res.json() : null;
+  } catch (_) {
+    townPeople = null;
+  }
+  if (!townPeople?.available) townPeople = null;
+}
+
+function paintTownPeople(ctx, geo, tokens) {
+  const points = townPeoplePoints(geo);
+  if (!points.length) return;
+  const r = TOWN_PERSON_RADIUS;
+  ctx.save();
+  ctx.lineJoin = "miter";
+  for (const { person, x, y } of points) {
+    if (x < -r || y < -r || x > geo.css + r || y > geo.css + r) continue;
+    const hovered = person.code === townPersonHover;
+    if (hovered) {
+      ctx.strokeStyle = tokens.soft;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(x, y - r - 2);
+      ctx.lineTo(x + r + 2, y);
+      ctx.lineTo(x, y + r + 2);
+      ctx.lineTo(x - r - 2, y);
+      ctx.closePath();
+      ctx.stroke();
+    }
+    ctx.strokeStyle = person.foe ? tokens.danger : hovered ? tokens.bright : tokens.thread;
+    ctx.lineWidth = hovered ? 1.5 : 1.25;
+    ctx.beginPath();
+    ctx.moveTo(x, y - r);
+    ctx.lineTo(x + r, y);
+    ctx.lineTo(x, y + r);
+    ctx.lineTo(x - r, y);
+    ctx.closePath();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function townPlotStroke(plot, tokens) {
   if (plot.k === "shop" || plot.k === "service") return tokens.thread;
   if (plot.k === "gate") return tokens.bright;
@@ -27527,6 +27662,7 @@ function paintTownCanvas() {
     lineStrong: cssToken("--line-strong", "rgba(200,190,230,0.22)"),
     muted: cssToken("--muted", "#9a94a6"),
     label: cssToken("--label", "#c4b8da"),
+    danger: cssToken("--moon", "hsl(350 62% 58%)"),
     font: cssToken("--font", "sans-serif"),
   };
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -27747,6 +27883,7 @@ function paintTownCanvas() {
     ctx.lineTo(px, py + 11);
     ctx.stroke();
   }
+  paintTownPeople(ctx, geo, tokens);
 }
 
 function townTargetName(plot) {
@@ -27833,6 +27970,7 @@ async function townLeave(edge = "") {
       townStatus = String(leave.halted.why || "You stop at the gate.");
       setTravelBanner(townStatus, "refusal");
       if (data.view?.available) townData = await townAttachMasks(data.view);
+      await refreshTownPeople();
     } else {
       townStatus = "";
       setTravelBanner(`You leave ${townData?.name || "town"}.`);
@@ -27950,6 +28088,7 @@ async function townWalk(target) {
       townData = await townAttachMasks(data.view);
       townFocus = { cityId: String(data.view.city_id || ""), cx: data.view.center.cx, cy: data.view.center.cy, follow: true };
     }
+    await refreshTownPeople();
     paintTownCanvas();
     renderTownCard();
     refreshLocalMap();
@@ -28148,6 +28287,25 @@ function bindTownCanvas() {
       }
     }
     if (!townStreetsActive() || event.pointerType !== "mouse") return;
+    // A person's marker wins over the plot beneath it.
+    const person = townPersonUnder(at.x, at.y);
+    const personCode = person ? String(person.code || "") : "";
+    if (personCode !== townPersonHover || (person && townHover)) {
+      townPersonHover = personCode;
+      if (person) townHover = "";
+      paintTownCanvas();
+    }
+    if (person) {
+      canvas.style.cursor = "pointer";
+      if (tip) {
+        tip.textContent = townPersonTip(person);
+        tip.style.left = `${at.x + 12}px`;
+        tip.style.top = `${at.y + 12}px`;
+        tip.classList.remove("hidden");
+      }
+      return;
+    }
+    canvas.style.cursor = "";
     const hit = townHitTest(at.x, at.y);
     const id = hit?.plot?.id || "";
     if (id !== townHover) {
@@ -28174,6 +28332,12 @@ function bindTownCanvas() {
     if (!was || was.id !== event.pointerId || was.moved || was.pressed) return;
     const at = local(event);
     if (townStreetsActive()) {
+      // A click or tap on a person puts their tag in the player's line (never a turn by itself).
+      const person = townPersonUnder(at.x, at.y);
+      if (person?.code) {
+        insertRef("npc", String(person.code));
+        return;
+      }
       townSelectAt(townHitTest(at.x, at.y));
       return;
     }
@@ -28198,8 +28362,10 @@ function bindTownCanvas() {
   });
   canvas.addEventListener("pointerleave", () => {
     tip?.classList.add("hidden");
-    if (townHover) {
+    canvas.style.cursor = "";
+    if (townHover || townPersonHover) {
       townHover = "";
+      townPersonHover = "";
       paintTownCanvas();
     }
   });
