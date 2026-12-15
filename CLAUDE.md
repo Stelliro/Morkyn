@@ -209,6 +209,14 @@ belong to, with the date).
     A move prompt left unanswered when the player presses Continue or waits is withdrawn: "go away".
   - Three more, same day (questions 43-45): "a bribe should get its own roll" (not the roll of the ask it
     follows); the bribe effect numbers stay ("keep"); a name the story wrote out counts as told ("yes").
+  - Seven more, same day (questions 39-42 and 47-49): a failed notice roll is shown ("show"). A stranger's
+    title changes only to their name: "top most title going from 'a woman' to their name" (Claude's reading:
+    a noticed job sits beside the label, never in it). One automatic notice roll per person per in-game day
+    is right "without actually attempting a perception check" (Claude's reading: a perception check the
+    player tries on purpose is its own roll, not held to the day). A gesture counts as talk: "yes, its a form
+    of communication". A bribe counts only when the coin is paid ("yes") and the save's difficulty setting
+    applies to its roll ("yes"). Whether a failed bribe roll also loses the answer or the coin: "i guess it
+    would depend on the context" (not built; it stays trust only until there is a rule for the context).
   - A held move is offered on screen: "yes, add a prompt on screen for held moves" ("Walk to the ruined
     tower? Yes / No"). Yes sends an ordinary turn asking for the move; the engine never moves the player
     from the prompt itself.
