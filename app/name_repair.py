@@ -1135,11 +1135,222 @@ def _person_row(conn, *, npc_id: int = 0, name: str = "") -> dict[str, Any] | No
     return dict(row) if row is not None else None
 
 
-def _apply_swaps(conn, text: str, pairs: list[tuple[str, dict[str, Any]]], player_line: str,
-                 decision: str, grown: dict[str, list[str]] | None = None) -> str:
-    """Swap each alias for its person, in order; with ``grown`` (this turn's binds), fuller names found go in it by alias."""
+# ---------------------------------------------------------------------------
+# A name the story invents for someone whose name the player does not know (Stell, 2026-12-15)
+# ---------------------------------------------------------------------------
+#
+# The narrator is handed what can be seen of a stranger, not their name (app/narrator_view.py), so a name it writes
+# for one is its own invention. Every swap above would write the stranger's real name into the prose, and a name the
+# story writes counts as told (census_play.note_names_written): the engine would be telling the name for her. So a
+# swap to a person whose name is not known goes through ``unknown_swap_allowed``:
+#   * the invented name is the person introducing themselves in their own quoted words ("I'm Maren"), and the engine
+#     can tell it is them: their code ([[B]]) is the one stranger's code beside that quote, the engine picked them
+#     to answer (``resolved``), or they are the only stranger in view. The real name goes in and is known from this
+#     turn: ``census/invented_name_repaired``.
+#   * otherwise the prose is left as the story wrote it, nothing is learned and the stored person is unchanged:
+#     ``census/invented_name_unbound``.
+# The stored row never takes the invented name (the identity lock); this only decides what the prose says.
+
+_QUOTE_SPAN_RE = re.compile(r"\"([^\"]+)\"|“([^”]+)”")
+_CODE_TOKEN_RE = re.compile(r"\[\[([A-Z]{1,4})(?:\|[^\]]*)?\]\]")
+
+
+def _stranger(conn, npc_id: int) -> dict[str, Any] | None:
+    """The npcs row of a person whose name the player does not know (census on), else None."""
+    from app import census_play
+    from app.shown_as import name_known
+
+    if not census_play.active() or not int(npc_id or 0):
+        return None
+    row = conn.execute("SELECT id, code, name, cast_id, outsider, kind_number, location_id FROM npcs WHERE id = ?",
+                       (int(npc_id),)).fetchone()
+    if row is None:
+        return None
+    state = census_play.load_state(conn)
+    known = {str(c) for c in state.get("known") or []}
+    if name_known(dict(row), known, census_play._known_outsiders(state)):
+        return None
+    return dict(row)
+
+
+def _stranger_by_code(code: Any) -> bool:
+    """True when the person with this code is someone whose name the player does not know (census on)."""
+    from app.db import connect
+
+    code = str(code or "").strip().upper()
+    if not code:
+        return False
+    try:
+        with connect().closing() as conn:
+            row = conn.execute("SELECT id FROM npcs WHERE UPPER(code) = ?", (code,)).fetchone()
+            return row is not None and _stranger(conn, int(row["id"])) is not None
+    except Exception:
+        return False
+
+
+def _strangers_in_view(conn) -> list[dict[str, Any]]:
+    """The living people in view whose name the player does not know (census_play's own reading of 'in view')."""
     from app import census_play
 
+    state = census_play.load_state(conn)
+    here_row = conn.execute("SELECT current_location_id FROM player WHERE id = 1").fetchone()
+    here = int((here_row[0] if here_row else 0) or 0)
+    # Where the player stands now (and this turn's talk partners), not the place the turn began at.
+    folk = census_play._written_people(conn, here, here,
+                                       {str(c) for c in state.get("known") or []}, census_play._known_outsiders(state))
+    return [p for p in folk if not p["known"]]
+
+
+# The story telling that someone introduced themselves: "The stranger introduces herself as Freydis Thorvaldsdottir".
+_REPORTED_INTRO_RE = re.compile(
+    r"\bintroduc(?:es|ed|ing)\s+(?:her|him|them)sel(?:f|ves)\s+as\s+(?P<name>[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)\b")
+# Names the engine refused to put in this pass (unknown_swap_allowed): repair_turn leaves them, never asks or cuts.
+_UNBOUND_THIS_PASS: set[str] = set()
+
+
+def _self_intros(text: str) -> list[tuple[str, int, int]]:
+    """(name, start, end) of each self-introduction: in someone's quoted words ("I'm Maren", "my name is Maren"),
+    the quote's span; told by the story ("she introduces herself as Maren"), the words' span."""
+    from app import world as W
+
+    out: list[tuple[str, int, int]] = []
+    for m in _QUOTE_SPAN_RE.finditer(text):
+        quote = m.group(1) if m.group(1) is not None else m.group(2)
+        for intro in W._SELF_NAMED_RE.finditer(quote):
+            out.append((intro.group("name").strip(), m.start(), m.end()))
+    for m in _REPORTED_INTRO_RE.finditer(text):
+        if not any(a <= m.start() < b for a, b in ((q.start(), q.end()) for q in _QUOTE_SPAN_RE.finditer(text))):
+            out.append((m.group("name").strip(), m.start(), m.end()))
+    return out
+
+
+def _introduces_self(text: str, alias: str) -> list[tuple[int, int]]:
+    """Spans of the self-introductions in which someone says ``alias`` is their own name."""
+    first = alias.split()[0].lower() if alias.split() else ""
+    return [(a, b) for said, a, b in _self_intros(text)
+            if said.lower() == alias.lower() or (first and said.split()[0].lower() == first)]
+
+
+def _quote_window(text: str, start: int, end: int) -> str:
+    """The sentence before the quote, the quote, and the rest of the sentence it ends in."""
+    stops = ".!?\n"
+    a = max(text.rfind(ch, 0, start) for ch in stops)
+    if a > 0:
+        a = max(text.rfind(ch, 0, a) for ch in stops)
+    hits = [i for i in (text.find(ch, end) for ch in stops) if i >= 0]
+    return text[max(a, 0):(min(hits) + 1) if hits else len(text)]
+
+
+def _mark_known(conn, row: dict[str, Any]) -> None:
+    from app import census_play
+
+    state = census_play.load_state(conn)
+    if str(row.get("cast_id") or ""):
+        state["known"] = sorted({str(c) for c in state.get("known") or []} | {str(row["cast_id"])})
+    else:
+        state[census_play.KNOWN_OUTSIDERS_KEY] = sorted(census_play._known_outsiders(state) | {str(row["id"])})
+    census_play.save_state(conn, state)
+
+
+def unknown_swap_allowed(conn, text: str, alias: str, person: dict[str, Any], decision: str,
+                         *, resolved: bool = False) -> bool:
+    """May ``alias`` in the prose become ``person``'s real name? True for anyone whose name is known; for a stranger
+    only when it is their own self-introduction and the engine can tell it is them (module note above)."""
+    row = _stranger(conn, int(person.get("id") or 0))
+    if row is None:
+        return True
+    code = str(row.get("code") or "").upper()
+    quotes = _introduces_self(text, alias)
+    how = ""
+    try:
+        from app.narrator_view import offered_codes
+
+        if code in offered_codes():
+            how = "offered"  # their name was asked for and handed to the narrator this turn: the story gives it
+    except Exception:
+        pass
+    if quotes and not how:
+        if resolved:
+            how = "picked"
+        else:
+            strangers = _strangers_in_view(conn)
+            stranger_codes = {p["code"] for p in strangers if p["code"]}
+            for start, end in quotes:
+                near = {c for c in _CODE_TOKEN_RE.findall(_quote_window(text, start, end)) if c in stranger_codes}
+                if near == {code}:
+                    how = "by_code"
+                    break
+            if not how and len(strangers) == 1 and int(strangers[0]["id"]) == int(row["id"]):
+                how = "only_one_in_view"
+    if how:
+        _mark_known(conn, row)
+        turn_ledger.note("census", "invented_name_repaired", was=alias, code=code, npc_id=int(row["id"]), how=how,
+                         path=decision)
+        return True
+    _UNBOUND_THIS_PASS.add(alias)
+    turn_ledger.note("census", "invented_name_unbound", was=alias, code=code, npc_id=int(row["id"]), path=decision,
+                     why="not their own introduction the engine can tie to them: the prose is left, nothing learned"
+                     if not quotes else "their introduction, but the engine cannot tell it is them")
+    return False
+
+
+def swap_self_intro(conn, text: str, player_line: str) -> str:
+    """A stranger introducing themselves in their own quoted words under a name of the story's own ("I'm Maren," with
+    the baker [[B]] the one stranger's code beside the quote, or the only stranger in view): the name the engine made
+    for them goes in, it is known from this turn, and the story's name is kept as their alias (so a later "Maren" is
+    them too). The narrow repair of module note "A name the story invents": nothing else is read as theirs."""
+    from app.unmet_names import _ordinary
+
+    strangers = _strangers_in_view(conn)
+    if not strangers or not text.strip():
+        return text
+    by_code = {p["code"]: p for p in strangers if p["code"]}
+    all_codes = {str(r[0] or "").upper() for r in conn.execute("SELECT code FROM npcs") if r[0]}
+    player = {w for (n,) in conn.execute("SELECT name FROM player WHERE id = 1") for w in _words_of(str(n or ""))}
+    ordinary = _ordinary()
+    aliases = load_aliases(conn)
+    todo: list[tuple[str, dict[str, Any]]] = []
+    seen: set[str] = set()
+    for name, start, end in _self_intros(text):
+        if name in seen or name in aliases or not _looks_like_name(name) \
+                or name.split()[0].lower() in ordinary or _words_of(name) & player:
+            continue
+        seen.add(name)
+        if conn.execute("SELECT 1 FROM npcs WHERE name = ? COLLATE NOCASE", (name,)).fetchone() is not None:
+            continue  # someone on record by that very name
+        near = {c for c in _CODE_TOKEN_RE.findall(_quote_window(text, start, end)) if c in all_codes}
+        if near:
+            who = by_code.get(next(iter(near))) if len(near) == 1 else None
+        else:
+            who = strangers[0] if len(strangers) == 1 else None
+        if who is None:
+            continue
+        person = _person_row(conn, npc_id=int(who["id"]))
+        if person is not None:
+            todo.append((name, person))
+    if not todo:
+        return text
+    new_text = _apply_swaps(conn, text, todo, player_line, "self_intro_swapped")
+    if new_text != text:
+        for name, person in todo:
+            aliases[name] = {"npc_id": int(person["id"]), "code": str(person.get("code") or ""),
+                             "person": str(person["name"]), "turn": _turn_of(conn)}
+        save_aliases(conn, aliases)
+    return new_text
+
+
+def _apply_swaps(conn, text: str, pairs: list[tuple[str, dict[str, Any]]], player_line: str,
+                 decision: str, grown: dict[str, list[str]] | None = None, *, resolved: bool = False) -> str:
+    """Swap each alias for its person, in order; with ``grown`` (this turn's binds), fuller names found go in it by alias.
+
+    A person whose name the player does not know takes their name only where ``unknown_swap_allowed`` says so."""
+    from app import census_play
+
+    pairs = [(alias, person) for alias, person in pairs
+             if not re.search(r"(?<![\w'’])" + re.escape(alias) + r"(?![\w])", text)
+             or unknown_swap_allowed(conn, text, alias, person, decision, resolved=resolved)]
+    if not pairs:
+        return text
     protected = _protected_spans(text, player_line)
     phrases = place_phrases(conn, census_play.spot_of(conn))
     places = place_spans(text, phrases)
@@ -1191,7 +1402,17 @@ def swap_bound(conn, result: dict[str, Any], player_input: str = "", turn: int =
     if not text.strip():
         return 0
     grown: dict[str, list[str]] = {}
-    new_text = _apply_swaps(conn, text, todo, W._player_line(player_input), "bound_swapped", grown)
+    # Who opened a house door is the engine's own pick (census_play.bind_knock_answer: nobody in the house was in
+    # view), so their introduction is theirs, as with a picked answerer; a bind guessed among people in view is not.
+    knock = census_play.bound_this_turn_by("knock")
+    picked = [pair for pair in todo if pair[0] in knock]
+    new_text = text
+    if picked:
+        new_text = _apply_swaps(conn, new_text, picked, W._player_line(player_input), "bound_swapped", grown,
+                                resolved=True)
+    rest = [pair for pair in todo if pair[0] not in knock]
+    if rest:
+        new_text = _apply_swaps(conn, new_text, rest, W._player_line(player_input), "bound_swapped", grown)
     if grown:
         # The figure's fuller name in the prose ("Bertram" proposed, "Bertram Jessop" written) is its alias too.
         for alias, fuller in grown.items():
@@ -1334,7 +1555,7 @@ def swap_picked_intro(conn, result: dict[str, Any], npc_id: int, player_input: s
         aliases[name] = {"npc_id": int(person["id"]), "code": str(person.get("code") or ""),
                          "person": str(person["name"]), "turn": _turn_of(conn)}
     save_aliases(conn, aliases)
-    new_text = _apply_swaps(conn, text, todo, W._player_line(player_input), "picked_intro_swapped")
+    new_text = _apply_swaps(conn, text, todo, W._player_line(player_input), "picked_intro_swapped", resolved=True)
     if new_text != text:
         W._set_narration_text(result, new_text)
     return "swapped"
@@ -1593,12 +1814,20 @@ def repair_turn(result: dict[str, Any], player_input: str, prompt_context: dict[
     if not text.strip():
         return []
     player_line = W._player_line(player_input)
+    _UNBOUND_THIS_PASS.clear()
     with connect().closing() as conn:
         swapped = swap_aliases(conn, text, player_line)
         conn.commit()
         if swapped != text:
             W._set_narration_text(result, swapped)
             text = swapped
+        # A stranger introducing themselves under a name of the story's own, whom the engine can tell (Stell,
+        # 2026-12-15): their own name goes in and is known.
+        introduced = swap_self_intro(conn, text, player_line)
+        conn.commit()
+        if introduced != text:
+            W._set_narration_text(result, introduced)
+            text = introduced
         spot = census_play.spot_of(conn)
         if spot is None:
             return []
@@ -1623,6 +1852,10 @@ def repair_turn(result: dict[str, Any], player_input: str, prompt_context: dict[
         sentence = plain(spans[fault["unit"]][2])
         if is_players_words(spans[fault["unit"]][2], quotes, runs):
             turn_ledger.note("name_repair", "player_words_left", name=fault["name"], sentence=sentence[:200])
+        elif _words_of(fault["name"]) and any(_words_of(fault["name"]) <= _words_of(u) for u in _UNBOUND_THIS_PASS):
+            # The story's name for someone whose name the player does not know, which the engine would not swap
+            # for their real one above: left as written, never asked about or cut (Stell, 2026-12-15).
+            turn_ledger.note("name_repair", "left_name_not_known", name=fault["name"], sentence=sentence[:200])
         elif _words_of(fault["name"]) and _words_of(fault["name"]) & proposed_words:
             # The binder's to settle: a name an op of this turn proposes, in full or in part ("Bertram"
             # proposed, "I'm Bertram Jessop" written: census run 5, F2, T27, where the sentence was cut).
@@ -1672,6 +1905,13 @@ def repair_turn(result: dict[str, Any], player_input: str, prompt_context: dict[
             # not the one named. Left as written and noted (census run 5, H2).
             person = handed[picked - 1]
             record.update(done="left_speaker_own_name", person=person["name"], code=person["code"])
+        elif picked and _stranger_by_code(handed[picked - 1].get("code")):
+            # Filling in the real name of someone whose name the player does not know would tell it (Stell,
+            # 2026-12-15): the sentence is left as the story wrote it, nothing is learned.
+            person = handed[picked - 1]
+            record.update(done="left_name_not_known", person=person["code"], code=person["code"])
+            turn_ledger.note("census", "invented_name_unbound", was=fault["name"], code=person["code"],
+                             path="pick_fill", why="the pick is someone whose name the player does not know")
         elif picked:
             person = handed[picked - 1]
             record.update(done="filled", person=person["name"], code=person["code"])

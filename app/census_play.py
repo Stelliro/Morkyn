@@ -109,6 +109,14 @@ def bound_this_turn() -> list[tuple[str, str]]:
     return [(m.group(1), m.group(2)) for m in found if m]
 
 
+def bound_this_turn_by(source: str) -> set[str]:
+    """The names the model gave that were bound this turn by one source ("knock": the one the engine had open a
+    house door, app/name_repair.py swap_bound reads it as the engine's own pick)."""
+    rep = getattr(_REPORT, "value", None) or {}
+    found = (re.match(r"(.+?) -> (.+) \(([^()]*)\)$", str(entry)) for entry in rep.get("bound") or [])
+    return {m.group(1) for m in found if m and m.group(3) == source}
+
+
 def _flush_report() -> None:
     rep = getattr(_REPORT, "value", None)
     _REPORT.value = None
@@ -4173,6 +4181,23 @@ def names_written(conn, player_input: str, narration: str) -> list[dict[str, Any
                 break
         if hit:
             found.append(hit)
+    # Told by the story means written by the narrator: a name the engine's own lines carry (a clerk's "You pay X",
+    # an attack line, a prose repair) is not the person giving it (Stell, 2026-12-15; app/narrator_view.py). Read
+    # against what the model wrote this turn; a turn with no model call (none recorded) is read as before.
+    from app import narrator_view
+
+    story = narrator_view.story_text()
+    if story is not None and found:
+        kept = []
+        for hit in found:
+            form = re.sub(r"['’]s$", "", str(hit["form"]))
+            if re.search(r"(?<![\w'’])" + r"\s+".join(re.escape(w) for w in form.split()) + r"(?![\w])", story, re.I) \
+                    or json.dumps(form, ensure_ascii=True)[1:-1] in story:
+                kept.append(hit)
+            else:
+                turn_ledger.note("census", "name_not_from_story", person=hit["person"]["code"], form=form[:60],
+                                 why="the narration carries it but the model never wrote it: an engine line")
+        found = kept
     return found
 
 

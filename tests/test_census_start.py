@@ -854,8 +854,12 @@ class CensusRun7Hands(unittest.TestCase):
             _opening()
             seen: dict = {}
             _set_clock(8 * 60 + 5)
+            # Stell, 2026-12-15: the asked name is handed to the narrator and comes out when she gives it; the engine
+            # no longer adds "The name is X." to a draft that leaves it out (that made her known here before). The
+            # draft gives it, so T2's invented name is for someone known and is swapped as before.
             out = _play("I walk to the forge and greet the smith, asking her name.",
-                        "You walk to the forge. The smith looks up from her anvil and nods.", seen)
+                        "You walk to the forge. The smith looks up from her anvil and nods. \"Efa Knight,\" she says.",
+                        seen)
             contract = seen["context"].get("naming_contract")
             if contract:
                 self.assertEqual(contract["name"], "Efa Knight", contract)

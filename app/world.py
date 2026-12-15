@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import contextlib
 import gzip
 import hashlib
 import json
@@ -38019,8 +38020,24 @@ def play_turn(
         pass  # psychology never blocks a turn
     # -------------------------------------------------------------------------
 
+    # The narrator is handed what the player can see of a person whose name they do not know (Stell, 2026-12-15):
+    # their label and code, not their name, in every model call the draft makes (app/narrator_view.py). The one
+    # person whose name the line asks for, or is given the player's own name, is left in.
+    narrator_scope: Any = contextlib.nullcontext()
+    if census_on:
+        from app import narrator_view
+
+        turn_view = None
+        try:
+            with connect().closing() as c_view:
+                offered = narrator_view.offered_people(c_view, prompt_context, model_input)
+                turn_view = narrator_view.build(c_view, offered)
+        except Exception as exc:
+            turn_ledger.note("census", "narrator_view_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+        narrator_scope = narrator_view.scope(turn_view)
     try:
-        result = generate_turn(prompt_context, model_input)
+        with narrator_scope:
+            result = generate_turn(prompt_context, model_input)
     except LlmError as exc:
         if not allow_fallback:
             # The browser asked to be told first. It shows the tips and may
@@ -38265,7 +38282,22 @@ def play_turn(
                             _naming = {**_naming, "asked": False}
             except Exception as exc:
                 turn_ledger.note("name_repair", "picked_intro_failed", error=f"{type(exc).__name__}: {exc}"[:200])
-        if _naming.get("asked") and _naming.get("name"):
+        if _naming.get("asked") and _naming.get("name") and _naming.get("source") == "census":
+            # A census person's name comes out when they give it (Stell, 2026-12-15, asked whether the name should
+            # come out "only when she gives it": "yes"). It was handed to the narrator as a fact this turn
+            # (app/narrator_view.py offered_people); prose where she does not say it is left as written, and the
+            # name stays unknown. The engine no longer adds "The name is X." for her.
+            _unused, dodged = enforce_named_answer(_narration_text_of(result), _naming)
+            if dodged:
+                turn_ledger.note("census", "name_not_given", code=str(_naming.get("subject") or ""),
+                                 why="the story did not have them say it; not added by the engine")
+            naming_repair = {
+                "subject": _naming.get("subject"),
+                "name": _naming.get("name"),
+                "source": _naming.get("source"),
+                "repaired": False,
+            }
+        elif _naming.get("asked") and _naming.get("name"):
             # The prose may live in narration, in narration_segments, or both --
             # the fallback path fills only the segments. Writing `narration`
             # alone silently lost the repair: the payload and the journal are

@@ -85,14 +85,19 @@ class M2TheKeepersSex(unittest.TestCase):
                 self.assertEqual(bind["person_sex"], "male", bind)
         self.assertFalse([n for n in notes if n[:2] == ("npc", "name_fits_the_sex_shown") and n[2].get("drawn")],
                          "the prose's name is kept for the binder, no drawn name beside it")
+        # Stell, 2026-12-15 (the narrator is handed what can be seen of a stranger, the name comes out when they
+        # give it): the man the binder bound is a stranger, his introduction carries no code and more than one
+        # stranger is in view, so the engine cannot tell it is him. His real name is not written in for him; the
+        # story's "Orabel" is left as written, nothing is learned, and no one is renamed or made "Orabel".
         text = _last_prose()
-        self.assertNotIn("Orabel", text)
-        import re
-
-        said = re.search(r"I'm ([A-Z][\w'-]+(?: [A-Z][\w'-]+)?) \[\[([A-Z]{1,3})\]\]", text)
-        self.assertIsNotNone(said, text)
-        row = S._rows("SELECT name, pronouns FROM npcs WHERE code = ?", said.group(2))[0]
-        self.assertEqual(row["pronouns"], "he", row)
+        self.assertIn("I'm Orabel Gilchrist.", text)
+        self.assertTrue([n for n in notes if n[:2] == ("census", "invented_name_unbound")
+                         and n[2].get("was") == "Orabel Gilchrist"], notes)
+        self.assertFalse(S._rows("SELECT id FROM npcs WHERE name LIKE '%Orabel%'"))
+        for bind in binds:
+            row = S._rows("SELECT name, pronouns, cast_id FROM npcs WHERE name = ?", bind.get("person"))
+            if row and row[0]["cast_id"]:
+                self.assertNotIn(row[0]["name"], text, "a stranger's name the story never wrote is not written in")
 
 
 T12 = ("At the next stand, a middle-aged woman with graying hair stands behind a display of spices.\n"
@@ -123,7 +128,7 @@ class M1bThePickIsWritten(unittest.TestCase):
                      "I ask Orenge how much a room for the night costs."):
             self.assertFalse(world._CENSUS_ASKS_THEIR_NAME_RE.search(line), line)
 
-    def test_a_stall_line_falls_to_a_seller_and_the_name_is_in_the_scene(self):
+    def test_a_stall_line_falls_to_a_seller_and_the_name_is_handed_not_added(self):
         S._base_game()
         with S._census_on(), S._notes() as notes:
             S._set_clock(8 * 60 + 17)
@@ -136,9 +141,13 @@ class M1bThePickIsWritten(unittest.TestCase):
         self.assertEqual(picks[-1]["doing"], "selling", picks[-1])
         contract = seen["context"].get("naming_contract") or {}
         self.assertEqual(contract.get("name"), picks[-1]["person"], contract)
-        self.assertIn(f"The name is {picks[-1]['person']}", _last_prose())
+        # The name is handed to the narrator as a fact (above). Stell, 2026-12-15: it comes out when the person gives
+        # it, so prose where she does not say it is left as written; the engine no longer adds "The name is X.".
+        self.assertNotIn("The name is", _last_prose())
+        self.assertTrue([n for n in notes if n[:2] == ("census", "name_offered") and n[2].get("why") == "asked"], notes)
+        self.assertTrue([n for n in notes if n[:2] == ("census", "name_not_given")], notes)
 
-    def test_the_outsider_made_for_a_patron_is_named_in_the_scene(self):
+    def test_the_outsider_made_for_a_patron_is_handed_as_the_answer_not_added(self):
         S._base_game()
         with S._census_on(), S._notes() as notes:
             S._set_clock(9 * 60 + 20)
@@ -153,7 +162,10 @@ class M1bThePickIsWritten(unittest.TestCase):
         if not picks or not picks[-1].get("outsider"):
             self.skipTest("people are in the tavern at 11:16 on this map: no outsider made")
         row = S._rows("SELECT name FROM npcs WHERE code = ?", picks[-1]["code"])[0]
-        self.assertIn(f"The name is {row['name']}", _last_prose())
+        # Handed to the narrator as the answer (Stell, 2026-12-15: the name comes out when he gives it); the story's
+        # man never says it, so it is not added and stays unknown.
+        self.assertNotIn(row["name"], _last_prose())
+        self.assertTrue([n for n in notes if n[:2] == ("census", "name_not_given")], notes)
 
 
 def _registry_sex(given: str) -> str:

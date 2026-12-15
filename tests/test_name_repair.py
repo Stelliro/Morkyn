@@ -29,6 +29,24 @@ def tearDownModule():
     play.tearDownModule()
 
 
+def _all_met() -> None:
+    """Every seated person's name is known, as for people the player has already met.
+
+    Stell, 2026-12-15 (app/narrator_view.py): a stranger's real name is written over a name the story made up only
+    for their own introduction the engine can tie to them; anything else is left and nothing is learned
+    (tests/test_play1_narrator_view.py). These classes test the repair itself (a wrong name, a bound figure, a
+    possessive, a fill) for someone known, so their people are known."""
+    from app import census_play
+    from app.db import connect
+
+    with connect().closing() as conn:
+        state = census_play.load_state(conn)
+        cast_ids = {str(r[0]) for r in conn.execute("SELECT cast_id FROM npcs WHERE COALESCE(cast_id, '') != ''")}
+        state["known"] = sorted({str(c) for c in state.get("known") or []} | cast_ids)
+        census_play.save_state(conn, state)
+        conn.commit()
+
+
 def _unused_names(count: int) -> list[str]:
     """Given names from the registries that nobody in this save wears and that are a name and nothing else."""
     from app import census_play, name_registry, name_repair
@@ -60,6 +78,7 @@ class NameRepair(unittest.TestCase):
         self.info = play._fresh()
         with play._census_on():
             play._seat()
+        _all_met()
         self.people = play._rows("SELECT * FROM npcs WHERE COALESCE(cast_id, '') != '' ORDER BY id")
         self.asked: list[str] = []
         self.reply = "1"
@@ -499,6 +518,7 @@ class BoundFigure(unittest.TestCase):
         self.info = play._fresh()
         with play._census_on():
             play._seat()
+        _all_met()
         people = play._rows("SELECT * FROM npcs WHERE COALESCE(cast_id, '') != '' ORDER BY id")
         self.person = next((p for p in people if p["pronouns"] == "she"), people[0])
         self.wrong = "He" if self.person["pronouns"] == "she" else "She"
@@ -603,6 +623,7 @@ class CensusRun5(unittest.TestCase):
         self.info = play._fresh()
         with play._census_on():
             play._seat()
+        _all_met()
         self.people = play._rows("SELECT * FROM npcs WHERE COALESCE(cast_id, '') != '' ORDER BY id")
         self.assertGreaterEqual(len(self.people), 2)
         self.asked: list[str] = []

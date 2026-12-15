@@ -10621,6 +10621,16 @@ def _cut_degenerate_reply(
     return cut
 
 
+def _narrator_view(system_prompt: str, user_prompt: str) -> tuple[str, str]:
+    """What the narrator may be handed (app/narrator_view.py): unknown people under their labels. Never raises."""
+    try:
+        from app import narrator_view
+
+        return narrator_view.apply(system_prompt, user_prompt)
+    except Exception:
+        return system_prompt, user_prompt
+
+
 def _chat_text(
     system_prompt: str,
     user_prompt: str,
@@ -10635,6 +10645,7 @@ def _chat_text(
 ) -> str:
     """Plain-text model call (no JSON response_format). Used for NAR+OPS drafts."""
     started_at = time.time()
+    system_prompt, user_prompt = _narrator_view(system_prompt, user_prompt)
     system_prompt, user_prompt, budget_diag = enforce_token_budget(system_prompt, user_prompt)
     total = f"{system_prompt}\n{user_prompt}"
     if usage is not None:
@@ -10707,6 +10718,7 @@ def _chat_json(
     keep_words: list[str] | None = None,
 ) -> dict[str, Any]:
     started_at = time.time()
+    system_prompt, user_prompt = _narrator_view(system_prompt, user_prompt)
     system_prompt, user_prompt, budget_diag = enforce_token_budget(system_prompt, user_prompt)
     total = f"{system_prompt}\n{user_prompt}"
     if usage is not None:
@@ -10928,6 +10940,8 @@ def _chat_content(
     from app import turn_ledger
     from app.gpu_gate import gpu_session
 
+    # A stranger's name is not handed to the narrator (app/narrator_view.py); a no-op outside a turn's draft.
+    system_prompt, user_prompt = _narrator_view(system_prompt, user_prompt)
     # Wait for image jobs to finish unless VRAM headroom allows parallel use.
     wait_s = float(os.getenv("AI_RPG_GPU_WAIT_TIMEOUT", "900"))
     asked = time.time()
@@ -10948,6 +10962,12 @@ def _chat_content(
                 keep_words=keep_words,
                 seed=seed,
             )
+            try:
+                from app import narrator_view
+
+                narrator_view.heard(reply)
+            except Exception:
+                pass
             return reply
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
@@ -12509,15 +12529,26 @@ def _repair_entity_names_in_turn(result: dict[str, Any], context: dict[str, Any]
         and str(npc.get("role") or "").strip().lower() not in {"", "local", "unknown"}
     }
     name_reuses: list[dict[str, str]] = []
+    # The repairs below write a person's name into the prose. Someone whose name the player does not know is never
+    # named by them (Stell, 2026-12-15: the name comes out when the person gives it; app/narrator_view.py): "a woman
+    # [[B]]" stays the narrator's words, a bare [[B]] stays a tag the page shows as what can be seen. With the census
+    # off nobody is left out.
+    try:
+        from app.narrator_view import stranger_codes
+
+        strangers = stranger_codes()
+    except Exception:
+        strangers = set()
+    prose_map = {c: n for c, n in code_map.items() if c not in strangers} if strangers else code_map
 
     def rewrite_names(text: str) -> str:
         out = text or ""
         out, reused = _drop_reused_names(out, code_map, code_roles, new_roles)
         name_reuses.extend(r for r in reused if r not in name_reuses)
-        out = _prefer_stored_roles(out, code_map, code_roles)
+        out = _prefer_stored_roles(out, prose_map, code_roles)
         out = _repair_bare_code_possessives(
             out,
-            code_map=code_map,
+            code_map=prose_map,
             item_codes=item_codes,
             place_codes=place_codes,
         )
@@ -12565,12 +12596,12 @@ def _repair_entity_names_in_turn(result: dict[str, Any], context: dict[str, Any]
         out = _repair_gear_as_agent_prose(out, inventory_names=inv_names)
         out = _repair_bare_code_possessives(
             out,
-            code_map=code_map,
+            code_map=prose_map,
             item_codes=item_codes,
             place_codes=place_codes,
         )
-        out = _repair_bare_entity_codes(out, code_map=code_map, referenced_codes=referenced_codes)
-        out = _coded_names_in_stored_case(out, code_map)
+        out = _repair_bare_entity_codes(out, code_map=prose_map, referenced_codes=referenced_codes - strangers)
+        out = _coded_names_in_stored_case(out, prose_map)
         return out
 
     # An unnamed figure the repair writes in (a bare "[[B]]" filled with its
@@ -12592,7 +12623,7 @@ def _repair_entity_names_in_turn(result: dict[str, Any], context: dict[str, Any]
         for seg in segments:
             if isinstance(seg, dict):
                 text = rewrite_names(str(seg.get("text") or ""))
-                text = as_story(_repair_prose_entity_labels(text, code_map))
+                text = as_story(_repair_prose_entity_labels(text, prose_map))
                 new_segments.append({**seg, "text": text})
             else:
                 new_segments.append(seg)
@@ -12604,11 +12635,11 @@ def _repair_entity_names_in_turn(result: dict[str, Any], context: dict[str, Any]
             result["narration"] = joined[:5600]
     elif result.get("narration"):
         text = rewrite_names(str(result.get("narration") or ""))
-        result["narration"] = as_story(_repair_prose_entity_labels(text, code_map))[:5600]
+        result["narration"] = as_story(_repair_prose_entity_labels(text, prose_map))[:5600]
 
     if result.get("turn_summary"):
         text = rewrite_names(str(result.get("turn_summary") or ""))
-        result["turn_summary"] = as_story(_repair_prose_entity_labels(text, code_map))[:700]
+        result["turn_summary"] = as_story(_repair_prose_entity_labels(text, prose_map))[:700]
 
     mismatches = _role_mismatches(str(result.get("narration") or ""), code_roles)
     if mismatches:
@@ -18505,14 +18536,19 @@ def generate_turn(context: dict[str, Any], player_input: str) -> dict[str, Any]:
             result = scene_drift.check(result, player_input, _redraft, usage=usage, trace=trace)
             # The narration is final here (pipeline, prose repairs and the
             # verifier are done), so the parser reads what the player reads.
-            result = _run_quest_parser(
-                result,
-                context,
-                player_input,
-                usage=usage,
-                trace=trace,
-                timeout=_model_timeout(60, 180, "AI_RPG_QUEST_PARSER_TIMEOUT"),
-            )
+            # The parser is an engine reader that binds givers by name, not the
+            # narrator: it reads the real names (app/narrator_view.py).
+            from app.narrator_view import suspended as _reader_ask
+
+            with _reader_ask():
+                result = _run_quest_parser(
+                    result,
+                    context,
+                    player_input,
+                    usage=usage,
+                    trace=trace,
+                    timeout=_model_timeout(60, 180, "AI_RPG_QUEST_PARSER_TIMEOUT"),
+                )
             # What the final scene made happen, as events the engine checks
             # (app/interpreter.py, #154, #157): world.apply_turn runs it after
             # its own edits to the prose and with the turn's new people on the

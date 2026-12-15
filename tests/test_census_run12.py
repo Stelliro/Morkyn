@@ -168,13 +168,24 @@ class N3AKnownPersonsOwnName(unittest.TestCase):
             name_repair.set_pick_ask(previous)
         self.assertEqual(S._here()["name"], "Cropper's Bakery")
         text = _last_prose()
-        self.assertNotIn("Lucette", text)
-        self.assertIn("Amabilia Draper", text)
+        # Stell, 2026-12-15 (the narrator is handed what can be seen of a stranger; the name comes out when she
+        # gives it): the baker is a stranger here, so the engine no longer writes her real name over the story's
+        # "Lucette Cropper" (that would tell it for her). It is left as written, nothing is learned, and still
+        # nothing is cut.
+        self.assertIn("Lucette Cropper looks up", text)
+        self.assertNotIn("Amabilia Draper", text)
         self.assertIn("Just passing through but thought I'd say hello.", text)
         self.assertIn("smile widens", text)
         self.assertFalse([n for n in notes if n[:2] == ("name_repair", "cut")], notes)
-        swapped = [n[2] for n in notes if n[:2] == ("name_repair", "wrong_given_swapped")]
-        self.assertTrue(swapped and swapped[0]["person"] == "Amabilia Draper", swapped)
+        self.assertFalse([n for n in notes if n[:2] == ("name_repair", "wrong_given_swapped")], notes)
+        unbound = [n[2] for n in notes if n[:2] == ("census", "invented_name_unbound")]
+        self.assertTrue(unbound and unbound[0]["path"] == "wrong_given_swapped", unbound)
+        baker = S._rows("SELECT cast_id FROM npcs WHERE name = 'Amabilia Draper'")[0]
+        from app import census_play
+        from app.db import connect
+
+        with connect().closing() as conn:
+            self.assertNotIn(baker["cast_id"], census_play.load_state(conn).get("known") or [])
 
     def test_another_given_name_on_her_own_family_name_is_hers(self):
         """T1 as the run's prose had it: "That's Nesta Knight to you" from Efa Knight, the one the player spoke to."""
