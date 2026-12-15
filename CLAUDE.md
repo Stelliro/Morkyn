@@ -221,6 +221,9 @@ belong to, with the date).
     can be seen, not the real name ("yes"), so the name comes out only when the person gives it. (Claude's
     reading: the narrator still gets what the person does, since a scene needs it; only who they are is
     held back, and the name is handed on the turn it is asked for or offered.)
+  - Pointing at a person, same day (question 50): "the player should never need to type the @B call we need
+    a way to be able to select them on the map, maybe putting it in the text input for them." People in view
+    are selectable on the map; selecting one puts their tag in the text field.
   - A held move is offered on screen: "yes, add a prompt on screen for held moves" ("Walk to the ruined
     tower? Yes / No"). Yes sends an ordinary turn asking for the move; the engine never moves the player
     from the prompt itself.
