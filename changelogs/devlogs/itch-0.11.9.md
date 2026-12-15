@@ -84,7 +84,7 @@ A switch for the people in Settings. People and towns referred to by an id the g
 
 **0.11.9** is a work-in-progress build, with downloads for Windows, macOS and Linux (.deb, .rpm, AppImage, tar.gz). **0.11.4** is still the stable release. Your saves and engine packs carry over, and the version picker can take you back.
 
-**0.11.10** followed the same day with answers to what that playtest raised: a stranger's trade stays hidden until you learn their name, talking with them rolls a perception check that may show their job, and typing the name of someone you have not met plays no turn. The link below always lists the newest build.
+**0.11.10** and **0.11.11** followed the same day with answers to what that playtest raised: a stranger's trade stays hidden until you learn their name, talking with them rolls a perception check that may show their job, and typing the name of someone you have not met plays no turn. The link below always lists the newest build.
 
 Downloads: [github.com/Stelliro/Morkyn/releases](https://github.com/Stelliro/Morkyn/releases)  
 Changelog: [CHANGELOG.md](https://github.com/Stelliro/Morkyn/blob/main/CHANGELOG.md)  
