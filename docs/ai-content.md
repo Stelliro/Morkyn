@@ -111,7 +111,8 @@ and never by shrinking what the model may write. See CLAUDE.md, "The guiding rul
 Newest first. One line per release; the full record is CHANGELOG.md.
 
 **Unreleased (next: 0.11.12)**
-- Nothing yet.
+- app/notice_job.py: OWN_SKILLS (perception, investigation, insight): the player's own passed check of any
+  of the three, aimed at one stranger, notices the job (own_check).
 
 **0.11.11 (2026-12-15, work in progress)**
 - app/notice_job.py: a failed automatic notice roll is returned for the response too (notice.what "");

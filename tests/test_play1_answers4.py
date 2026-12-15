@@ -256,12 +256,39 @@ class TheOwnPerceptionCheck(unittest.TestCase):
         from app import notice_job
         from app.db import connect
 
-        check = {"enabled": True, "natural": 20, "outcome": "critical_success", "skill": {"code": "investigation"}}
+        check = {"enabled": True, "natural": 20, "outcome": "critical_success", "skill": {"code": "stealth"}}
         with S._census_on(), connect().closing() as conn:
             got = notice_job.own_check(conn, turn_checks=[check], conversation_turn={"rule": "tag",
                                                                                      "addressed": [self.code]}, turn=5)
         self.assertEqual(got, {"marked": {}, "skip": set()})
         self.assertEqual(_record(), {})
+
+    def test_investigation_and_insight_count_as_perception_does(self):
+        # Stell, 2026-12-15 (question 51): "I study her" rolls investigation and "I read her" insight: "yes".
+        from app import notice_job
+        from app.db import connect
+
+        self.assertEqual(notice_job.OWN_SKILLS, frozenset({"perception", "investigation", "insight"}))
+        for skill in ("investigation", "insight"):
+            with self.subTest(skill=skill):
+                with S._census_on(), connect().closing() as conn:
+                    from app import census_play
+
+                    st = census_play.load_state(conn)  # each skill starts with nothing noticed
+                    st.pop(notice_job.NOTICED_KEY, None)
+                    census_play.save_state(conn, st)
+                    conn.commit()
+                    check = {"enabled": True, "natural": 20, "outcome": "success", "skill": {"code": skill},
+                             "lines": ["roll"]}
+                    got = notice_job.own_check(conn, turn_checks=[check],
+                                               conversation_turn={"rule": "tag", "addressed": [self.code]}, turn=5)
+                    conn.commit()
+                self.assertEqual(list(got["marked"]), [0], skill)
+                self.assertEqual(got["marked"][0]["notice"]["what"], "job")
+                self.assertEqual(len(got["skip"]), 1)
+                rec = list(_record().values())
+                self.assertEqual(len(rec), 1)
+                self.assertEqual((rec[0]["what"], rec[0]["by"]), (["job"], "own_check"))
 
 
 # --- 3: a bribe counts only when the coin is paid ----------------------------------------------------------------------

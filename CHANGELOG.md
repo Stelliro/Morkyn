@@ -23,6 +23,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 > New entries go here. The next push is `0.11.12`.
 
+### Changed
+- [CLAUDE] **Studying or reading a stranger can show their job too** (census on; Stell, 2026-12-15: "yes"; `notice_job.OWN_SKILLS`, tests/test_play1_answers4.py). The player's own check that notices a stranger's job when it passes was perception only, but "I study @B" rolls investigation and "I read her" rolls insight. A passed investigation or insight check aimed at exactly one stranger here now counts as perception does, with the same rules (not held to the day's automatic roll, a failed try writes nothing, no automatic roll for that person the same turn).
+
 ## [0.11.11] - 2026-12-15
 
 > A work-in-progress build, the same day as 0.11.10: Stell's answers to the questions that build raised, again for the pre-made people (the census, still behind `AI_RPG_CENSUS`, off by default). A failed notice roll is shown. A perception check the player makes on purpose at a stranger can show their job whatever the day's automatic roll did. A bribe that is not paid is no bribe, and the bribe's roll follows the save's difficulty setting. None of it has run on the 8B or been opened in a window yet.

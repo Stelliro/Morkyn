@@ -32,6 +32,8 @@ after the turn (no model call, nothing handed to the narrator, no time or energy
     whose line points at exactly one stranger here (a typed ``@code`` or a name, the talk resolution's "tag" or "name"
     rule) notices that person's job on a success, even when today's automatic roll for them failed. A failed try
     writes nothing (the automatic roll's day is not used up), and that person gets no automatic roll the same turn.
+    Investigation and insight count as perception does (``OWN_SKILLS``; Stell, same day, asked whether "I study
+    her" and "I read her" should show the job too: "yes").
 """
 from __future__ import annotations
 
@@ -41,6 +43,9 @@ from app import turn_ledger
 
 NOTICED_KEY = "noticed"
 SKILL = "perception"
+# The checks that are a try at working a person out: "search" / "scan" roll perception, "study" investigation,
+# "read her" insight (skill_checks' own routing).
+OWN_SKILLS = frozenset({"perception", "investigation", "insight"})
 DIFFICULTY = "easy"  # on a "normal" save; difficulty_for moves it with the save's check difficulty
 SUCCESS = frozenset({"success", "critical_success"})
 PER_TURN_MAX = 4
@@ -138,7 +143,7 @@ def _own_check(conn, *, turn_checks: list[dict[str, Any]] | None, conversation_t
     found = [
         (i, c) for i, c in enumerate(turn_checks or [])
         if isinstance(c, dict) and c.get("enabled") is not False and c.get("natural") is not None
-        and str(((c.get("skill") if isinstance(c.get("skill"), dict) else {}) or {}).get("code") or "") == SKILL
+        and str(((c.get("skill") if isinstance(c.get("skill"), dict) else {}) or {}).get("code") or "") in OWN_SKILLS
     ]
     if not found:
         return out
