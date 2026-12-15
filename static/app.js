@@ -4731,6 +4731,8 @@ function setupFieldMatches(el, needle) {
   const has = (text) => String(text || "").toLowerCase().includes(needle);
   if (has(setupFieldLabel(el))) return true;
   if (el.tagName === "SELECT") return Array.from(el.options).some((opt) => has(opt.textContent));
+  // A radio's own label is its option ("On"); the set's name is the legend ("Ironman", "Pre-made people").
+  if (el.type === "radio" && has(el.closest("fieldset")?.querySelector("legend")?.textContent)) return true;
   if (el.type === "checkbox" || el.type === "radio") return false;
   return has(el.value);
 }

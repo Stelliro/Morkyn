@@ -355,7 +355,7 @@ Go top-down after c1. Each row is one job; the order is the recommended one.
 
 | Id | Item | Notes |
 |----|------|--------|
-| q1 | Census switch in the settings UI | Replaces the `AI_RPG_CENSUS` environment switch as the way a player turns it on (question 2). |
+| q1 | Census switch in the settings UI | **Done in 0.11.12 (2026-12-15):** "Pre-made people" on the new-game screen's Rules tab, on by default, kept by the save; `AI_RPG_CENSUS=on\|off` still overrides (question 2). |
 | q2 | Outsiders and hostiles get real names | "Traveller 1" / "Bandit 1" stay as the reference only; the engine names them, on the road too (question 10; playtest row 172). |
 | q3 | Strangers on plain streets | Chance of walking up to the player follows their relation to the player (question 11). |
 | q4 | Leaving a fight takes a roll | Agility, or a strategic act such as a smoke bomb plus stealth (question 12). |

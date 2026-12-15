@@ -450,6 +450,26 @@ class ThePage(unittest.TestCase):
         self.assertIn('census_enabled: boolField(formData, "census_enabled"),', self.js)
         self.assertRegex(self.js, r'"ironman_mode", "census_enabled"\]\.includes\(name\)\) return boolField')
 
+    def test_the_settings_search_finds_a_radio_set_by_its_legend(self):
+        """Seen in a real page on 2026-12-15: searching "pre-made" or "ironman" found nothing, because a radio's
+        own label is its option ("On"). The set's name is the legend."""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        found = re.search(r"function setupFieldMatches\(el, needle\) \{.*?\n\}\n", self.js, re.S)
+        self.assertIsNotNone(found)
+        script = found.group(0) + """
+const setupFieldLabel = () => "On";
+const radio = { type: "radio", tagName: "INPUT", value: "true",
+  closest: (sel) => (sel === "fieldset" ? { querySelector: () => ({ textContent: "Pre-made people" }) } : null) };
+const bare = { type: "radio", tagName: "INPUT", value: "true", closest: () => null };
+console.log(JSON.stringify([setupFieldMatches(radio, "pre-made"), setupFieldMatches(radio, "on"),
+  setupFieldMatches(radio, "true"), setupFieldMatches(bare, "pre-made")]));
+"""
+        done = subprocess.run([node, "-e", script], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.strip(), "[true,true,false,false]")
+
     def test_app_js_parses(self):
         node = shutil.which("node")
         if not node:

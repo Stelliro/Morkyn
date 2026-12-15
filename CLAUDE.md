@@ -62,6 +62,17 @@ belong to, with the date).
   APP_VERSION, tag), made on work that is merged and has passed the full suite; Stell is told after each
   one. (Claude's reading, told to Stell the same day: the version tag and the package build it starts on
   GitHub are part of a push here; anything beyond that, such as a 1.0 or a store page, is still asked.)
+- **Controlled tests before a push** (2026-12-15): "we should run some controlled tests before we push to test
+  if features were fixed and consistant." And, when a run was started while fix agents were still working: "we
+  should wait for the sub agents to finish their fixes first." And: "you should be using the census." So before a
+  push that changes play: all fix agents have reported and are merged, the full suite passes, then the scripted
+  runs (tools/controlled_run.py on three map seeds, graded by tools/controlled_grade.py from the engine's
+  records) pass with the pre-made people on; what fails is fixed and the runs repeated; Stell is shown the table.
+  This is not the agent-played loop below (still off) and not the staged-playtest workflow.
+- **0.11.12 is the stable release** (2026-12-15): "do not release this as WIP this should be the top release so
+  far" and "ensure github is updated including readme". On GitHub it is marked Latest (not a pre-release); the
+  README, changelogs/0.11.md, CHANGELOGS.md and docs/ai-content.md name it as stable, 0.11.4 as the one before.
+  Later 0.11.x pushes are work in progress again unless Stell says otherwise.
 - **Changelog and releases:** entries go under `## [Unreleased]` in CHANGELOG.md; the current batch
   is 0.11.x and the number only goes up. The full numbering, bump, tag and push procedure is the
   `release` skill (.claude/skills/release/SKILL.md, local only: skills are kept out of the repo
@@ -225,6 +236,11 @@ belong to, with the date).
     a way to be able to select them on the map, maybe putting it in the text input for them." People in view
     are selectable on the map; selecting one puts their tag in the text field. A passed investigation or
     insight check aimed at a stranger shows their job as a perception check does (question 51: "yes").
+  - The switches, same day: there was no toggle for the pre-made people ("is there a toggle in the settings ui
+    for the census? or maybe in the pre-game settings"). Asked where it should live and what a new game defaults
+    to, Stell chose "New-game, ON": a toggle on the new-game screen, on by default, old saves as they were.
+    Asked whether the Clerk should be on for everyone, Stell chose "On by default". This replaces "the census,
+    off by default" and the Clerk's "shadow until a stage comes back clean".
   - A held move is offered on screen: "yes, add a prompt on screen for held moves" ("Walk to the ruined
     tower? Yes / No"). Yes sends an ordinary turn asking for the move; the engine never moves the player
     from the prompt itself.

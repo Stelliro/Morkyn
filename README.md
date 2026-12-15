@@ -4,7 +4,7 @@
   <img src="Media/morkyn-cover.png" alt="Mørkyn: the model narrates, the game decides what is true" width="72%" />
 </p>
 
-**Version `0.11.11`** (work in progress) · the 0.11 batch after the `0.10.0-dev` pre-releases; each push is the next patch, `0.11.12`, `0.11.13` (see [CHANGELOG](CHANGELOG.md)). Last stable: [`0.11.4`](https://github.com/Stelliro/Morkyn/releases/tag/v0.11.4). Previous stable: [`0.9.12`](https://github.com/Stelliro/Morkyn/releases/tag/v0.9.12).
+**Version `0.11.12`** (stable) · the 0.11 batch after the `0.10.0-dev` pre-releases; each push is the next patch, `0.11.13`, `0.11.14` (see [CHANGELOG](CHANGELOG.md)). Stable: [`0.11.12`](https://github.com/Stelliro/Morkyn/releases/tag/v0.11.12). Previous stable: [`0.11.4`](https://github.com/Stelliro/Morkyn/releases/tag/v0.11.4).
 
 ## This is not the usual AI RPG
 
@@ -374,6 +374,7 @@ Further reading: [docs/NarrationPipeline.md](docs/NarrationPipeline.md) · [docs
 
 ### Latest
 
+- **0.11.12 (stable):** the stable release after 0.11.4, with everything from 0.11.5 to 0.11.11. The pre-made people are a toggle on the new-game screen, on by default: everyone in the world is made when the game starts, so nobody's name, sex or trade can change mid-story. The Clerk is on for every game: every coin and item move is checked by the engine first. A person whose name you have not learned is shown, and told to the narrator, only as what can be seen, until they give their name. People in view are on the Settlement map, and a click puts their tag in your line. Checked with scripted runs on the local 8B model before the push. Notes: [changelogs/0.11.md](changelogs/0.11.md).
 - **0.11.11 (work in progress):** more follow-ups for the pre-made people (still behind `AI_RPG_CENSUS`, off by default): a failed notice roll is shown; a perception check you make on purpose at a stranger can show their job; a bribe you cannot pay is no bribe, and its roll follows the save's difficulty setting. Notes: [changelogs/0.11.md](changelogs/0.11.md).
 - **0.11.10 (work in progress):** follow-ups to 0.11.9 for the pre-made people (still behind `AI_RPG_CENSUS`, off by default): a stranger's trade stays hidden until you learn their name, and talking with them rolls an easy perception check that may show their job; typing the name of someone you have not met plays no turn; the move prompt has new words and goes away when it is not answered; a discovery counts as help only when someone had told you of the place. Notes: [changelogs/0.11.md](changelogs/0.11.md).
 - **0.11.9 (work in progress):** fixes from the first playtest of the pre-made people (still behind `AI_RPG_CENSUS`, off by default): an ambush is a real fight before the story is written, the story can no longer move you on a turn you did not write, people met on the road keep one name, and job offers post only where their giver is. A move the game held is offered on screen (Yes / No), and a person whose name you have not learned is shown as what you can see. The Linux build no longer hides AMD and Intel cards from the Vulkan engine. Notes: [changelogs/0.11.md](changelogs/0.11.md).

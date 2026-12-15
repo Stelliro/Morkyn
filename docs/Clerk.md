@@ -274,7 +274,7 @@ Locks and keys (`use` key on door: held? present?), crafting (held parts -> made
    (knife bought, taken from inventory), T42-45 and P4's board sale, hermes-waste100 T87 (pistol
    removed, nothing given), T54 (bought flask never filed).
 2. Pre-draft read of the player's line + `done` / `refused` in the packet, shadow mode
-   (`AI_RPG_CLERK=shadow|on|off`, default shadow until it wins).
+   (`AI_RPG_CLERK=shadow|on|off`, default shadow until it wins; since 0.11.12, 2026-12-15, the default is on).
 3. Must-show insert and the scene reader (proposals only).
 4. Wire `trade.py` through the clerk (offers, counter, haggle, settle); NPC purse roll.
 5. Retire the old readers as the shadow log says the clerk wins; update docs/ai-content.md's map.

@@ -8,9 +8,9 @@ Short notes on what each version brought:
 
 | Version | Status | Notes |
 | --- | --- | --- |
-| `0.11.N` | Current | [changelogs/0.11.md](changelogs/0.11.md) |
+| `0.11.N` | Current (stable: `0.11.12`) | [changelogs/0.11.md](changelogs/0.11.md) |
 | `0.10.0-dev.N` | Pre-release | [changelogs/0.10.0-dev.md](changelogs/0.10.0-dev.md) |
-| `0.9.12` | Last stable | [changelogs/0.9.12.md](changelogs/0.9.12.md) |
+| `0.9.12` | Stable | [changelogs/0.9.12.md](changelogs/0.9.12.md) |
 | `0.9.1-wip` | Work in progress | [changelogs/0.9.1-wip.md](changelogs/0.9.1-wip.md) |
 | `0.9.0` | Stable | [changelogs/0.9.0.md](changelogs/0.9.0.md) |
 
