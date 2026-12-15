@@ -1602,6 +1602,35 @@ def _player_gold(conn) -> int:
         return 0
 
 
+def bribe_payable(conn) -> tuple[bool, str]:
+    """Whether the player can pay a bribe now, from the engine's records alone, as the Clerk checks "can pay" before
+    the narrator writes: money is switched on in this save and the purse holds the price. (ok, why not)."""
+    if not _play_flag_on(conn, "economy_enabled"):
+        return False, "money is switched off in this save"
+    from app import currency, purse
+
+    cset = currency.active_set(conn)
+    price = currency.from_legacy_gold(BRIBE_GOLD, cset)
+    if purse.purse_units(conn, cset) < price:
+        return False, "the purse does not hold the price"
+    return True, ""
+
+
+def _bribe_gold(conn, player_input: str) -> int:
+    """The coin a direction ask may bribe with: the price when the bribe can be paid, else nothing (Stell,
+    2026-12-15: a bribe counts only when the coin is paid). An unpaid bribe is no bribe: the ask is the same ask
+    without it. A line that offers a bribe it cannot pay is noted."""
+    ok, why = bribe_payable(conn)
+    if ok:
+        return BRIBE_GOLD
+    spec = parse_direction_question(player_input)
+    if spec and spec.get("bribe"):
+        from app import turn_ledger
+
+        turn_ledger.note("reputation", "bribe_not_taken", why=why, line=str(player_input or "")[:120])
+    return 0
+
+
 def _scene_codes(conn) -> list[str]:
     row = conn.execute("SELECT value FROM settings WHERE key = 'active_scene'").fetchone()
     if not row:
@@ -1702,7 +1731,7 @@ def turn_direction_hint(state: dict[str, Any], player_input: str) -> dict[str, A
         if speaker:
             speaker = _hydrate_speaker(conn, speaker)
         day = int(((state.get("world_time") or {}) if isinstance(state.get("world_time"), dict) else {}).get("day") or _world_day(conn))
-        return resolve_direction(chart, player_input, speaker, day=day, gold=_player_gold(conn))
+        return resolve_direction(chart, player_input, speaker, day=day, gold=_bribe_gold(conn, player_input))
     finally:
         conn.close()
 
@@ -1765,22 +1794,14 @@ def apply_turn_intel(conn, player_input: str, turn: int, *, hint: dict[str, Any]
                 ).fetchall()
                 rows = [dict(item) for item in found]
             speaker = pick_speaker(rows, player_input, _scene_codes(conn))
-            gold = _player_gold(conn)
+            # A bribe only when it can be paid (bribe_payable); otherwise the same ask without it.
             hint = resolve_direction(
                 chart,
                 player_input,
                 speaker,
                 day=_world_day(conn),
-                gold=gold,
+                gold=_bribe_gold(conn, player_input),
             )
-            if hint and hint.get("reason") == "bribe" and gold < BRIBE_GOLD:
-                hint = resolve_direction(
-                    chart,
-                    player_input,
-                    speaker,
-                    day=_world_day(conn),
-                    gold=0,
-                )
             notes.extend(_record_hint(conn, hint, turn, chart=chart))
     # quests.accept_offered journals the acceptance itself, so no second note here.
     if _play_flag_on(conn, "quests_enabled"):
@@ -1794,6 +1815,20 @@ def _record_hint(conn, hint: dict[str, Any] | None, turn: int, *, chart: dict[st
 
     if not isinstance(hint, dict) or not hint.get("told"):
         return []
+    from app import turn_ledger
+
+    bribed = hint.get("reason") == "bribe"
+    if bribed:
+        # An unpaid bribe is no bribe (Stell, 2026-12-15). The ask was resolved as a bribe only when it could be paid
+        # (_bribe_gold, before the draft); a purse emptied during the turn, money switched off, or no teller on
+        # record leaves nothing bought: no mark, no effect, no charge.
+        ok, why = bribe_payable(conn)
+        if ok and not str(hint.get("teller") or "").strip():
+            ok, why = False, "no teller on record"
+        if not ok:
+            turn_ledger.note("reputation", "bribe_not_paid", why=why, label=str(hint.get("label") or "")[:80],
+                             stage="after_draft")
+            return []
     if chart is None:
         chart = get_map(None, conn=conn)
     if not chart or str(chart.get("scale") or "") != "world":
@@ -1812,10 +1847,29 @@ def _record_hint(conn, hint: dict[str, Any] | None, turn: int, *, chart: dict[st
     if not applied.get("told"):
         return []
     if held and not applied.get("revealed"):
-        from app import turn_ledger
-
         turn_ledger.note("map", "direction_already_marked", label=label, x=hint.get("x"), y=hint.get("y"))
         return []
+    paid_note = ""
+    if bribed:
+        # The coin leaves the purse first, then the bribe's effect; an effect that is not applied gives the coin back
+        # and marks nothing, so the charge and the effect never come apart.
+        from app import currency, purse
+
+        cset = currency.active_set(conn)
+        price = currency.from_legacy_gold(BRIBE_GOLD, cset)
+        try:
+            purse.add_units(conn, -price, cset)
+        except Exception as exc:
+            turn_ledger.note("reputation", "bribe_not_paid", why="the charge failed",
+                             error=f"{type(exc).__name__}: {exc}"[:200])
+            return []
+        _count_direction_help(conn, hint, turn=turn)
+        if not (hint.get("bribe_check") or {}).get("counted"):
+            purse.add_units(conn, price, cset)
+            turn_ledger.note("reputation", "bribe_refunded", why="the bribe's effect was not applied",
+                             label=label)
+            return []
+        paid_note = f"You paid {currency.format_amount(price, cset)} for the direction."
     _save_map_payload(chart, conn=conn)
     # The stall or notice it pointed at is now told (docs/TownGrid.md 6):
     # its plot's name shows once that cell is generated. Generates nothing.
@@ -1834,17 +1888,10 @@ def _record_hint(conn, hint: dict[str, Any] | None, turn: int, *, chart: dict[st
         f"Heard about {hint.get('label') or 'a place'}, {where}. "
         f"The map marks ({hint.get('x')}, {hint.get('y')})."
     )
-    _count_direction_help(conn, hint, turn=turn)
-    if hint.get("reason") == "bribe" and _play_flag_on(conn, "economy_enabled"):
-        # The prompt already told the direction; a purse emptied during the
-        # turn pays nothing rather than going below zero. In base units (m1).
-        from app import currency, purse
-
-        cset = currency.active_set(conn)
-        price = currency.from_legacy_gold(BRIBE_GOLD, cset)
-        if purse.purse_units(conn, cset) >= price:
-            purse.add_units(conn, -price, cset)
-            notes.append(f"You paid {currency.format_amount(price, cset)} for the direction.")
+    if bribed:
+        notes.append(paid_note)
+    else:
+        _count_direction_help(conn, hint, turn=turn)
     return notes
 
 
@@ -1893,9 +1940,11 @@ BRIBE_STEP_EFFECT: dict[str, tuple[int, int]] = {
 # own roll."). Whether the bribe buys the answer is will_tell's, as before; this roll only decides whether the
 # connection it makes is a good or a bad one (BRIBE_STEP_EFFECT, by check_step of its margin). The skill: the
 # engine ties no skill of app/skill_checks.py to bribery or paying for information, so it is persuasion, at the
-# skill's own base difficulty ("normal": no shift).
+# save's own check difficulty, as an ordinary persuasion check with no rating of its ask (Stell, 2026-12-15, asked
+# whether the save's difficulty setting should apply to the bribe roll: "yes"). None: resolve_check takes the
+# setting (check_settings["check_difficulty"], "normal" when the save sets none).
 BRIBE_SKILL = "persuasion"
-BRIBE_DIFFICULTY = "normal"
+BRIBE_DIFFICULTY: str | None = None
 BRIBE_ROLL_SOURCE = "bribe_direction"
 # The stand-in's lane for the bribe (stand_in_roll's ask uses 3), so the two d20s are separate dice.
 _BRIBE_STAND_IN_LANE = 11

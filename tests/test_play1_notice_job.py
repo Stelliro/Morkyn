@@ -151,13 +151,17 @@ class NoticeJob(unittest.TestCase):
             got, _raw = _shown(other["code"])
             self.assertEqual(got.get("role", ""), "")
 
-    def test_a_failure_shows_nothing(self):
+    def test_a_failure_reveals_nothing_and_its_roll_is_shown(self):
         payload, made = self._talk(False)
         self.assertNotIn(made[0]["outcome"], ("success", "critical_success"))
         self.assertEqual(_record()[str(self.first["id"])]["what"], [])
         shown, _raw = _shown(self.code)
         self.assertEqual(shown["role"], "")
-        self.assertFalse([c for c in payload["skill_checks"] if c.get("notice")])
+        # Stell (2026-12-15), asked whether a failed roll should show: "show". It is in the response's rolls with its
+        # own plain line and nothing noticed (tests/test_play1_answers4.py has the rest).
+        notices = [c for c in payload["skill_checks"] if c.get("notice")]
+        self.assertEqual([c["notice"] for c in notices], [{"code": self.code, "what": ""}])
+        self.assertFalse([c for c in payload["turn"].get("skill_checks") or [] if c.get("notice")])
         self.assertEqual(len(_audit()), 1, "the roll is in the dice audit all the same")
 
     def test_no_second_roll_in_the_same_conversation(self):

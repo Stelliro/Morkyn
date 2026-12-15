@@ -13,7 +13,8 @@ after the turn (no model call, nothing handed to the narrator, no time or energy
     ``context["conversation_turn"]["addressed"]``, which holds a tag, a name, the chip's pick and the census's
     "whoever answers" pick) and each person filed as speaking with the player this turn (``conversations``), whose
     name is not known. A foe of the open fight is not: it is a fight, not a talk. Looking or being present is not.
-  * **The roll.** ``skill_checks.resolve_check`` for perception (wisdom), at the engine's "easy" difficulty, with the
+  * **The roll.** ``skill_checks.resolve_check`` for perception (wisdom), one step easier than the save's own check
+    difficulty (``difficulty_for``: "easy" on a "normal" save, as every ordinary check follows that setting), with the
     player's stats, skills and gear as every check; seeded by the turn, the campaign seed and the person, so a
     rewind and regenerate rolls the same.
   * **How often.** One roll per person per in-game day: a "conversation" is the day's dealings with that person.
@@ -21,10 +22,16 @@ after the turn (no model call, nothing handed to the narrator, no time or energy
   * **What it gives.** A success (any: "simple information like a job", a hard success gives no more) is kept in
     the census seating state (``NOTICED_KEY``: per person what was noticed, the day and the turn), so it is in the
     save and in the turn's rewind record. shown_as then keeps that person's job fields (``SEEN_JOB_FIELDS``); the name,
-    the label and everything else stay hidden. A failure shows and says nothing.
-  * **Shown.** A success is added to the turn's response ``skill_checks`` (the roll banner, as every check); never to
-    the turn's own result, which the narrator and the act readers read. Every roll goes to the dice audit
-    (``dice_rolls``, source ``notice_job``) and a ledger note.
+    the label and everything else stay hidden. A failure reveals nothing.
+  * **Shown.** Every roll, success or failure (Stell, 2026-12-15, asked whether a failed roll should show: "show"), is
+    added to the turn's response ``skill_checks`` (the roll banner, as every check), a failure with its own plain last
+    line; never to the turn's own result, which the narrator and the act readers read. Every roll goes to the dice
+    audit (``dice_rolls``, source ``notice_job``) and a ledger note.
+  * **The player's own try** (``own_check``; Stell, 2026-12-15, on the once-a-day limit: "without actually attempting
+    a perception check, yes"). The day's limit is the automatic roll's only. A turn whose own check is perception and
+    whose line points at exactly one stranger here (a typed ``@code`` or a name, the talk resolution's "tag" or "name"
+    rule) notices that person's job on a success, even when today's automatic roll for them failed. A failed try
+    writes nothing (the automatic roll's day is not used up), and that person gets no automatic roll the same turn.
 """
 from __future__ import annotations
 
@@ -34,11 +41,25 @@ from app import turn_ledger
 
 NOTICED_KEY = "noticed"
 SKILL = "perception"
-DIFFICULTY = "easy"  # skill_checks.DIFFICULTY_DC_SHIFT: the engine's own name for an easy check
+DIFFICULTY = "easy"  # on a "normal" save; difficulty_for moves it with the save's check difficulty
 SUCCESS = frozenset({"success", "critical_success"})
 PER_TURN_MAX = 4
 _DAY = 1440
 _FLAVOR = "You notice what they do for a living."
+_FLAVOR_FAILED = "You cannot tell what they do for a living."
+# The talk resolution's rules that come from the line itself: a typed @code, or a name the line says.
+_OWN_TARGET_RULES = frozenset({"tag", "name"})
+
+
+def difficulty_for(check_settings: dict[str, Any] | None) -> str:
+    """The automatic roll's difficulty: one step easier than the save's check difficulty ("easy" on "normal"), the
+    easiest step at the bottom. Every ordinary check takes that setting as its difficulty (resolve_check)."""
+    from app.skill_checks import DIFFICULTY_DC_SHIFT
+
+    ladder = sorted(DIFFICULTY_DC_SHIFT, key=lambda k: DIFFICULTY_DC_SHIFT[k])
+    base = str((check_settings or {}).get("check_difficulty") or "normal").lower()
+    index = ladder.index(base) if base in ladder else ladder.index("normal")
+    return ladder[max(0, index - 1)]
 
 
 def noticed(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -88,25 +109,117 @@ def _kit(context: dict[str, Any]) -> dict[str, Any] | None:
     return kit
 
 
+def own_check(conn, *, turn_checks: list[dict[str, Any]] | None, conversation_turn: dict[str, Any] | None,
+              turn: int) -> dict[str, Any]:
+    """The player's own perception check of this turn, aimed at one stranger here: a success notices their job.
+
+    ``turn_checks`` are the turn's own resolved checks (as the response shows them), ``conversation_turn`` its talk
+    resolution. Returns {"marked": {index in turn_checks: a copy of that check marked for the page}, "skip": npc ids
+    the automatic roll leaves alone this turn}. The checks themselves are never changed. Never raises; empty off the
+    census."""
+    out: dict[str, Any] = {"marked": {}, "skip": set()}
+    try:
+        from app import census
+
+        if not census.enabled():
+            return out
+        return _own_check(conn, turn_checks=turn_checks, conversation_turn=conversation_turn, turn=int(turn or 0),
+                          out=out)
+    except Exception as exc:
+        turn_ledger.note("notice", "own_check_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+        return out
+
+
+def _own_check(conn, *, turn_checks: list[dict[str, Any]] | None, conversation_turn: dict[str, Any] | None,
+               turn: int, out: dict[str, Any]) -> dict[str, Any]:
+    from app import census_play, shown_as
+    from app.encounter_board import load_encounter
+
+    found = [
+        (i, c) for i, c in enumerate(turn_checks or [])
+        if isinstance(c, dict) and c.get("enabled") is not False and c.get("natural") is not None
+        and str(((c.get("skill") if isinstance(c.get("skill"), dict) else {}) or {}).get("code") or "") == SKILL
+    ]
+    if not found:
+        return out
+    index, check = found[0]
+    conv = conversation_turn if isinstance(conversation_turn, dict) else {}
+    rule = str(conv.get("rule") or "")
+    codes = [str(c).upper() for c in (conv.get("addressed") or []) if str(c or "").strip()]
+    if rule not in _OWN_TARGET_RULES or len(codes) != 1:
+        turn_ledger.note("notice", "own_check_no_target", rule=rule or "none", addressed=codes[:4],
+                         why="the line points at nobody here" if not codes or rule not in _OWN_TARGET_RULES
+                         else "the line points at more than one person")
+        return out
+    code = codes[0]
+    row = conn.execute("SELECT id, dead, died_turn FROM npcs WHERE UPPER(code) = ?", (code,)).fetchone()
+    if row is None:
+        turn_ledger.note("notice", "own_check_no_target", code=code, why="no one on record has that code")
+        return out
+    rid = int(row[0])
+    person = shown_as.people(conn).get(rid)
+    board = load_encounter(conn)
+    fighting = {str(f.get("code") or "").upper() for f in (board.get("foes") or []) if isinstance(f, dict)} \
+        if board.get("active") else set()
+    why = ""
+    if person is None:
+        why = "not on record"
+    elif person["known"]:
+        why = "their name is known"
+    elif code in fighting:
+        why = "a foe of the open fight"
+    elif int(row[1] or 0) or int(row[2] or 0):
+        why = "dead"
+    if why:
+        turn_ledger.note("notice", "own_check_not_counted", person=code, why=why)
+        return out
+    out["skip"].add(rid)
+    state = census_play.load_state(conn)
+    record = noticed(state)
+    outcome = str(check.get("outcome") or "")
+    before = record.get(str(rid)) or {}
+    if "job" in (before.get("what") or []):
+        turn_ledger.note("notice", "own_check_job_already_noticed", person=code, outcome=outcome)
+        return out
+    if outcome not in SUCCESS:
+        # A failed try tells nothing and does not use up the day's automatic roll: nothing is written.
+        turn_ledger.note("notice", "own_check_job_not_noticed", person=code, npc_id=rid, outcome=outcome,
+                         dc=check.get("dc"), natural=check.get("natural"))
+        return out
+    day = int(census_play._minute(conn)) // _DAY
+    record[str(rid)] = {"what": ["job"], "outcome": outcome, "day": day, "turn": turn, "by": "own_check"}
+    state[NOTICED_KEY] = record
+    census_play.save_state(conn, state)
+    turn_ledger.note("notice", "own_check_job_noticed", person=code, npc_id=rid, label=person["shown_as"],
+                     outcome=outcome, dc=check.get("dc"), natural=check.get("natural"), total=check.get("total"))
+    # The page's copy only: the check's outcome and its own lines stay; one plain line is added after them.
+    lines = [*list(check.get("lines") or []), _FLAVOR]
+    out["marked"][index] = {**check, "lines": lines, "display_block": "\n".join(str(x) for x in lines),
+                            "notice": {"code": code, "what": "job"}}
+    return out
+
+
 def after_turn(conn, *, context: dict[str, Any], conversation_turn: dict[str, Any] | None, player_input: str,
-               turn: int) -> list[dict[str, Any]]:
+               turn: int, skip_ids: set[int] | None = None) -> list[dict[str, Any]]:
     """Roll for each stranger the player dealt with this turn; keep a success. ``context`` is the turn's state (the
-    player's stats, skills, gear and settings), ``conversation_turn`` its talk resolution. Returns the successes'
-    checks, for the turn's response only. Never raises; empty off the census."""
+    player's stats, skills, gear and settings), ``conversation_turn`` its talk resolution, ``skip_ids`` the people
+    the player's own perception check was aimed at this turn (own_check: no second roll). Returns every roll's
+    check, success or failure, for the turn's response only. Never raises; empty off the census."""
     try:
         from app import census
 
         if not census.enabled():
             return []
         return _after_turn(conn, context=context if isinstance(context, dict) else {},
-                           conversation_turn=conversation_turn, player_input=player_input, turn=int(turn or 0))
+                           conversation_turn=conversation_turn, player_input=player_input, turn=int(turn or 0),
+                           skip_ids={int(i) for i in (skip_ids or set())})
     except Exception as exc:
         turn_ledger.note("notice", "job_roll_failed", error=f"{type(exc).__name__}: {exc}"[:200])
         return []
 
 
 def _after_turn(conn, *, context: dict[str, Any], conversation_turn: dict[str, Any] | None, player_input: str,
-                turn: int) -> list[dict[str, Any]]:
+                turn: int, skip_ids: set[int] | None = None) -> list[dict[str, Any]]:
     from app import census_play, rng as rng_mod, shown_as
     from app.encounter_board import load_encounter
     from app.skill_checks import resolve_check
@@ -125,6 +238,10 @@ def _after_turn(conn, *, context: dict[str, Any], conversation_turn: dict[str, A
     for rid in ids:
         person = folk.get(rid)
         if person is None or person["known"] or person["code"] in fighting:
+            continue
+        if rid in (skip_ids or set()):
+            turn_ledger.note("notice", "job_roll_skipped", people=[person["code"]],
+                             why="the player's own perception check was aimed at them this turn")
             continue
         row = conn.execute("SELECT dead, died_turn FROM npcs WHERE id = ?", (rid,)).fetchone()
         if row is not None and (int(row[0] or 0) or int(row[1] or 0)):
@@ -146,7 +263,7 @@ def _after_turn(conn, *, context: dict[str, Any], conversation_turn: dict[str, A
         rid = int(person["id"])
         check = resolve_check(
             skill_code=SKILL,
-            difficulty=DIFFICULTY,
+            difficulty=difficulty_for(kit.get("check_settings")),
             player_stats=kit.get("player_stats") or {},
             player_skills=kit.get("player_skills") or [],
             inventory=kit.get("inventory"),
@@ -172,12 +289,13 @@ def _after_turn(conn, *, context: dict[str, Any], conversation_turn: dict[str, A
         turn_ledger.note("notice", "job_noticed" if ok else "job_not_noticed", person=person["code"], npc_id=rid,
                          label=person["shown_as"], dc=check.get("dc"), natural=check.get("natural"),
                          total=check.get("total"), outcome=outcome, degree=check.get("degree"))
-        if ok:
-            lines = list(check.get("lines") or [])
-            if lines:
-                lines[-1] = _FLAVOR
-            shown.append({**check, "flavor": _FLAVOR, "guidance": _FLAVOR, "lines": lines,
-                          "display_block": "\n".join(lines), "notice": {"code": person["code"], "what": "job"}})
+        # Shown either way (Stell, 2026-12-15: "show"); a failure with its own plain line and nothing noticed.
+        flavor = _FLAVOR if ok else _FLAVOR_FAILED
+        lines = list(check.get("lines") or [])
+        if lines:
+            lines[-1] = flavor
+        shown.append({**check, "flavor": flavor, "guidance": flavor, "lines": lines,
+                      "display_block": "\n".join(lines), "notice": {"code": person["code"], "what": "job" if ok else ""}})
     state[NOTICED_KEY] = record
     census_play.save_state(conn, state)
     return shown

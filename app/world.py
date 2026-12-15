@@ -38439,18 +38439,28 @@ def play_turn(
         except Exception as exc:
             turn_ledger.note("census", "death_sync_crashed", error=f"{type(exc).__name__}: {exc}"[:200])
     # Talking with a stranger rolls a low perception check that may show their job (app/notice_job.py, Stell
-    # 2026-12-15). After the prose: the narrator is never handed it; a success shows in this response's rolls only.
+    # 2026-12-15). After the prose: the narrator is never handed it; every roll, a failure too, shows in this
+    # response's rolls only.
+    # The player's own perception check aimed at one stranger notices their job on a success, whatever today's
+    # automatic roll did (notice_job.own_check, Stell 2026-12-15); that person gets no automatic roll this turn.
     notice_checks: list[dict[str, Any]] = []
+    own_shown_checks: list[dict[str, Any]] = list(
+        skill_check_results or (result.get("skill_checks") if isinstance(result, dict) else None) or [])
     if census_on and input_kind == "player" and not used_fallback:
         try:
             from app import notice_job
 
+            notice_conv = (prompt_context or {}).get("conversation_turn") \
+                if isinstance(prompt_context, dict) else context.get("conversation_turn")
             with connect().closing() as c_notice:
+                notice_turn = _turn_value(c_notice)
+                own_notice = notice_job.own_check(c_notice, turn_checks=own_shown_checks,
+                                                  conversation_turn=notice_conv, turn=notice_turn)
+                for index, marked in (own_notice.get("marked") or {}).items():
+                    own_shown_checks[index] = marked
                 notice_checks = notice_job.after_turn(
-                    c_notice, context=context,
-                    conversation_turn=(prompt_context or {}).get("conversation_turn")
-                    if isinstance(prompt_context, dict) else context.get("conversation_turn"),
-                    player_input=actual_player_input, turn=_turn_value(c_notice))
+                    c_notice, context=context, conversation_turn=notice_conv,
+                    player_input=actual_player_input, turn=notice_turn, skip_ids=own_notice.get("skip"))
                 c_notice.commit()
         except Exception as exc:
             turn_ledger.note("notice", "job_roll_crashed", error=f"{type(exc).__name__}: {exc}"[:200])
@@ -38695,7 +38705,8 @@ def play_turn(
         "debug": debug_bundle,
         # A bribe's own roll (app/local_intel.py) and the engine's passive notice roll (app/notice_job.py) are shown
         # after the turn's own checks, here only.
-        "skill_checks": [*(skill_check_results or result.get("skill_checks") or []), *bribe_checks, *notice_checks],
+        # The own checks are the turn's, as before; one the player aimed at a stranger's job is a marked copy.
+        "skill_checks": [*own_shown_checks, *bribe_checks, *notice_checks],
         # Amounts the server rolled this turn, alongside skill_checks so the UI
         # can show both kinds of dice in one place.
         "dice_rolls": (state or {}).get("dice_rolls") or {},
