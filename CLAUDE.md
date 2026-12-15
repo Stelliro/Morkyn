@@ -217,6 +217,10 @@ belong to, with the date).
     of communication". A bribe counts only when the coin is paid ("yes") and the save's difficulty setting
     applies to its roll ("yes"). Whether a failed bribe roll also loses the answer or the coin: "i guess it
     would depend on the context" (not built; it stays trust only until there is a rule for the context).
+  - Question 46, same day: for a person whose name the player does not know, the narrator is handed what
+    can be seen, not the real name ("yes"), so the name comes out only when the person gives it. (Claude's
+    reading: the narrator still gets what the person does, since a scene needs it; only who they are is
+    held back, and the name is handed on the turn it is asked for or offered.)
   - A held move is offered on screen: "yes, add a prompt on screen for held moves" ("Walk to the ruined
     tower? Yes / No"). Yes sends an ordinary turn asking for the move; the engine never moves the player
     from the prompt itself.
